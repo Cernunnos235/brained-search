@@ -1,0 +1,2848 @@
+"""Orchestrateur de recherche unifiée (RAG + Web), asynchrone.
+
+Un seul orchestrateur, appelé :
+- par l'interface Gradio (dans un thread, via ``research_sync``) ;
+- par le serveur MCP ``brained_search``.
+
+Déroulement : branches RAG et Web en parallèle → fusion RRF → reranking
+commun → plafond de passages/tokens → sum_LLM (JSON structuré) → vérification
+des citations → sortie structurée avec erreurs partielles et trace.
+
+Les réglages viennent de :class:`SearchOptions` (curseurs de l'interface,
+appels MCP) ; le **profil** fournit les valeurs par défaut des options laissées
+à ``None``, et **impose** celles qu'il verrouille (``config.PROFILES``,
+clé ``locks``) : c'est ainsi que l'interface et le chat se comportent comme les
+trois outils de recherche (``fast_search`` sans synthèse sum_LLM, second passage
+du profil ``long``, aucune variante de requête hors ``long``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import functools
+import logging
+import os
+import time
+import uuid
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from typing import Any, Callable, Optional
+
+from .categories import (
+    API_ENGINES,
+    BAIDU_CATEGORIES,
+    LANGSEARCH_COUNT,
+    OPENALEX_PROVIDER,
+    SEMANTIC_SCHOLAR_PROVIDER,
+    CategorySourceRegistry,
+    WebQuery,
+    is_baidu_group,
+    is_chinese_group,
+    is_chinese_language,
+    science_apis_requested,
+    searxng_relay_name,
+    without_api_engines,
+)
+from .cascade import attempts_of
+from .citations import build_verifier_prompt, parse_verifier_verdict, verify_quote
+from .config import BrainedSearchConfig, normalize_quota_mode, resolve_profile
+from .fusion import (
+    bm25_scores,
+    cap_passages,
+    cap_per_source,
+    dedupe_by_text,
+    dedupe_near_duplicates,
+    rrf,
+)
+from .llm1 import (
+    SECOND_PASS_SETS_FREQUENT,
+    SECOND_PASS_SETS_LIGHT,
+    FollowUpPlan,
+    followup_plan,
+    synthesize,
+    to_claims,
+)
+from .llm2 import (
+    call_llm,
+    chinese_keywords,
+    expand_queries,
+    queries_for_gaps,
+    rule_based_select,
+    select_urls,
+)
+from .models import (
+    Claim,
+    Contradiction,
+    PartialError,
+    Passage,
+    SearchOptions,
+    SearchRequest,
+    SearchResult,
+    Trace,
+)
+from .providers.base import SearchHit, SearchProvider, normalize_url
+from .providers.blocklist import DomainBlocklist
+from .providers.brightdata import BrightDataProvider
+from .providers.decodo import DecodoProvider
+from .providers.langsearch import LangSearchProvider
+from .providers.openalex import OpenAlexProvider
+from .providers.reefapi import ReefApiProvider
+from .providers.searxng import SearXNGProvider
+from .providers.semanticscholar import SemanticScholarProvider
+from .providers.serpapi import SerpApiBaiduProvider
+from .rag import RAGHit, build_rag_queries
+from .routing import serves_language
+from .scrape import scrape_urls
+
+logger = logging.getLogger(__name__)
+
+#: En deçà de ce nombre d'URL uniques rendues par SearXNG, la recherche est
+#: « faible » : en mode ``frequent``, le fournisseur à quota prend le relais
+#: (4.md §4.24). Cinq URL est un seuil de départ, à ajuster sur les mesures.
+QUOTA_WEAK_SEARXNG_URLS = 5
+
+#: Fournisseurs Web facturés au crédit, interchangeables sur le même créneau :
+#: le SERP Google du **premier** ensemble de mots-clés (un seul appel payant par
+#: ensemble). ``paid_web_provider`` choisit lequel, dans cet ordre : **Decodo**
+#: (Google américain, en anglais) puis **ReefAPI** en relais sur panne (§4.26).
+PAID_PROVIDER_NAMES = ("decodo", "reefapi")
+
+#: Fournisseur du **canal chinois** (Bright Data, moteur Baidu) : quatrième
+#: fournisseur payant, mais il ne prend pas le même créneau que les autres — il
+#: sert spécifiquement l'ensemble de mots-clés **en chinois** d'une catégorie de
+#: :data:`BAIDU_CATEGORIES` (4.md §4.25, §4.26). Un ensemble servi par Baidu
+#: n'appelle donc ni Decodo ni ReefAPI, et réciproquement : un seul appel payant
+#: par ensemble. SerpApi a occupé ce rôle jusqu'au §4.26 ; il est conservé hors
+#: routage (``serpapi_provider`` reste disponible, rien ne l'appelle).
+BAIDU_PROVIDER = "brightdata"
+
+# Pool dédié aux étapes bloquantes : distinct de l'executor par défaut, que
+# ``asyncio.run`` attend à son arrêt (une synthèse abandonnée ne doit pas
+# retenir l'appelant). Les threads restent bornés par le pool.
+_SYNC_POOL = concurrent.futures.ThreadPoolExecutor(
+    max_workers=int(os.getenv("BRAINED_SYNC_WORKERS") or os.getenv("BRAINDED_SYNC_WORKERS") or "4"),
+    thread_name_prefix="brained-sync",
+)
+
+# Nombre de recherches dont les passages restent consultables (get_source,
+# MCP) : un dictionnaire par recherche, et non un seul « dernier résultat »
+# partagé entre utilisateurs.
+MAX_TRACKED_SEARCHES = 32
+
+# Poids RRF : les requêtes demandées comptent plus que les variantes générées
+# par sel_LLM (une URL trouvée par plusieurs requêtes cumule les contributions).
+VARIANT_WEIGHT = 0.7
+
+# URL de réserve : la présélection vise ``max_urls + RESERVE_URLS``. Les pages
+# qui échouent (HTTP, délai, robots) sont remplacées par les suivantes de la
+# sélection, au lieu de rendre 4 pages à sum_LLM quand 8 étaient demandées.
+RESERVE_URLS = 3
+
+# URL aspirées **avant** que la présélection sel_LLM ne réponde : le classement par
+# règles est disponible immédiatement, donc son scraping peut courir pendant
+# l'appel sel_LLM au lieu de l'attendre (4.md §4.29). Trois suffisent à couvrir
+# l'attente d'un petit modèle ; les passages ne sont gardés que si la sélection
+# finale retient leur URL, donc le pari ne peut pas dégrader la sélection.
+SPECULATIVE_URLS = 3
+
+# Poids d'un hit récupéré sur une recherche coupée par le quota de l'étape
+# (option A, §4.16). Il reste utilisable, mais perd face aux hits d'une
+# recherche menée à son terme : une liste incomplète ne doit pas écraser une
+# liste complète dans la fusion RRF.
+PARTIAL_HIT_WEIGHT = 0.3
+
+
+class PartialSearchTimeout(TimeoutError):
+    """Recherche coupée au quota de l'étape, avec les hits déjà reçus.
+
+    ``TimeoutError`` reste la classe levée (les appelants existants la
+    reconnaissent) ; le tampon partiel voyage avec, sous ``hits``.
+    """
+
+    def __init__(self, message: str, hits: Optional[list] = None):
+        super().__init__(message)
+        self.hits: list = list(hits or [])
+
+
+# Un dépassement de délai se reconnaît à sa classe : sur Python 3.10
+# ``asyncio.TimeoutError`` n'est **pas** le ``TimeoutError`` intégré, et son
+# texte est vide (d'où le message explicite de ``_synthesize``).
+_TIMEOUT_ERRORS = (asyncio.TimeoutError, TimeoutError, concurrent.futures.TimeoutError)
+
+
+@dataclass(frozen=True)
+class EffectiveSettings:
+    """Réglages effectifs : options explicites, sinon valeurs du profil."""
+
+    max_urls: int
+    max_passages: int
+    max_tokens: int
+    deadline_s: float
+    results_per_query: int
+    query_variants: int
+    rag_top_k: int
+    second_pass: bool
+    page_timeout_s: float
+    max_page_bytes: int
+    passage_chars: int
+    use_jina_fallback: bool
+    jina_api_key: str
+    max_urls_per_domain: int
+    max_passages_per_url: int
+    max_passages_per_domain: int
+    use_llm2: bool
+    use_cache: bool
+    llm1_timeout_s: float
+    llm2_timeout_s: float
+    reranker_name: Optional[str]
+    #: Plafond par étape, en secondes (``PROFILES[...]["stage_caps"]``) : la
+    #: somme des étapes d'un profil tient dans sa deadline, sinon la première
+    #: étape lente consommait tout le budget et les suivantes ne recevaient plus
+    #: rien (résultat vide à l'échéance).
+    stage_caps: dict[str, float] = field(default_factory=dict)
+
+
+def _pick(value, profile: dict, key: str, default):
+    """Valeur explicite, sinon profil, sinon défaut."""
+    if value is not None:
+        return value
+    return profile.get(key, default)
+
+
+def effective_settings(
+    request: SearchRequest, profile: dict, config: BrainedSearchConfig
+) -> EffectiveSettings:
+    """Fusionne options explicites et valeurs par défaut du profil.
+
+    Aucune borne n'est appliquée ici : une limite demandée (curseur) l'emporte
+    même si elle dépasse la valeur du profil — c'était le bug « les curseurs ne
+    peuvent que baisser les limites ». Les options que ``PROFILES[...]["locks"]``
+    déclare verrouillées le sont par l'interface (contrôle désactivé), pas ici :
+    un appelant MCP garde la main sur un paramètre qu'il expose.
+    """
+    opts = request.options
+    deadline = float(_pick(opts.deadline_s, profile, "deadline_s", 67.5))
+    return EffectiveSettings(
+        max_urls=int(_pick(opts.max_urls, profile, "max_urls", 8)),
+        max_passages=int(_pick(opts.max_passages, profile, "max_passages", 40)),
+        max_tokens=int(_pick(opts.max_tokens, profile, "max_tokens", 60_000)),
+        deadline_s=deadline,
+        results_per_query=int(_pick(opts.results_per_query, profile, "results_per_query", 20)),
+        query_variants=int(_pick(opts.query_variants, profile, "query_variants", 0)),
+        rag_top_k=int(_pick(opts.rag_top_k, profile, "rag_top_k", 15)),
+        second_pass=bool(_pick(opts.second_pass, profile, "second_pass", False)),
+        page_timeout_s=float(
+            opts.page_timeout_s if opts.page_timeout_s is not None else config.page_timeout_s
+        ),
+        max_page_bytes=int(
+            opts.max_page_bytes if opts.max_page_bytes is not None else config.max_page_bytes
+        ),
+        passage_chars=int(
+            opts.passage_chars if opts.passage_chars is not None else config.passage_chars
+        ),
+        use_jina_fallback=bool(
+            opts.use_jina_fallback
+            if opts.use_jina_fallback is not None
+            else config.use_jina_fallback
+        ),
+        jina_api_key=(
+            opts.jina_api_key if opts.jina_api_key is not None else config.jina_api_key
+        ),
+        max_urls_per_domain=int(
+            opts.max_urls_per_domain
+            if opts.max_urls_per_domain is not None
+            else config.max_urls_per_domain
+        ),
+        max_passages_per_url=int(
+            _pick(
+                opts.max_passages_per_url,
+                profile,
+                "max_passages_per_url",
+                config.max_passages_per_url,
+            )
+        ),
+        max_passages_per_domain=int(
+            opts.max_passages_per_domain
+            if opts.max_passages_per_domain is not None
+            else config.max_passages_per_domain
+        ),
+        use_llm2=bool(opts.use_llm2),
+        use_cache=bool(opts.use_cache),
+        llm1_timeout_s=float(
+            opts.llm1_timeout_s if opts.llm1_timeout_s is not None else config.llm1_timeout_s
+        ),
+        llm2_timeout_s=float(
+            opts.llm2_timeout_s if opts.llm2_timeout_s is not None else config.llm2_timeout_s
+        ),
+        reranker_name=opts.reranker_name,
+        # plafonds d'étape : secondes déclarées par le profil (``fast``, calibré
+        # sous la coupure des clients à 30 s), puis parts de la deadline
+        # (``stage_share`` de ``balanced``/``deep``) — proportionnelles, elles
+        # réservent le temps de la synthèse même quand l'appelant change la
+        # deadline.
+        stage_caps={
+            **{
+                str(stage): float(cap)
+                for stage, cap in (profile.get("stage_caps") or {}).items()
+            },
+            **{
+                str(stage): round(float(share) * deadline, 2)
+                for stage, share in (profile.get("stage_share") or {}).items()
+            },
+        },
+    )
+
+
+def _format_raw_answer(brief: str, passages: list[Passage]) -> str:
+    """Réponse textuelle d'une recherche brute, construite **sans LLM**.
+
+    Utilisée par :meth:`UnifiedSearchOrchestrator.research_raw` : la réponse
+    est la liste des résultats retenus (id, titre, source, extrait), pas une
+    synthèse.
+    """
+    if not passages:
+        return f"No passages retained for: {brief}"
+    lines = [f"Raw results (without synthesis) for: {brief}", ""]
+    for p in passages:
+        title = p.title or p.source
+        where = f" — {p.url}" if p.url and p.url != p.source else ""
+        if p.page_label:
+            where += f" (p. {p.page_label})"
+        lines.append(f"[{p.id}] {title}{where}")
+        excerpt = (p.quote or p.text)[:300]
+        lines.append(f"    {excerpt}")
+    return "\n".join(lines)
+
+
+def _render_verified_answer(claims: list[Claim], verified_ids: set[str]) -> str:
+    """Réponse du mode strict : rendue à partir des seules affirmations vérifiées.
+
+    Le texte de sum_LLM ne peut pas être filtré phrase par phrase (rien ne dit à
+    quelle affirmation appartient une phrase) : il est donc remplacé par la
+    liste des affirmations confirmées. Les références ne citent que les
+    passages rattachés à des affirmations confirmées.
+    """
+    if not claims:
+        return (
+            "No claim could be verified in the cited passages; see missing "
+            "information."
+        )
+    lines: list[str] = []
+    for claim in claims:
+        refs = " ".join(f"[{pid}]" for pid in claim.evidence if pid in verified_ids)
+        lines.append(f"- {claim.text} {refs}".rstrip())
+    return "\n".join(lines)
+
+
+def _heuristic_followup_sets(missing: list[str]) -> list[list[str]]:
+    """Repli du second tour : les huit premiers mots de chaque manque.
+
+    Strictement déterministe, donc reproductible et gratuit, mais aveugle à la
+    formulation (« manquante sur le » est une requête vide) : il ne sert que
+    quand sel_LLM ne peut pas reformuler.
+    """
+    sets = [[w for w in m.split() if w][:8] for m in missing[:3]]
+    sets = [[w.strip('",.:;()[]') for w in s] for s in sets]
+    sets = [[w for w in s if len(w) > 2] for s in sets]
+    return [s for s in sets if s]
+
+
+class UnifiedSearchOrchestrator:
+    """Moteur de recherche unifié RAG + Web."""
+
+    def __init__(self, config: Optional[BrainedSearchConfig] = None):
+        self.config = config or BrainedSearchConfig()
+        # passages de la dernière recherche (compatibilité get_source) et
+        # registre par identifiant de recherche (une instance peut servir
+        # plusieurs utilisateurs)
+        self.last_passages: dict = {}
+        # trace de la dernière recherche, publiée dès sa création puis remplie
+        # étape par étape : une exception laisse ainsi une trace partielle
+        # exploitable par l'appelant
+        self.last_trace: Optional[Trace] = None
+        self._searches: "OrderedDict[str, dict[str, Passage]]" = OrderedDict()
+        if self.config.provider_plugins is None:
+            from .provider_plugins import SearchPluginRegistry
+
+            self.config.provider_plugins = SearchPluginRegistry(self.config)
+        self.category_sources = CategorySourceRegistry(
+            self.config, plugin_registry=self.config.provider_plugins
+        )
+
+    # ------------------------------------------------------------------ sel_LLM
+    def resolve_llm2(
+        self, name: Optional[str] = None, fallbacks: Optional[list] = None
+    ) -> Optional[Callable[[str], str]]:
+        """sel_LLM effectif d'une requête : nom demandé, sinon celui de la configuration.
+
+        Public parce que l'interface l'utilise aussi **hors** du pipeline, pour
+        le plan de recherche déduit du brief (``planner.plan_research``) : le
+        modèle doit être le même que celui qui présélectionnera les URL.
+        """
+        llm2 = self.config.llm2
+        if name and self.config.llm_resolver is not None:
+            llm2 = self.config.llm_resolver(name, "llm2", fallbacks or []) or llm2
+        return llm2
+
+    # ----------------------------------------------------------- enveloppes
+    def _llm_budget(
+        self, base: float, llm, remaining: Callable[[], float]
+    ) -> float:
+        """Enveloppe d'un appel sum_LLM/sel_LLM, en secondes.
+
+        ``base`` est le budget de référence (``llm1_timeout_s`` /
+        ``llm2_timeout_s``) et **chaque repli que la cascade peut encore
+        essayer en ajoute un pas** (``llm_attempt_timeout_s``) : une chaîne de
+        trois modèles dispose de trois tentatives, pas d'une. Sans cet
+        allongement, le budget sel_LLM (15 s) était consommé par la première
+        tentative et le repli n'avait plus le temps de répondre.
+
+        Le plafond reste le temps restant de la recherche : hors de la
+        deadline, aucune enveloppe n'est accordée. Une tentative reste bornée
+        séparément par la cascade, donc cette enveloppe ne peut pas être mangée
+        par un seul modèle lent.
+        """
+        step = float(self.config.llm_attempt_timeout_s)
+        wanted = float(base) + step * (attempts_of(llm) - 1)
+        return min(wanted, max(1.0, remaining()))
+
+    @staticmethod
+    def _partial_hits_of(provider: Any) -> list[SearchHit]:
+        """Hits qu'un fournisseur coupé avait déjà rendus (option A, §4.16).
+
+        Un fournisseur peut publier son tampon ``last_partial_hits`` pendant
+        son travail ; quand le quota de l'étape l'annule, ce tampon contient
+        ce qui était déjà arrivé. Un travail payé ne se jette pas : ces hits
+        partent en présélection comme les autres, simplement en priorité
+        basse (``RRF`` via ``PARTIAL_HIT_WEIGHT``).
+        """
+        buffer = getattr(provider, "last_partial_hits", None)
+        try:
+            return list(buffer) if buffer else []
+        except TypeError:  # propriété cassée : on ne force pas
+            return []
+
+    @staticmethod
+    def _report_failed_engines(
+        provider: Any,
+        hits: list[SearchHit],
+        group: Any,
+        trace: Trace,
+        errors: list[PartialError],
+    ) -> None:
+        """Verse dans la trace les moteurs que l'instance signale en échec.
+
+        Une requête peut revenir vide parce qu'**aucun** moteur n'a répondu
+        (cas mesuré : moteur ``arxiv`` suspendu par SearXNG, HTTP 403
+        ``suspended_time=180``, réponse vide en 0,4 s). Sans ce signal,
+        l'appelant lit « aucun passage » et cherche une erreur ailleurs. On
+        inscrit donc les échecs dans ``Trace.engines_failed``, et quand toute
+        la sélection a échoué **et** qu'aucun résultat n'est revenu, une
+        ``PartialError(stage="web_search")`` nomme la cause.
+        """
+        report = getattr(provider, "last_engine_report", None)
+        if report is None or not getattr(report, "failed", None):
+            return
+        query = getattr(group, "query", "")
+        known = {
+            (item.get("engine"), item.get("query"))
+            for item in trace.engines_failed
+        }
+        for engine, reason in report.failed:
+            if (engine, query) not in known:
+                trace.engines_failed.append(
+                    {"engine": engine, "reason": reason, "query": query}
+                )
+        if not hits and getattr(report, "all_failed", False):
+            errors.append(
+                PartialError(
+                    stage="web_search",
+                    target=f"{query} [{report.describe()}]",
+                    error=(
+                        "aucun résultat : tous les moteurs demandés sont "
+                        f"signalés en échec par l'instance ({report.describe()})"
+                    ),
+                )
+            )
+
+    @staticmethod
+    def _stage_budget(
+        settings: EffectiveSettings, stage: str, remaining: Callable[[], float]
+    ) -> float:
+        """Budget d'une étape, en secondes : le temps restant, plafonné par son quota.
+
+        Les profils déclarent leurs plafonds dans ``PROFILES[...]["stage_caps"]``
+        (secondes, ``fast``) ou ``["stage_share"]`` (parts de la deadline,
+        ``balanced``/``deep``, converties par :func:`effective_settings`). Sans
+        plafond, l'étape reçoit tout le temps restant — comportement historique.
+        Avec, une étape lente ne peut plus manger la deadline : les suivantes
+        gardent leur part, dont la synthèse, qui sinon recevait les miettes
+        (4.md §4.29 : 18 s pour une réponse qui en coûte 31).
+        """
+        left = max(1.0, remaining())
+        cap = settings.stage_caps.get(stage)
+        if cap is None:
+            return left
+        return max(0.5, min(left, float(cap)))
+
+    # -------------------------------------------------------------- registre
+    def register_passages(self, search_id: str, passages: list[Passage]) -> dict[str, Passage]:
+        """Enregistre les passages d'une recherche sous son identifiant."""
+        index = {p.id: p for p in passages}
+        if search_id:
+            self._searches[search_id] = index
+            while len(self._searches) > MAX_TRACKED_SEARCHES:
+                self._searches.popitem(last=False)
+        self.last_passages = index
+        return index
+
+    def passages_for(
+        self, search_id: Optional[str] = None
+    ) -> Optional[dict[str, Passage]]:
+        """Passages d'une recherche : celle demandée, sinon la dernière.
+
+        Un ``search_id`` explicite mais inconnu (recherche purgée du registre,
+        identifiant d'une autre instance) renvoie ``None`` : jamais de repli sur
+        ``last_passages``, qui appartient à une autre recherche — donc
+        potentiellement à un autre utilisateur. Seul un appel sans identifiant
+        (l'appelant ne sait pas de quelle recherche il parle) retombe sur la
+        dernière.
+        """
+        if search_id:
+            return self._searches.get(search_id)
+        return self.last_passages or {}
+
+    # ------------------------------------------------------------------ RAG
+    async def _run_rag(
+        self, request: SearchRequest, settings: EffectiveSettings, trace: Trace
+    ) -> tuple[list[Passage], list[PartialError]]:
+        backend = self.config.rag_backend
+        errors: list[PartialError] = []
+        if backend is None or "rag" not in request.sources:
+            return [], errors
+        queries = build_rag_queries(request.brief, request.keyword_sets)
+        trace.queries.extend(f"rag: {q}" for q in queries)
+        top_k = settings.rag_top_k
+
+        def _one(query: str) -> list[RAGHit]:
+            try:
+                return backend.search(
+                    query,
+                    collections=request.collections or None,
+                    top_k=top_k,
+                    mode="hybrid",
+                )
+            except Exception as e:
+                errors.append(PartialError(stage="rag", target=query, error=str(e)))
+                return []
+
+        loop = asyncio.get_running_loop()
+        results = await asyncio.gather(
+            *(loop.run_in_executor(_SYNC_POOL, _one, q) for q in queries)
+        )
+        ranked_lists = [r for r in results if r]
+        fused = rrf(ranked_lists, k=self.config.rrf_k, id_of=lambda h: (h.doc_id, h.text[:80]))
+        passages: list[Passage] = []
+        for i, (hit, score) in enumerate(fused, start=1):
+            passages.append(
+                Passage(
+                    id=f"p{i}",
+                    kind="rag",
+                    text=hit.text,
+                    quote=hit.text[:300],
+                    source=hit.file_name or hit.doc_id,
+                    page_label=str(hit.page_label) if hit.page_label is not None else None,
+                    score=hit.score,
+                    rerank_score=score,
+                    metadata=dict(hit.metadata),
+                )
+            )
+        return passages, errors
+
+    # -------------------------------------------------------- fournisseurs Web
+    def base_web_provider(self) -> SearchProvider:
+        """Fournisseur principal de la recherche Web (SearXNG par défaut)."""
+        if self.config.search_provider is not None:
+            return self.config.search_provider
+        return SearXNGProvider(
+            self.config.searxng_url,
+            self.config.searxng_timeout_s,
+            cache_ttl_s=self.config.search_cache_ttl_s,
+            max_retries=self.config.searxng_max_retries,
+            engine_cooldown_s=self.config.searxng_engine_cooldown_s,
+            max_concurrency=self.config.searxng_max_concurrency,
+            engines=self.config.searxng_engines,
+            categories=self.config.searxng_categories,
+            safesearch=self.config.searxng_safesearch,
+        )
+
+    def langsearch_provider(self, opts: SearchOptions) -> Optional[LangSearchProvider]:
+        """Fournisseur LangSearch de la requête, ou ``None``.
+
+        ``None`` quand la recherche parallèle est désactivée ou qu'aucune clé
+        n'est disponible (GUI, MCP) : SearXNG reste alors seul, sans échec.
+        LangSearch n'a ni langues, ni moteurs, ni catégories : seuls la
+        fraîcheur, le nombre de résultats, le mode texte et les domaines
+        transmis par l'orchestrateur le pilotent.
+        """
+        enabled = (
+            self.config.langsearch_enabled
+            if opts.langsearch_enabled is None
+            else bool(opts.langsearch_enabled)
+        )
+        api_key = (opts.langsearch_api_key or "").strip() or self.config.langsearch_api_key
+        if not enabled:
+            return None
+        if not api_key:
+            logger.info(
+                "LangSearch ignoré : aucune clé API (LANGSEARCH_API_KEY ou champ "
+                "« LangSearch API key » de l'onglet de recherche unifiée)"
+            )
+            return None
+        text_chars = (
+            self.config.langsearch_text_max_chars
+            if opts.langsearch_text_max_chars is None
+            else int(opts.langsearch_text_max_chars)
+        )
+        timeout_s = (
+            self.config.langsearch_timeout_s
+            if opts.langsearch_timeout_s is None
+            else float(opts.langsearch_timeout_s)
+        )
+        return LangSearchProvider(
+            api_key,
+            self.config.langsearch_url,
+            timeout_s,
+            max_retries=self.config.langsearch_max_retries,
+            cache_ttl_s=self.config.search_cache_ttl_s,
+            text_max_chars=text_chars,
+        )
+
+    def openalex_provider(self, opts: SearchOptions) -> Optional[OpenAlexProvider]:
+        """API OpenAlex de la requête, ou ``None``.
+
+        Gratuite, **sans clé** et sans quota : elle ne dépend donc d'aucune
+        option de requête, seulement de ``BRAINED_OPENALEX_ENABLED`` et de la
+        configuration (adresse de contact, clé facultative). C'est le seul
+        fournisseur qui n'a rien à arbitrer — il n'ajoute qu'un appel parallèle.
+        """
+        if not self.config.openalex_enabled:
+            return None
+        return OpenAlexProvider(
+            mailto=self.config.openalex_mailto,
+            api_key=self.config.openalex_api_key,
+            base_url=self.config.openalex_url,
+            timeout_s=self.config.openalex_timeout_s,
+            max_retries=self.config.openalex_max_retries,
+            cache_ttl_s=self.config.search_cache_ttl_s,
+        )
+
+    def semantic_scholar_provider(
+        self, opts: SearchOptions
+    ) -> Optional[SemanticScholarProvider]:
+        """API Semantic Scholar de la requête, ou ``None``.
+
+        Gratuite elle aussi, avec une clé **facultative** : sans clé, la file
+        partagée répond ``429`` presque en continu, d'où le cooldown du
+        fournisseur (§4.36) — le relais SearXNG sert alors la même source.
+        """
+        if not self.config.semantic_scholar_enabled:
+            return None
+        return SemanticScholarProvider(
+            api_key=self.config.semantic_scholar_api_key,
+            base_url=self.config.semantic_scholar_url,
+            timeout_s=self.config.semantic_scholar_timeout_s,
+            max_retries=self.config.semantic_scholar_max_retries,
+            cache_ttl_s=self.config.search_cache_ttl_s,
+            cooldown_s=self.config.semantic_scholar_cooldown_s,
+        )
+
+    async def _api_then_searxng(
+        self,
+        engine: str,
+        query: str,
+        api_call,
+        relay_kwargs: dict,
+        trace: Trace,
+        errors: list[PartialError],
+    ) -> list[SearchHit]:
+        """API scientifique d'abord, moteur SearXNG du même nom en relais.
+
+        Une seule mécanique pour OpenAlex (§4.35) et Semantic Scholar (§4.36) :
+
+        - l'API **remplace** le moteur homonyme (option B) : l'instance SearXNG
+          n'est plus interrogée pour cette source, ce qui supprime la requête en
+          double et les mêmes travaux arrivant avec des URL différentes ;
+        - le moteur reprend la main (option C) quand l'API **échoue** ou ne rend
+          **rien**. Les deux APIs sont gratuites, donc ce relais ne coûte rien
+          qu'un peu du budget de l'étape : un relais lent est coupé avec la
+          vague, il ne l'allonge pas ;
+        - le relais entre dans la trace (``searxng:<moteur>``) pour que la ligne
+          dise qui a réellement répondu, et deux pannes à la suite donnent une
+          ``PartialError`` qui les nomme toutes les deux.
+        """
+        failure = ""
+        try:
+            hits = await api_call()
+        except Exception as exc:
+            failure = str(exc) or exc.__class__.__name__
+            hits = []
+        if hits:
+            return hits
+        try:
+            relayed = await self.base_web_provider().search(query, **relay_kwargs)
+        except Exception as exc:
+            detail = str(exc) or exc.__class__.__name__
+            errors.append(
+                PartialError(
+                    stage="web_search",
+                    target=f"{query} [{engine}]",
+                    error=(failure or "aucun résultat")
+                    + f" ; relais SearXNG impossible : {detail}",
+                )
+            )
+            return []
+        if relayed:
+            logger.warning(
+                "%s %s (%s) : relais sur le moteur SearXNG « %s »",
+                engine,
+                "en échec" if failure else "muet",
+                failure or "0 résultat",
+                engine,
+            )
+            relay_name = searxng_relay_name(engine)
+            if relay_name not in trace.providers:
+                trace.providers.append(relay_name)
+            return relayed
+        if failure:
+            errors.append(
+                PartialError(
+                    stage="web_search",
+                    target=f"{query} [{engine}]",
+                    error=failure + " ; relais SearXNG : 0 résultat",
+                )
+            )
+        return []
+
+    def brightdata_provider(self, opts: SearchOptions) -> Optional[BrightDataProvider]:
+        """Fournisseur du **canal chinois** (Bright Data, moteur Baidu).
+
+        ``None`` quand la recherche est désactivée, ou sans clé API ni zone :
+        l'ensemble chinois reste alors sur SearXNG (langue ``zh``) et
+        LangSearch, sans échec. Aucun compteur local : le fournisseur est
+        sollicité dès qu'il est configuré, et seulement pour les ensembles que
+        :func:`is_baidu_group` reconnaît (4.md §4.25).
+        """
+        enabled = (
+            self.config.brightdata_enabled
+            if opts.brightdata_enabled is None
+            else bool(opts.brightdata_enabled)
+        )
+        if not enabled:
+            return None
+        api_key = (
+            opts.brightdata_api_key or ""
+        ).strip() or self.config.brightdata_api_key
+        zone = (opts.brightdata_zone or "").strip() or self.config.brightdata_zone
+        if not api_key or not zone:
+            logger.info(
+                "Canal chinois ignoré : clé API ou zone absente "
+                "(BRAINED_BRIGHTDATA_API_KEY / BRAINED_BRIGHTDATA_ZONE ou les "
+                "champs Bright Data de l'onglet de recherche unifiée)"
+            )
+            return None
+        return BrightDataProvider(
+            api_key,
+            zone,
+            self.config.brightdata_url,
+            timeout_s=(
+                self.config.brightdata_timeout_s
+                if opts.brightdata_timeout_s is None
+                else float(opts.brightdata_timeout_s)
+            ),
+            max_retries=self.config.brightdata_max_retries,
+            blocklist=DomainBlocklist(
+                self.config.baidu_block_domains, self.config.ublacklist_files
+            ),
+            cache_ttl_s=self.config.search_cache_ttl_s,
+        )
+
+    def decodo_provider(self, opts: SearchOptions) -> Optional[DecodoProvider]:
+        """Fournisseur SERP du créneau (Decodo, Google — US/anglais par défaut).
+
+        ``None`` quand la recherche est désactivée ou sans clé API : le premier
+        ensemble reste alors sur SearXNG (ou LangSearch, voir
+        ``_run_grouped_web``). La locale posée ici est le **défaut** : la
+        langue du groupe de mots-clés la remplace à l'appel (``fr`` → Google
+        France en français, ``fr-CA`` → Google Canada). Chaque appel réussi est
+        facturé, sans compteur local ; le relais ReefAPI prend la suite en cas
+        de panne (§4.23).
+        """
+        enabled = (
+            self.config.decodo_enabled
+            if opts.decodo_enabled is None
+            else bool(opts.decodo_enabled)
+        )
+        if not enabled:
+            return None
+        api_key = (opts.decodo_api_key or "").strip() or self.config.decodo_api_key
+        if not api_key:
+            logger.info(
+                "Decodo ignoré : aucune clé API (DECODO_API_KEY / DECODO ou le "
+                "champ Decodo de l'onglet de recherche unifiée)"
+            )
+            return None
+        return DecodoProvider(
+            api_key,
+            self.config.decodo_url,
+            gl=self.config.decodo_gl,
+            locale=self.config.decodo_locale,
+            uule=self.config.decodo_uule,
+            timeout_s=(
+                self.config.decodo_timeout_s
+                if opts.decodo_timeout_s is None
+                else float(opts.decodo_timeout_s)
+            ),
+            max_retries=self.config.decodo_max_retries,
+            cache_ttl_s=self.config.search_cache_ttl_s,
+        )
+
+    def reefapi_provider(self, opts: SearchOptions) -> Optional[ReefApiProvider]:
+        """Fournisseur ReefAPI de la requête, ou ``None``.
+
+        Relais du créneau de :meth:`decodo_provider` : le premier ensemble de
+        mots-clés. ``None`` quand la recherche est désactivée ou sans clé API —
+        le premier ensemble reste alors sur SearXNG (ou LangSearch, voir
+        ``_run_grouped_web``).
+        """
+        enabled = (
+            self.config.reefapi_enabled
+            if opts.reefapi_enabled is None
+            else bool(opts.reefapi_enabled)
+        )
+        if not enabled:
+            return None
+        api_key = (opts.reefapi_api_key or "").strip() or self.config.reefapi_api_key
+        if not api_key:
+            logger.info(
+                "ReefAPI ignorée : aucune clé API (BRAINED_REEFAPI_API_KEY ou le "
+                "champ ReefAPI de l'onglet de recherche unifiée)"
+            )
+            return None
+        return ReefApiProvider(
+            api_key,
+            self.config.reefapi_url,
+            timeout_s=(
+                self.config.reefapi_timeout_s
+                if opts.reefapi_timeout_s is None
+                else float(opts.reefapi_timeout_s)
+            ),
+            max_retries=self.config.reefapi_max_retries,
+            engine=(opts.reefapi_engine or "").strip() or self.config.reefapi_engine,
+            country=self.config.reefapi_country,
+            cache_ttl_s=self.config.search_cache_ttl_s,
+        )
+
+    def serpapi_provider(self, opts: SearchOptions) -> Optional[SerpApiBaiduProvider]:
+        """SerpApi (moteur ``baidu``) : **conservé, hors routage** (§4.26).
+
+        Il a servi de canal chinois jusqu'au §4.26, où Bright Data l'a remplacé
+        (:meth:`brightdata_provider`). La fabrique reste disponible — et testée —
+        pour l'« autre chose » à laquelle SerpApi est destiné, mais **aucune
+        voie de recherche ne l'appelle** : ``serpapi_enabled`` vaut ``false``
+        par défaut, et un appelant qui le veut explicitement construit le
+        fournisseur lui-même. Le remettre dans un créneau est une décision de
+        configuration, pas une modification de code.
+        """
+        enabled = (
+            self.config.serpapi_enabled
+            if opts.serpapi_enabled is None
+            else bool(opts.serpapi_enabled)
+        )
+        if not enabled:
+            return None
+        api_key = (opts.serpapi_api_key or "").strip() or self.config.serpapi_api_key
+        if not api_key:
+            logger.info(
+                "SerpApi/Baidu ignorée : aucune clé API (SERPAPI_API_KEY ou le "
+                "champ SerpApi de l'onglet de recherche unifiée)"
+            )
+            return None
+        return SerpApiBaiduProvider(
+            api_key,
+            self.config.serpapi_url,
+            engine=(opts.serpapi_engine or "").strip() or self.config.serpapi_engine,
+            ct=self.config.serpapi_ct,
+            timeout_s=(
+                self.config.serpapi_timeout_s
+                if opts.serpapi_timeout_s is None
+                else float(opts.serpapi_timeout_s)
+            ),
+            max_retries=self.config.serpapi_max_retries,
+            blocklist=DomainBlocklist(
+                self.config.baidu_block_domains, self.config.ublacklist_files
+            ),
+            cache_ttl_s=self.config.search_cache_ttl_s,
+        )
+
+    def paid_web_providers(
+        self, opts: SearchOptions
+    ) -> list[tuple[str, SearchProvider]]:
+        """Les API facturées du créneau, dans l'ordre d'appel.
+
+        ``[("decodo", provider), ("reefapi", provider)]``, filtré par la
+        configuration : **Decodo** d'abord s'il a une clé, puis **ReefAPI** en
+        relais s'il en a une. Le premier sert le premier ensemble (voir
+        :meth:`paid_web_provider`) ; les suivants ne servent qu'en **relais**
+        quand l'appel du précédent échoue (§4.23) — un appel échoué n'est
+        facturé par aucune des deux API, donc rejouer la requête sur la
+        suivante ne coûte rien.
+        """
+        chain: list[tuple[str, SearchProvider]] = []
+        for name, factory in (
+            ("decodo", self.decodo_provider),
+            ("reefapi", self.reefapi_provider),
+        ):
+            provider = factory(opts)
+            if provider is not None:
+                chain.append((name, provider))
+        return chain
+
+    def paid_web_provider(self, opts: SearchOptions) -> tuple[str, Optional[SearchProvider]]:
+        """Fournisseur Web facturé du premier ensemble : ``(nom, fournisseur)``.
+
+        Un seul appel payant par ensemble : **Decodo** s'il a une clé, sinon
+        **ReefAPI** s'il en a une, sinon ``("", None)``. Les deux ne facturent
+        donc jamais la même requête, et l'ordre est stable : c'est Decodo qui
+        interroge Google (américain, en anglais) depuis le §4.26, et ReefAPI
+        n'est qu'un relais. En cas d'échec de l'appel, le relais défini par
+        :meth:`paid_web_providers` prend la suite.
+        """
+        chain = self.paid_web_providers(opts)
+        return chain[0] if chain else ("", None)
+
+    # ------------------------------------------------------- réglage du quota
+    def quota_mode(self, opts) -> str:
+        """``light`` ou ``frequent`` : le seul réglage du quota (4.md §4.24).
+
+        ``light`` (défaut) sollicite le fournisseur à quota sur **toutes** les
+        recherches ; ``frequent`` seulement quand il apporte ce que le reste
+        n'apporte pas. Aucun compteur : le mode est la seule politique.
+        """
+        return normalize_quota_mode(
+            getattr(opts, "quota_mode", None) or self.config.quota_mode
+        )
+
+    def paid_allowed(self, opts) -> bool:
+        """Les fournisseurs à quota sont-ils autorisés pour cette recherche ?
+
+        ``SearchOptions.paid_web`` explicite l'emporte ; ``None`` suit le
+        réglage d'usage. Le second tour du mode ``frequent`` le met à ``False``
+        (4.md §4.34) : les ensembles supplémentaires sont servis par SearXNG et
+        LangSearch seuls, pour ne pas consommer le quota.
+        """
+        flag = getattr(opts, "paid_web", None)
+        return True if flag is None else bool(flag)
+
+    def second_pass_sets(self, request, settings, mode: str) -> int:
+        """Nombre d'ensembles de mots-clés demandés à sum_LLM pour le second tour.
+
+        Zéro quand le second tour est impossible (profil sans second passage,
+        recherche sans Web) : le prompt de sum_LLM ne demande alors aucun
+        jugement de couverture. ``light`` en demande
+        :data:`SECOND_PASS_SETS_LIGHT` (le quota du compte est loin),
+        ``frequent`` :data:`SECOND_PASS_SETS_FREQUENT` seulement — et ces
+        ensembles ne sollicitent aucun fournisseur à quota.
+        """
+        if not getattr(settings, "second_pass", False):
+            return 0
+        if "web" not in (getattr(request, "sources", None) or []):
+            return 0
+        return (
+            SECOND_PASS_SETS_FREQUENT if mode == "frequent" else SECOND_PASS_SETS_LIGHT
+        )
+
+    def quota_is_relevant(self, category: str = "general", located: Optional[bool] = None) -> bool:
+        """Raisons connues **avant** l'appel : vue verticale, localisation.
+
+        Ce sont les deux cas où un SERP sait faire ce qu'un moteur agrégé ne
+        sait pas : une vue verticale (actualités, images, shopping) et une
+        localisation précise.
+        """
+        if (category or "general") != "general":
+            return True
+        if located is None:
+            located = bool(self.config.decodo_uule)
+        return bool(located)
+
+    @staticmethod
+    def quota_opens_after_gap(searx_hits: list[SearchHit]) -> bool:
+        """Raison connue **après** : le moteur gratuit est muet ou faible.
+
+        Moins de :data:`QUOTA_WEAK_SEARXNG_URLS` URL uniques (zéro compris) :
+        la recherche ne tient pas debout sur SearXNG seul.
+        """
+        unique = {normalize_url(hit.url) for hit in searx_hits if hit.url}
+        return len(unique) < QUOTA_WEAK_SEARXNG_URLS
+
+    async def _relay_paid_call(
+        self,
+        query: str,
+        kwargs: dict,
+        relays: list[tuple[str, SearchProvider]],
+        errors: list[PartialError],
+        failed_name: str,
+        failure: BaseException,
+    ) -> tuple[list[SearchHit], str]:
+        """Rejoue sur l'API à quota suivante un appel qui vient d'échouer.
+
+        Rend ``(hits, nom_du_relais)``, ou ``([], "")`` quand aucun relais n'a
+        répondu. Le relais n'est tenté que sur une **panne** (zone absente,
+        clé révoquée, 5xx) : l'appel échoué n'a consommé le quota de personne.
+        Chaque échec est nommé dans ``errors`` (fournisseur fautif et relais
+        retenu), pour que la trace dise qui a réellement répondu.
+        """
+        for name, provider in relays:
+            try:
+                hits = await provider.search(query, **kwargs)
+            except Exception as exc:
+                errors.append(
+                    PartialError(
+                        stage="web_search",
+                        target=f"{query} [{name}]",
+                        error=str(exc) or exc.__class__.__name__,
+                    )
+                )
+                continue
+            errors.append(
+                PartialError(
+                    stage="web_search",
+                    target=f"{query} [{failed_name}]",
+                    error=f"{str(failure) or failure.__class__.__name__} ; relais {name}",
+                )
+            )
+            return hits, name
+        return [], ""
+
+    async def _langsearch_last_resort(
+        self, provider: LangSearchProvider, query: str, freshness: str, settings, opts
+    ) -> list[SearchHit]:
+        """Un appel LangSearch quand **aucun** fournisseur n'a rendu d'URL.
+
+        Dernier recours seulement (§4.23) : LangSearch garde son propre
+        ensemble de mots-clés et n'est pas le secours d'une API payante qui
+        aurait répondu — mais quand SearXNG est muet **et** que les API
+        facturées sont en panne, mieux vaut une réponse nommée qu'un vide.
+        """
+        try:
+            return await provider.search(
+                query,
+                max_results=LANGSEARCH_COUNT,
+                lang=[],
+                freshness=freshness,
+                engines=None,
+                categories=[],
+                include_domains=opts.include_domains or None,
+                exclude_domains=opts.exclude_domains or None,
+                use_cache=settings.use_cache,
+            )
+        except Exception as exc:  # un dernier recours qui casse ne casse rien
+            logger.info("LangSearch en dernier recours indisponible : %s", exc)
+            return []
+
+    # ------------------------------------------------------------------ Web
+    async def _run_grouped_web(
+        self,
+        request: SearchRequest,
+        settings: EffectiveSettings,
+        trace: Trace,
+        remaining: Callable[[], float],
+    ) -> tuple[list[Passage], list[PartialError]]:
+        """Web retrieval with independent controls for each keyword set.
+
+        SearXNG receives exactly one configured engine per group. Les deux
+        fournisseurs à quota se partagent les ensembles pour ne jamais
+        consommer deux fois pour la même requête : le **premier** ensemble va au
+        SERP (Bright Data, ou ReefAPI quand c'est lui qui est configuré), le
+        **deuxième et les suivants** à LangSearch (count=15, extraits seuls).
+        Le mode d'usage décide de l'ampleur (4.md §4.24) : ``light`` sollicite
+        le fournisseur à quota sur **tous** les ensembles, ``frequent``
+        seulement sur le premier et seulement s'il est très pertinent (vue
+        verticale, localisation) ou si SearXNG n'a pas suffi. Sans SERP
+        configuré (ni clé ni zone), LangSearch sert aussi le premier ensemble :
+        une recherche à un seul ensemble n'a jamais SearXNG pour unique
+        fournisseur. Registered plugins are added only by an administrator's
+        category map.
+
+        L'**API OpenAlex** (4.md §4.35) s'ajoute quand l'interface demande la
+        recherche scientifique (catégorie SearXNG ``science``, ou moteur
+        ``openalex`` nommé) : gratuite et sans clé, elle ne prend aucun créneau.
+
+        Le **canal chinois** (SerpApi/Baidu, 4.md §4.25) a son propre créneau :
+        il sert le **premier** ensemble chinois d'une catégorie de
+        :data:`BAIDU_CATEGORIES`, et cet ensemble ne part donc ni chez Bright
+        Data ni chez ReefAPI. Un seul appel payant par ensemble, comme avant.
+
+        L'**API OpenAlex** (4.md §4.35) s'ajoute, gratuitement, aux ensembles
+        d'une catégorie dont la liste de sources cite ``openalex`` (catégories
+        scientifiques) : elle ne prend aucun créneau, ne demande aucune clé et
+        ne remplace personne.
+        """
+        errors: list[PartialError] = []
+        if "web" not in request.sources:
+            return [], errors
+        opts = request.options
+        base_provider = self.base_web_provider()
+        lang_provider = self.langsearch_provider(opts)
+        # API OpenAlex (4.md §4.35) : gratuite et sans clé, elle ne prend aucun
+        # créneau. Elle est résolue ici et servie aux ensembles plus bas.
+        openalex = self.openalex_provider(opts)
+        # API Semantic Scholar (4.md §4.36) : gratuite, clé facultative, cooldown
+        # après un 429. Elle ne prend aucun créneau non plus.
+        semantic_scholar = self.semantic_scholar_provider(opts)
+        # ``paid_web=False`` (second tour du mode « fréquente », 4.md §4.34) :
+        # aucun fournisseur à quota, donc aucun relais non plus
+        paid_chain = self.paid_web_providers(opts) if self.paid_allowed(opts) else []
+        serp_name, serp_provider = paid_chain[0] if paid_chain else ("", None)
+        # API facturées de secours : une panne du fournisseur du créneau (zone
+        # absente, clé révoquée) ne doit pas rendre le premier ensemble muet,
+        # l'appel échoué n'étant facturé par personne
+        relays = paid_chain[1:]
+        plugins = self.config.provider_plugins
+        # Canal chinois (4.md §4.25) : un seul ensemble y a droit, le premier
+        # qui soit à la fois chinois et d'une catégorie technique/scientifique.
+        # Les autres ensembles chinois (deuxième langue d'un même sujet) et les
+        # catégories non concernées restent sur les fournisseurs habituels.
+        baidu_provider = (
+            self.brightdata_provider(opts) if self.paid_allowed(opts) else None
+        )
+        baidu_index = next(
+            (
+                index
+                for index, group in enumerate(request.web_queries)
+                if is_baidu_group(group)
+            ),
+            None,
+        )
+        if baidu_provider is None:
+            baidu_index = None
+        # Réglage du quota (4.md §4.24) : ``light`` ouvre le créneau sur tous
+        # les ensembles, ``frequent`` seulement sur le premier et s'il est très
+        # pertinent. La trace ne liste que les fournisseurs réellement ouverts.
+        mode = self.quota_mode(opts)
+        located = bool(getattr(serp_provider, "uule", ""))
+        first_group = request.web_queries[0] if request.web_queries else None
+        serp_in_wave = serp_provider is not None and (
+            mode == "light"
+            or (
+                first_group is not None
+                and self.quota_is_relevant(first_group.category, located)
+            )
+        )
+        # LangSearch ne sert que les ensembles 2 et suivants — ou le premier
+        # quand aucun fournisseur à quota n'est ouvert pour cette vague.
+        lang_used = lang_provider is not None and (
+            len(request.web_queries) > 1 or not serp_in_wave
+        )
+        # OpenAlex (§4.35) et Semantic Scholar (§4.36) : la catégorie de
+        # l'ensemble dit si son index scientifique est interrogé. ``dispatch``
+        # est la seule source de vérité (il applique aussi la règle de langue de
+        # Semantic Scholar), donc la trace en dérive au lieu de la recalculer.
+        api_providers = {
+            OPENALEX_PROVIDER: openalex,
+            SEMANTIC_SCHOLAR_PROVIDER: semantic_scholar,
+        }
+        api_used: list[str] = []
+        for index, group in enumerate(request.web_queries):
+            for spec in self.category_sources.dispatch(
+                group, index, paid="", paid_all=False
+            ):
+                name = spec["provider"]
+                if name in api_providers and api_providers[name] is not None:
+                    if name not in api_used:
+                        api_used.append(name)
+        trace.providers = (
+            ["searxng"]
+            + ([serp_name] if serp_in_wave else [])
+            + ([BAIDU_PROVIDER] if baidu_index is not None else [])
+            + (["langsearch"] if lang_used else [])
+            + api_used
+        )
+
+        async def _serp(query: str, kwargs: dict, state: dict) -> list[SearchHit]:
+            """Appel à l'API à quota ; une **panne** est relayée tout de suite.
+
+            L'API suivante du créneau prend alors la requête : l'appel échoué
+            n'a été décompté par personne.
+            """
+            try:
+                return await serp_provider.search(query, **kwargs)
+            except Exception as exc:
+                hits, relay = await self._relay_paid_call(
+                    query, kwargs, relays, errors, serp_name, exc
+                )
+                if not relay:
+                    raise
+                state["relay"] = relay
+                logger.warning("%s en panne (%s), relais sur %s", serp_name, exc, relay)
+                return hits
+
+        async def _baidu(query: str, kwargs: dict) -> list[SearchHit]:
+            """Appel au canal chinois : aucun relais, une erreur est nommée.
+
+            Relayer une requête chinoise vers Bright Data consommerait un crédit
+            d'un autre compte pour un index qui n'indexe pas le chinois : une
+            panne du canal est donc nommée ici, et le dernier recours LangSearch
+            (§4.23) reste le filet quand plus rien n'a rendu d'URL.
+            """
+            try:
+                return await baidu_provider.search(query, **kwargs)
+            except Exception as exc:
+                errors.append(
+                    PartialError(
+                        stage="web_search",
+                        target=f"{query} [{BAIDU_PROVIDER}]",
+                        error=str(exc) or exc.__class__.__name__,
+                    )
+                )
+                return []
+
+        def _paid_kwargs(group: WebQuery) -> dict:
+            """Arguments d'un appel au fournisseur à quota, pour un ensemble.
+
+            Le même dictionnaire sert à la vague parallèle et au relais d'après
+            coup (mode ``frequent``) : la requête doit être identique.
+            """
+            return {
+                "max_results": settings.results_per_query,
+                "lang": [group.language],
+                "freshness": None
+                if group.time_range == "any"
+                else group.time_range,
+                "category": group.category,
+                "engines": None,
+                "categories": [],
+                "include_domains": opts.include_domains or None,
+                "exclude_domains": opts.exclude_domains or None,
+                "use_cache": settings.use_cache,
+            }
+
+        def _api_relay_kwargs(group: WebQuery, engine: str) -> dict:
+            """Arguments du relais SearXNG d'une API (§4.35, §4.36, option C).
+
+            Le moteur homonyme est demandé **seul** : le relais doit rendre la
+            même source que l'API, pas élargir la recherche aux moteurs
+            généraux. ``strict_engines`` garde l'échec explicite : si
+            l'instance ne charge pas ce moteur, l'erreur le dit au lieu de
+            faire passer une recherche généraliste pour un relais.
+            """
+            return {
+                "max_results": settings.results_per_query,
+                "lang": [group.language],
+                "freshness": None
+                if group.time_range == "any"
+                else group.time_range,
+                "engines": [engine],
+                "categories": [],
+                "safesearch": opts.safesearch,
+                "strict_engines": True,
+                "include_domains": opts.include_domains or None,
+                "exclude_domains": opts.exclude_domains or None,
+                "use_cache": settings.use_cache,
+            }
+
+        def _alone_in_group(group_index: int) -> bool:
+            """Le premier ensemble n'aura **aucun** second index gratuit.
+
+            Vrai quand aucun fournisseur à quota n'est configuré, ou quand le
+            mode ``frequent`` ne l'ouvre pas : LangSearch prend alors le relais
+            pour que ce premier ensemble ne dépende pas du seul SearXNG.
+            """
+            return (
+                group_index == 0
+                and lang_provider is not None
+                and not serp_in_wave
+                and group_index != baidu_index
+            )
+
+        async def _one(
+            group_index: int, group: WebQuery, variant: bool = False
+        ) -> list[SearchHit]:
+            calls = []
+            serp_state: dict = {}
+            # mode ``light`` : le fournisseur à quota sert **tous** les
+            # ensembles. Mode ``frequent`` : le premier seulement, et seulement
+            # s'il est très pertinent (vue verticale, localisation) — sinon il
+            # est appelé après la vague si SearXNG n'a pas suffi.
+            opens_now = serp_provider is not None and (
+                mode == "light" or self.quota_is_relevant(group.category, located)
+            )
+            # une **variante** sel_LLM ne paie jamais le canal chinois : elle
+            # arriverait avec ``group_index`` 0 et multiplierait les crédits
+            # Baidu par le nombre de variantes (§4.25)
+            baidu_here = (
+                baidu_index is not None
+                and group_index == baidu_index
+                and not variant
+            )
+            # un ensemble ne consomme qu'un seul quota : celui de Baidu quand
+            # c'est le canal chinois qui le sert
+            specs = self.category_sources.dispatch(
+                group,
+                group_index,
+                paid="" if baidu_here else (serp_name if opens_now else ""),
+                paid_all=mode == "light" and not baidu_here,
+            )
+            if baidu_here:
+                specs.append(
+                    {
+                        "provider": BAIDU_PROVIDER,
+                        "query": group.query,
+                        "language": group.language,
+                        "time_range": group.time_range,
+                    }
+                )
+            if _alone_in_group(group_index):
+                specs.append(
+                    {
+                        "provider": "langsearch",
+                        "query": group.query,
+                        "language": None,
+                        "count": LANGSEARCH_COUNT,
+                        "freshness": group.time_range,
+                    }
+                )
+            for spec in specs:
+                name = spec["provider"]
+                if name == "searxng":
+                    provider = base_provider
+                    kwargs = {
+                        "max_results": settings.results_per_query,
+                        "lang": [spec["language"]],
+                        "freshness": None
+                        if spec["time_range"] == "any"
+                        else spec["time_range"],
+                        "engines": spec["engines"],
+                        "categories": spec["categories"],
+                        "safesearch": opts.safesearch,
+                        "strict_engines": True,
+                    }
+                elif name == "langsearch":
+                    if lang_provider is None:
+                        continue
+                    provider = lang_provider
+                    kwargs = {
+                        "max_results": spec["count"],
+                        "lang": [],
+                        "freshness": spec["freshness"],
+                        "engines": None,
+                        "categories": [],
+                    }
+                elif name == BAIDU_PROVIDER:
+                    if baidu_provider is None:
+                        continue
+                    provider = baidu_provider
+                    kwargs = _paid_kwargs(group)
+                elif name in API_ENGINES:
+                    # API scientifique (OpenAlex §4.35, Semantic Scholar §4.36)
+                    provider = api_providers.get(name)
+                    if provider is None:
+                        continue
+                    kwargs = {
+                        "max_results": settings.results_per_query,
+                        "lang": [spec["language"]],
+                        "freshness": None
+                        if spec["time_range"] == "any"
+                        else spec["time_range"],
+                        "engines": None,
+                        "categories": [],
+                    }
+                elif name in PAID_PROVIDER_NAMES:
+                    if serp_provider is None or name != serp_name:
+                        continue
+                    provider = serp_provider
+                    kwargs = _paid_kwargs(group)
+                else:
+                    provider = plugins.get(name) if plugins is not None else None
+                    if provider is None:
+                        errors.append(
+                            PartialError(
+                                stage="web_search",
+                                target=f"{group.query} [{name}]",
+                                error="Search provider plugin is unavailable",
+                            )
+                        )
+                        continue
+                    kwargs = {
+                        "max_results": settings.results_per_query,
+                        "lang": [spec["language"]],
+                        "freshness": None
+                        if spec["time_range"] == "any"
+                        else spec["time_range"],
+                    }
+                kwargs.update(
+                    include_domains=opts.include_domains or None,
+                    exclude_domains=opts.exclude_domains or None,
+                    use_cache=settings.use_cache,
+                )
+                if name in PAID_PROVIDER_NAMES:
+                    calls.append((provider, _serp(group.query, kwargs, serp_state)))
+                elif name == BAIDU_PROVIDER:
+                    calls.append((provider, _baidu(group.query, kwargs)))
+                elif name in API_ENGINES:
+                    # API d'abord, moteur SearXNG du même nom en relais
+                    calls.append(
+                        (
+                            provider,
+                            self._api_then_searxng(
+                                name,
+                                group.query,
+                                lambda provider=provider: provider.search(
+                                    group.query, **kwargs
+                                ),
+                                _api_relay_kwargs(group, name),
+                                trace,
+                                errors,
+                            ),
+                        )
+                    )
+                else:
+                    calls.append((provider, provider.search(group.query, **kwargs)))
+            if not calls:
+                return []
+            # quota de l'étape : les fournisseurs lents sont coupés, les
+            # résultats déjà arrivés sont conservés (``asyncio.gather`` les
+            # perdait tous en cas d'échéance)
+            budget = self._stage_budget(settings, "search", remaining)
+            tasks = {
+                asyncio.create_task(coro): provider for provider, coro in calls
+            }
+            try:
+                done, pending = await asyncio.wait(set(tasks), timeout=budget)
+            except asyncio.CancelledError:
+                # deadline de la recherche : aucun appel de fournisseur ne doit
+                # rester en vol sans être attendu (tâches orphelines)
+                for task in tasks:
+                    task.cancel()
+                raise
+            partial_hits: list[SearchHit] = []
+            for task in pending:
+                provider = tasks[task]
+                task.cancel()
+                salvaged = self._partial_hits_of(provider)
+                partial_hits.extend(salvaged)
+                detail = (
+                    f"recherche interrompue après {budget:g} s"
+                    if not salvaged
+                    else f"recherche interrompue après {budget:g} s "
+                    f"({len(salvaged)} résultat(s) conservé(s))"
+                )
+                errors.append(
+                    PartialError(
+                        stage="web_search",
+                        target=f"{group.query} [{provider.name}]",
+                        error=detail,
+                    )
+                )
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            for hit in partial_hits:
+                setattr(hit, "partial", True)
+            hits: list[SearchHit] = list(partial_hits)
+            searx_hits: list[SearchHit] = []
+            for task in done:
+                provider = tasks[task]
+                try:
+                    result = task.result()
+                except BaseException as e:
+                    errors.append(
+                        PartialError(
+                            stage="web_search",
+                            target=f"{group.query} [{provider.name}]",
+                            error=str(e) or e.__class__.__name__,
+                        )
+                    )
+                    continue
+                hits.extend(result)
+                if provider is base_provider:
+                    searx_hits.extend(result)
+                self._report_failed_engines(provider, result, group, trace, errors)
+            if serp_state.get("relay") and serp_state["relay"] not in trace.providers:
+                # l'API qui a réellement répondu figure dans la trace
+                trace.providers.append(serp_state["relay"])
+            if serp_state.get("relay"):
+                relays_used[group_index] = serp_state["relay"]
+            if (
+                mode == "frequent"
+                and serp_provider is not None
+                and group_index == 0
+                and not opens_now
+                and self.quota_opens_after_gap(searx_hits)
+            ):
+                # SearXNG n'a pas suffi : le fournisseur à quota prend le
+                # relais, une seule fois par recherche (mode « fréquente »).
+                extra_state: dict = {}
+                try:
+                    extra = await _serp(
+                        group.query, _paid_kwargs(group), extra_state
+                    )
+                except Exception as exc:
+                    errors.append(
+                        PartialError(
+                            stage="web_search",
+                            target=f"{group.query} [{serp_name}]",
+                            error=str(exc) or exc.__class__.__name__,
+                        )
+                    )
+                else:
+                    hits.extend(extra)
+                    if extra_state.get("relay") and extra_state["relay"] not in trace.providers:
+                        trace.providers.append(extra_state["relay"])
+                    if serp_name not in trace.providers:
+                        trace.providers.append(serp_name)
+            return hits
+
+        async def _variants(queries: list[str]) -> list[str]:
+            llm2 = self.resolve_llm2(request.llm2_name, request.llm2_fallbacks)
+            if not (
+                settings.query_variants
+                and settings.use_llm2
+                and llm2 is not None
+                and remaining() > 2.0
+            ):
+                return []
+            try:
+                return await expand_queries(
+                    llm2,
+                    request.brief,
+                    queries,
+                    settings.query_variants,
+                    timeout_s=self._llm_budget(
+                        settings.llm2_timeout_s, llm2, remaining
+                    ),
+                )
+            except Exception as exc:
+                logger.info("Query variants unavailable: %s", exc)
+                return []
+
+        queries = request.queries()
+        #: ensemble -> API payante qui a réellement répondu (relais compris)
+        relays_used: dict[int, str] = {}
+        variants_task = asyncio.create_task(_variants(queries))
+        results = await asyncio.gather(
+            *(_one(index, group) for index, group in enumerate(request.web_queries))
+        )
+        variants = await variants_task
+        if variants:
+            # Generated variants inherit the first group's language, category
+            # and recency; they never bypass that group's selected engines.
+            # ``variant=True`` : le canal chinois ne les sert pas (§4.25).
+            results += await asyncio.gather(
+                *(_one(0, request.web_queries[0].model_copy(update={"keywords": [v]}), variant=True)
+                  for v in variants)
+            )
+        trace.queries.extend(
+            self.category_sources.trace(
+                group,
+                index,
+                # l'ensemble servi par Baidu n'a pas vu le SERP du créneau :
+                # ni ``paid`` ni les relais ne le concernent
+                paid="" if index == baidu_index else relays_used.get(index, serp_name),
+                paid_all=mode == "light" and index != baidu_index,
+                # le canal chinois ne vient pas de ``dispatch`` : la ligne de
+                # trace le nomme explicitement, sinon elle annoncerait un
+                # fournisseur qui n'a pas répondu
+                extra=(BAIDU_PROVIDER,) if index == baidu_index else (),
+            )
+            for index, group in enumerate(request.web_queries)
+        )
+        trace.queries.extend(f"web variant: {q}" for q in variants)
+        # un hit récupéré sur une recherche coupée ne peut pas déloger un hit
+        # d'une recherche menée à son terme : il part dans un classement à
+        # part, pondéré bas (§4.16)
+        ranked_lists, weights = [], []
+        for index, hits in enumerate(results):
+            base_weight = (
+                VARIANT_WEIGHT if index >= len(queries) else 1.0
+            )
+            full = [h for h in hits if not getattr(h, "partial", False)]
+            cut = [h for h in hits if getattr(h, "partial", False)]
+            for part, factor in ((full, 1.0), (cut, PARTIAL_HIT_WEIGHT)):
+                if part:
+                    ranked_lists.append(part)
+                    weights.append(base_weight * factor)
+        if not ranked_lists and lang_provider is not None and not lang_used:
+            # Dernier recours (§4.23) : SearXNG muet **et** API facturées en
+            # panne. LangSearch répond alors pour le premier ensemble — sans
+            # double facturation, l'appel payant n'ayant rien rendu.
+            rescue = await self._langsearch_last_resort(
+                lang_provider,
+                request.web_queries[0].query,
+                request.web_queries[0].time_range,
+                settings,
+                opts,
+            )
+            if rescue:
+                ranked_lists.append(rescue)
+                weights.append(1.0)
+                if "langsearch" not in trace.providers:
+                    trace.providers.append("langsearch")
+                trace.queries.append(
+                    f"web last resort: {request.web_queries[0].query} [langsearch]"
+                )
+        if not ranked_lists:
+            # Un vide silencieux est indétectable par l'appelant : sans cette
+            # ligne, un SearXNG muet et un SERP non configuré rendaient
+            # ``passages: []`` sans aucun ``partial_error``. Une étape déjà
+            # interrompue a nommé sa cause : on ne la répète pas.
+            if not any(error.stage == "web_search" for error in errors):
+                errors.append(
+                    PartialError(
+                        stage="web_search",
+                        target=", ".join(queries),
+                        error=(
+                            "aucun fournisseur n'a rendu d'URL (SearXNG vide ou "
+                            "moteurs en échec ; SERP non configuré"
+                        ),
+                    )
+                )
+            return [], errors
+        fused = rrf(ranked_lists, k=self.config.rrf_k, id_of=lambda h: h.url, weights=weights)
+        all_hits: list[SearchHit] = []
+        seen_urls: set[str] = set()
+        for hit, _score in fused:
+            url = normalize_url(hit.url)
+            if url and url not in seen_urls:
+                seen_urls.add(url)
+                all_hits.append(hit)
+        return await self._scrape_web_hits(
+            request, settings, trace, errors, remaining, all_hits
+        )
+
+    async def _run_web(
+        self,
+        request: SearchRequest,
+        settings: EffectiveSettings,
+        trace: Trace,
+        remaining: Callable[[], float],
+    ) -> tuple[list[Passage], list[PartialError]]:
+        errors: list[PartialError] = []
+        if "web" not in request.sources:
+            return [], errors
+        opts = request.options
+        base_provider = self.base_web_provider()
+        lang_provider = self.langsearch_provider(opts)
+        # API OpenAlex (4.md §4.35) : ce chemin n'a pas de catégorie applicative,
+        # le signal est donc celui de l'interface — catégorie SearXNG ``science``
+        # ou moteur ``openalex`` nommé. Gratuite et sans clé, elle n'occupe
+        # aucun créneau.
+        # API scientifiques (4.md §4.35, §4.36) : ce chemin n'a pas de catégorie
+        # applicative, le signal est donc celui de l'interface — catégorie
+        # SearXNG ``science``, ou moteur servi par une API nommé. Gratuites, elles
+        # n'occupent aucun créneau.
+        science_wanted = science_apis_requested(opts.categories, opts.engines)
+        openalex = self.openalex_provider(opts)
+        semantic_scholar = self.semantic_scholar_provider(opts)
+        openalex_wanted = openalex is not None and science_wanted
+        # Semantic Scholar est un index anglophone : comme son moteur, il n'est
+        # interrogé que si une langue de la requête est l'anglais (routing.py)
+        semantic_scholar_wanted = (
+            semantic_scholar is not None
+            and science_wanted
+            and any(
+                serves_language(SEMANTIC_SCHOLAR_PROVIDER, code)
+                for code in (opts.lang or ["en"])
+            )
+        )
+        # ``paid_web=False`` (second tour du mode « fréquente », 4.md §4.34) :
+        # aucun fournisseur à quota, donc aucun relais non plus
+        paid_chain = self.paid_web_providers(opts) if self.paid_allowed(opts) else []
+        serp_name, serp_provider = paid_chain[0] if paid_chain else ("", None)
+        # Fournisseurs à quota de secours, comme dans la voie groupée (§4.23)
+        relays = paid_chain[1:]
+        # Réglage du quota (4.md §4.24) : ``light`` sert **toutes** les
+        # requêtes, ``frequent`` la première seulement, et seulement si elle est
+        # très pertinente (localisation) ou si SearXNG n'a pas suffi.
+        mode = self.quota_mode(opts)
+        located = bool(getattr(serp_provider, "uule", ""))
+        quota_relevant = self.quota_is_relevant("general", located)
+        providers = (
+            [base_provider]
+            + ([lang_provider] if lang_provider else [])
+            + ([openalex] if openalex_wanted else [])
+            + ([semantic_scholar] if semantic_scholar_wanted else [])
+        )
+        # Canal chinois (4.md §4.25) : ce chemin n'a pas de catégorie
+        # applicative (l'onglet envoie ``keyword_sets``), le seul signal est donc
+        # la langue demandée. Une recherche en ``zh`` sollicite Baidu **une
+        # fois**, sur sa première requête.
+        baidu_provider = (
+            self.brightdata_provider(opts) if self.paid_allowed(opts) else None
+        )
+        baidu_wanted = baidu_provider is not None and any(
+            is_chinese_language(code) for code in (opts.lang or [])
+        )
+        trace.providers = [p.name for p in providers]
+        if serp_provider is not None and (mode == "light" or quota_relevant):
+            trace.providers.append(serp_name)
+        if baidu_wanted:
+            trace.providers.append(BAIDU_PROVIDER)
+        # ``count`` de LangSearch : sa propre valeur si elle est réglée, sinon
+        # le nombre de résultats par requête de la recherche
+        lang_count = int(opts.langsearch_count or self.config.langsearch_count or 0)
+        # sel_LLM résolu d'abord : il peut aussi réécrire les requêtes (variantes
+        # synonymes, FR/EN, site:) avant/pendant la recherche
+        llm2 = self.resolve_llm2(request.llm2_name, request.llm2_fallbacks)
+        queries = request.queries()
+        def _targets(index: int) -> list:
+            """Fournisseurs d'une requête, selon le réglage du quota.
+
+            Mode ``light`` : le fournisseur à quota sert **toutes** les
+            requêtes (le quota du compte est loin). Mode ``frequent`` : la
+            première seulement, et uniquement si elle est très pertinente ; les
+            autres restent chez SearXNG et LangSearch. Dans les deux cas, les
+            variantes sel_LLM ne prennent jamais le créneau à quota (elles arrivent
+            avec ``index >= len(queries)``).
+
+            Le canal chinois (SerpApi/Baidu) s'ajoute pour la **première**
+            requête d'une recherche demandée en chinois : il ne remplace pas le
+            SERP du créneau (aucune catégorie applicative ici, donc aucune règle
+            de catégorie), il ajoute un index que les autres n'ont pas.
+            """
+            targets = [base_provider]
+            if openalex_wanted:
+                targets.append(openalex)
+            if semantic_scholar_wanted:
+                targets.append(semantic_scholar)
+            opens = serp_provider is not None and (
+                mode == "light" or (index == 0 and quota_relevant)
+            )
+            if opens:
+                targets.append(serp_provider)
+            elif index > 0 and lang_provider is not None:
+                targets.append(lang_provider)
+            if baidu_wanted and index == 0:
+                targets.append(baidu_provider)
+            return targets
+
+        async def _one(provider, q: str) -> list[SearchHit]:
+            is_langsearch = provider is lang_provider
+            is_serp = provider is serp_provider
+            max_results = (
+                (lang_count or settings.results_per_query)
+                if is_langsearch
+                else settings.results_per_query
+            )
+            # LangSearch : son préréglage s'il est réglé, sinon la fraîcheur
+            # de la requête (traduite par le fournisseur)
+            freshness = (
+                (opts.langsearch_freshness or opts.freshness)
+                if is_langsearch
+                else opts.freshness
+            )
+            # un fournisseur lent (SearXNG : 25 s et deux reprises) ne doit pas
+            # manger la deadline : la requête est plafonnée par le quota de
+            # l'étape, et l'échec est rapporté comme les autres
+            budget = self._stage_budget(settings, "search", remaining)
+            # arguments construits à part : le relais d'une API payante en
+            # panne rejoue exactement la même requête (§4.23)
+            call_kwargs = dict(
+                max_results=max_results,
+                lang=([opts.lang[0]] if opts.lang else None) if is_serp else opts.lang,
+                freshness=freshness,
+                # l'API OpenAlex remplace le moteur homonyme (§4.35, option B) :
+                # le nom n'est plus transmis à l'instance
+                engines=None
+                if is_serp
+                else (without_api_engines(opts.engines) or None),
+                categories=[] if is_serp else opts.categories,
+                safesearch=opts.safesearch,
+                include_domains=opts.include_domains or None,
+                exclude_domains=opts.exclude_domains or None,
+                use_cache=settings.use_cache,
+            )
+            if is_serp:
+                call_kwargs.update(category="general")
+            if provider is openalex or provider is semantic_scholar:
+                # API d'abord, moteur SearXNG du même nom en relais (§4.35,
+                # §4.36) : les deux appels partagent le budget de l'étape, donc un
+                # relais lent ne peut pas allonger la recherche
+                coro = self._api_then_searxng(
+                    provider.name,
+                    q,
+                    lambda: provider.search(q, **call_kwargs),
+                    dict(
+                        call_kwargs,
+                        max_results=settings.results_per_query,
+                        engines=[provider.name],
+                        categories=[],
+                        strict_engines=True,
+                    ),
+                    trace,
+                    errors,
+                )
+            else:
+                coro = provider.search(q, **call_kwargs)
+            try:
+                return await asyncio.wait_for(coro, timeout=budget)
+            except asyncio.TimeoutError:
+                # ``asyncio`` ne donne aucun texte : l'erreur doit dire pourquoi.
+                # Les hits déjà reçus par le fournisseur ne sont pas perdus :
+                # ils voyagent avec l'exception (``PartialSearchTimeout``).
+                salvaged = self._partial_hits_of(provider)
+                raise PartialSearchTimeout(
+                    f"recherche interrompue après {budget:g} s"
+                    + (f" ({len(salvaged)} résultat(s) conservé(s))" if salvaged else ""),
+                    hits=salvaged,
+                ) from None
+            except Exception as exc:
+                if not is_serp or not relays:
+                    raise
+                hits, relay = await self._relay_paid_call(
+                    q, call_kwargs, relays, errors, serp_name, exc
+                )
+                if not relay:
+                    raise
+                if relay not in trace.providers:
+                    trace.providers.append(relay)
+                return hits
+
+        async def _search(q: str, index: int = 0) -> list[SearchHit]:
+            """Une requête, envoyée **en parallèle** à ses fournisseurs.
+
+            Les résultats sont additionnés (SearXNG d'abord, puis le SERP de la
+            première requête ou LangSearch) : l'ensemble part ensuite en un
+            seul appel de présélection à sel_LLM. Un fournisseur en échec n'annule
+            pas les résultats de l'autre — l'erreur est remontée à part, par
+            fournisseur.
+            """
+            targets = _targets(index)
+            results = await asyncio.gather(
+                *(_one(p, q) for p in targets), return_exceptions=True
+            )
+            hits: list[SearchHit] = []
+            for provider, result in zip(targets, results):
+                if isinstance(result, BaseException):
+                    salvaged = getattr(result, "hits", []) or []
+                    for hit in salvaged:
+                        setattr(hit, "partial", True)
+                    hits.extend(salvaged)
+                    errors.append(
+                        PartialError(
+                            stage="web_search",
+                            target=f"{q} [{provider.name}]",
+                            error=str(result),
+                        )
+                    )
+                    continue
+                hits.extend(result)
+            return hits
+
+        # les requêtes demandées partent immédiatement : les variantes sel_LLM
+        # sont générées en parallèle au lieu de les précéder
+        async def _variants() -> list[str]:
+            if not (
+                settings.query_variants
+                and settings.use_llm2
+                and llm2 is not None
+                and remaining() > 2.0
+            ):
+                return []
+            try:
+                return await expand_queries(
+                    llm2,
+                    request.brief,
+                    queries,
+                    settings.query_variants,
+                    timeout_s=self._llm_budget(
+                        settings.llm2_timeout_s, llm2, remaining
+                    ),
+                )
+            except Exception as e:  # pragma: no cover - expand_queries replie
+                logger.info("variantes de requêtes indisponibles: %s", e)
+                return []
+
+        variants_task = asyncio.create_task(_variants())
+        base_results = await asyncio.gather(
+            *(_search(q, index) for index, q in enumerate(queries))
+        )
+        if (
+            mode == "frequent"
+            and serp_provider is not None
+            and not quota_relevant
+            and queries
+            and self.quota_opens_after_gap(base_results[0])
+        ):
+            # SearXNG n'a pas suffi sur la première requête : le fournisseur à
+            # quota prend le relais, une seule fois par recherche.
+            try:
+                extra = await _one(serp_provider, queries[0])
+            except BaseException as exc:
+                errors.append(
+                    PartialError(
+                        stage="web_search",
+                        target=f"{queries[0]} [{serp_name}]",
+                        error=str(exc) or exc.__class__.__name__,
+                    )
+                )
+            else:
+                base_results[0] = list(base_results[0]) + list(extra)
+                if serp_name not in trace.providers:
+                    trace.providers.append(serp_name)
+        variants = await variants_task
+        variant_results: list[list[SearchHit]] = []
+        if variants:
+            logger.info("variantes de requêtes sel_LLM: %s", variants)
+            # les variantes ne consomment pas le quota : elles ne prennent pas
+            # la place du SERP, elles restent chez SearXNG et LangSearch
+            variant_results = await asyncio.gather(
+                *(_search(q, len(queries)) for q in variants)
+            )
+        trace.queries.extend(f"web: {q}" for q in queries)
+        trace.queries.extend(f"web: {q}" for q in variants)
+
+        # Fusion RRF des classements par requête : une URL trouvée par
+        # plusieurs requêtes (ou moteurs) remonte. L'ancien empilement
+        # bout à bout donnait presque toute la place à la première requête.
+        # même règle qu'au chemin groupé : les hits récupérés sur une
+        # recherche coupée sont classés à part et pondérés bas (§4.16)
+        ranked_lists, weights = [], []
+        for results, base_weight in (
+            (base_results, 1.0),
+            (variant_results, VARIANT_WEIGHT),
+        ):
+            for hits in results:
+                full = [h for h in hits if not getattr(h, "partial", False)]
+                cut = [h for h in hits if getattr(h, "partial", False)]
+                for part, factor in ((full, 1.0), (cut, PARTIAL_HIT_WEIGHT)):
+                    if part:
+                        ranked_lists.append(part)
+                        weights.append(base_weight * factor)
+        if not ranked_lists and lang_provider is not None:
+            # même dernier recours qu'en voie groupée (§4.23), sur la première
+            # requête : elle n'a jamais été envoyée à LangSearch
+            rescue = await self._langsearch_last_resort(
+                lang_provider,
+                queries[0] if queries else request.brief,
+                opts.langsearch_freshness or opts.freshness,
+                settings,
+                opts,
+            )
+            if rescue:
+                ranked_lists.append(rescue)
+                weights.append(1.0)
+                if "langsearch" not in trace.providers:
+                    trace.providers.append("langsearch")
+                trace.queries.append(
+                    f"web last resort: {queries[0] if queries else request.brief} [langsearch]"
+                )
+        if not ranked_lists:
+            # même règle qu'en voie groupée : un vide doit être nommé, sans
+            # répéter une interruption déjà rapportée
+            if not any(error.stage == "web_search" for error in errors):
+                errors.append(
+                    PartialError(
+                        stage="web_search",
+                        target=", ".join(request.queries()),
+                        error=(
+                            "aucun fournisseur n'a rendu d'URL (SearXNG vide ou "
+                            "moteurs en échec ; SERP non configuré"
+                        ),
+                    )
+                )
+            return [], errors
+        fused = rrf(ranked_lists, k=self.config.rrf_k, id_of=lambda h: h.url, weights=weights)
+        all_hits: list[SearchHit] = []
+        seen_urls: set[str] = set()
+        for hit, _score in fused:
+            url = normalize_url(hit.url)
+            if url and url not in seen_urls:
+                seen_urls.add(url)
+                all_hits.append(hit)
+        return await self._scrape_web_hits(
+            request, settings, trace, errors, remaining, all_hits
+        )
+
+    def _speculative_urls(
+        self,
+        all_hits: list[SearchHit],
+        request: SearchRequest,
+        opts: SearchOptions,
+        settings: EffectiveSettings,
+        freshness: Optional[str],
+    ) -> list[str]:
+        """URL du scraping spéculatif : la tête du classement **par règles**.
+
+        Ce classement ne dépend d'aucun modèle, donc il est disponible avant
+        l'appel de présélection sel_LLM et son scraping peut courir pendant cet
+        appel (4.md §4.29). Il applique les mêmes filtres que la présélection
+        (domaines demandés/exclus, vidéos, quota par domaine) : les pages
+        aspirées sont donc des candidates plausibles, et seules celles que la
+        sélection finale retient sont gardées.
+        """
+        k = min(SPECULATIVE_URLS, max(0, int(settings.max_urls)))
+        if not all_hits or k <= 0:
+            return []
+        preselection = rule_based_select(
+            all_hits,
+            request.brief,
+            k,
+            include_domains=opts.include_domains or [],
+            exclude_domains=opts.exclude_domains or [],
+            max_per_domain=settings.max_urls_per_domain,
+            freshness=freshness,
+        )
+        return [item["url"] for item in preselection.selected][:k]
+
+    async def _scrape_web_hits(
+        self,
+        request: SearchRequest,
+        settings: EffectiveSettings,
+        trace: Trace,
+        errors: list[PartialError],
+        remaining: Callable[[], float],
+        all_hits: list[SearchHit],
+    ) -> tuple[list[Passage], list[PartialError]]:
+        """Select, scrape and normalize candidates for either Web input form."""
+        opts = request.options
+        llm2 = self.resolve_llm2(request.llm2_name, request.llm2_fallbacks)
+        selection_freshness = opts.freshness
+        if request.web_queries:
+            ranges = {
+                group.time_range
+                for group in request.web_queries
+                if group.time_range != "any"
+            }
+            selection_freshness = ranges.pop() if len(ranges) == 1 else None
+        # Repli Jina = envoi de l'URL à un tiers (r.jina.ai) : réservé à une
+        # recherche **purement Web**. Dès que la requête porte aussi sur les
+        # documents internes, les URL rendues prolongent une recherche interne
+        # et ne doivent pas sortir du périmètre.
+        use_jina = settings.use_jina_fallback and request.sources == ["web"]
+        if settings.use_jina_fallback and not use_jina:
+            logger.info(
+                "repli Jina désactivé pour une recherche mixte (sources=%s)",
+                request.sources,
+            )
+
+        scrape_kwargs = dict(
+            timeout_s=settings.page_timeout_s,
+            max_bytes=settings.max_page_bytes,
+            user_agent=self.config.user_agent,
+            respect_robots=opts.respect_robots,
+            passage_chars=settings.passage_chars,
+            max_concurrency=self.config.scrape_concurrency,
+            jina_base=self.config.jina_reader_base,
+            jina_api_key=settings.jina_api_key,
+            use_jina_fallback=use_jina,
+            page_cache_ttl_s=self.config.page_cache_ttl_s,
+            robots_cache_ttl_s=self.config.robots_cache_ttl_s,
+            use_cache=settings.use_cache,
+        )
+        # le scraping est plafonné par le quota de l'étape : une page lente
+        # n'emporte plus le budget (les pages déjà lues sont rendues)
+        scrape_started = time.monotonic()
+        scrape_budget = self._stage_budget(settings, "scrape", remaining)
+
+        # Scraping spéculatif (4.md §4.29) : le classement par règles ne dépend
+        # d'aucun modèle, donc ses premières URL partent **pendant** la
+        # présélection sel_LLM — seul étage sérialisé du chemin Web, qui coûtait
+        # donc son délai en plus du scraping. Une page n'est gardée que si la
+        # sélection retient son URL **parmi celles à scraper** : le pari ne peut
+        # pas changer la sélection ni le rôle de la réserve (un remplacement),
+        # il ne coûte au pire que des requêtes inutiles.
+        speculative = self._speculative_urls(
+            all_hits, request, opts, settings, selection_freshness
+        )
+        speculative_task = (
+            asyncio.create_task(
+                scrape_urls(speculative, budget_s=scrape_budget, **scrape_kwargs)
+            )
+            if speculative
+            else None
+        )
+
+        # présélection sel_LLM (ou repli règles) à partir des seules métadonnées.
+        # Quelques URL de plus que demandé : elles remplacent les pages qui
+        # échouent, sans quoi une recherche à 8 URL rendait 4 pages.
+        try:
+            selection = await select_urls(
+                llm2 if settings.use_llm2 and llm2 is not None else None,
+                request.brief,
+                all_hits,
+                settings.max_urls + RESERVE_URLS,
+                include_domains=opts.include_domains,
+                exclude_domains=opts.exclude_domains,
+                use_llm2=settings.use_llm2,
+                llm2_timeout_s=min(
+                    self._llm_budget(settings.llm2_timeout_s, llm2, remaining),
+                    self._stage_budget(settings, "select", remaining),
+                ),
+                freshness=selection_freshness,
+                max_per_domain=settings.max_urls_per_domain,
+            )
+        except BaseException:
+            # une présélection qui échoue ne doit pas laisser le scraping
+            # spéculatif tourner dans le vide
+            if speculative_task is not None:
+                speculative_task.cancel()
+                await asyncio.gather(speculative_task, return_exceptions=True)
+            raise
+        trace.urls_selected = [s["url"] for s in selection.selected]
+        trace.urls_rejected = selection.rejected
+        # note, type de page et date rendus par sel_LLM : transmis à sum_LLM avec le
+        # passage correspondant
+        selection_meta = {s["url"]: s for s in selection.selected}
+        candidates = [s["url"] for s in selection.selected]
+        urls = candidates[: settings.max_urls]
+        reserve = candidates[settings.max_urls :]
+
+        if not urls:
+            if speculative_task is not None:
+                speculative_task.cancel()
+                await asyncio.gather(speculative_task, return_exceptions=True)
+            return [], errors
+
+        # pages déjà aspirées : celles que la sélection écarte sont abandonnées
+        # (leur échec n'intéresse personne, la vague suivante les rejoue si la
+        # sélection les retient)
+        raw_passages: list[dict] = []
+        scrape_errors: list[dict] = []
+        if speculative_task is not None:
+            speculative_pages, _speculative_errors = await speculative_task
+            raw_passages = [p for p in speculative_pages if p.get("url") in set(urls)]
+        scraped = {p["url"] for p in raw_passages}
+        missing = [u for u in urls if u not in scraped]
+        if missing:
+            # le reste partage le quota de l'étape avec la vague spéculative
+            scrape_left = scrape_budget - (time.monotonic() - scrape_started)
+            pages, scrape_errors = await scrape_urls(
+                missing, budget_s=max(1.0, scrape_left), **scrape_kwargs
+            )
+            raw_passages.extend(pages)
+        scraped = {p["url"] for p in raw_passages}
+        failed = [u for u in urls if u not in scraped]
+        # la vague de réserve partage le quota de l'étape : elle ne relance pas
+        # un budget complet (les deux vagues tenaient chacune leur plafond, donc
+        # le scrapping pouvait coûter deux fois l'étape)
+        reserve_budget = scrape_budget - (time.monotonic() - scrape_started)
+        reserve = [u for u in reserve if u not in scraped]
+        if failed and reserve and reserve_budget >= 1.0:
+            # une seule vague de réserve : autant d'URL de réserve que de pages
+            # en échec, dans l'ordre de la sélection
+            wanted = min(len(failed), len(reserve))
+            logger.info(
+                "remplacement de %d page(s) en échec par %d URL de réserve: %s",
+                len(failed),
+                wanted,
+                reserve[:wanted],
+            )
+            reserve_pages, reserve_errors = await scrape_urls(
+                reserve[:wanted], budget_s=reserve_budget, **scrape_kwargs
+            )
+            kept_reserve: set[str] = set()
+            for page in reserve_pages:
+                if page["url"] in kept_reserve or len(kept_reserve) < wanted:
+                    kept_reserve.add(page["url"])
+                    raw_passages.append(page)
+            scrape_errors.extend(reserve_errors)
+            trace.urls_reserve = sorted(kept_reserve)
+        for e in scrape_errors:
+            errors.append(PartialError(stage="scrape", target=e["url"], error=e["error"]))
+            trace.pages_failed.append(e)
+        passages: list[Passage] = []
+        for i, p in enumerate(raw_passages, start=1):
+            info = selection_meta.get(p["url"]) or {}
+            passages.append(
+                Passage(
+                    id=f"w{i}",
+                    kind="web",
+                    text=p["text"],
+                    quote=p["text"][:300],
+                    source=p["url"],
+                    url=p["url"],
+                    title=p.get("title") or "",
+                    date=p.get("date") or info.get("date"),
+                    metadata={
+                        "selection": {
+                            "score": info.get("score"),
+                            "page_type": info.get("page_type"),
+                            "date": info.get("date"),
+                            "reason": info.get("reason", ""),
+                            "used_fallback": selection.used_fallback,
+                        }
+                    },
+                )
+            )
+        return passages, errors
+
+    # -------------------------------------------------------------- fusion
+    def _reranker_for(self, request: SearchRequest):
+        """Reranker demandé (nom) ou reranker par défaut de la configuration.
+
+        Le reranking est désactivé par défaut : sans ``options.use_reranker``,
+        aucun reranker n'est appelé et les passages restent triés par la fusion
+        RRF puis le score BM25 (voir :meth:`_fuse_and_rerank`).
+        """
+        if not request.options.use_reranker:
+            return None
+        name = request.options.reranker_name
+        if name and self.config.reranker_resolver is not None:
+            resolved = self.config.reranker_resolver(name)
+            if resolved is not None:
+                return resolved
+            logger.warning("reranker '%s' introuvable, repli sur le défaut", name)
+        return self.config.reranker
+
+    def _fuse_and_rerank(
+        self,
+        request: SearchRequest,
+        settings: EffectiveSettings,
+        rag_passages: list[Passage],
+        web_passages: list[Passage],
+    ) -> list[Passage]:
+        # déduplication de contenu cross-source (RAG vs Web), exacte puis
+        # approximative (pages copiées : syndication, miroirs)
+        allp = dedupe_by_text(rag_passages + web_passages)
+        allp = dedupe_near_duplicates(allp)
+        # le brief seul décrit l'intention, pas le vocabulaire des pages :
+        # brief + mots-clés servent de requête de reranking
+        query_hint = request.query_hint()
+        reranker = self._reranker_for(request)
+        reranked = False
+        if reranker is not None:
+            try:
+                ranked = reranker(query_hint, allp)
+                if ranked:
+                    allp = ranked
+                    reranked = True
+            except Exception as e:
+                logger.warning("reranker failed: %s", e)
+        if not reranked and allp:
+            scores = bm25_scores(query_hint, [p.text for p in allp])
+            for p, s in zip(allp, scores):
+                p.rerank_score = s
+        # un score de 0 est un score valide : ne pas le remplacer par le rang
+        for i, p in enumerate(allp, start=1):
+            if not p.rerank_score:
+                p.rerank_score = 1.0 / (60 + i)
+        allp.sort(key=lambda p: p.rerank_score, reverse=True)
+        # une page très longue ne doit pas remplir tout le contexte
+        allp = cap_per_source(
+            allp,
+            max_per_url=settings.max_passages_per_url,
+            max_per_domain=settings.max_passages_per_domain,
+        )
+        return cap_passages(allp, settings.max_passages, settings.max_tokens)
+
+    # ------------------------------------------------------- synthèse sum_LLM
+    async def _synthesize(
+        self,
+        request: SearchRequest,
+        settings: EffectiveSettings,
+        passages: list[Passage],
+        errors: list[PartialError],
+        trace: Trace,
+        remaining: Callable[[], float],
+    ) -> tuple[str, list[Claim], list[Contradiction], list[str], FollowUpPlan]:
+        llm1 = self.config.llm1
+        if request.llm1_name and self.config.llm_resolver is not None:
+            llm1 = (
+                self.config.llm_resolver(
+                    request.llm1_name, "llm1", request.llm1_fallbacks
+                )
+                or llm1
+            )
+        if llm1 is None:
+            answer = "No sum_LLM is configured; here are the most relevant passages."
+            trace.tokens = {"llm1_configured": False}
+            return answer, [], [], ["sum_LLM is not configured"], FollowUpPlan()
+        # budget sum_LLM : plafond configuré (+ un pas par repli disponible),
+        # réduit au temps restant de la deadline
+        attempts = attempts_of(llm1)
+        budget = self._llm_budget(settings.llm1_timeout_s, llm1, remaining)
+        # Second tour : c'est sum_LLM qui juge la couverture du brief et écrit
+        # les ensembles de mots-clés — même appel, donc aucun coût de latence.
+        # Le réglage d'usage décide du **nombre** d'ensembles demandés.
+        mode = self.quota_mode(request.options)
+        followup_max = self.second_pass_sets(request, settings, mode)
+        try:
+            parsed = await synthesize(
+                llm1, request.brief, passages, output=request.options.output,
+                timeout_s=budget,
+                next_sets=followup_max,
+                quota_mode=mode,
+            )
+        except Exception as e:
+            # un TimeoutError n'a pas de texte : sans ce repli sur le nom de la
+            # classe, l'échec s'affichait « synthèse sum_LLM en échec: » (vide) et
+            # passait pour un bug silencieux au lieu d'un dépassement de délai.
+            # ``asyncio.TimeoutError`` n'est pas le ``TimeoutError`` intégré
+            # avant Python 3.11 : les deux doivent être reconnus.
+            reason = str(e).strip() or type(e).__name__
+            if isinstance(e, _TIMEOUT_ERRORS):
+                reason = (
+                    f"délai de synthèse dépassé ({budget:g} s pour "
+                    f"{attempts} modèle(s))"
+                )
+            errors.append(
+                PartialError(stage="synthesis", target="sum_LLM", error=reason)
+            )
+            return "", [], [], ["synthèse sum_LLM en échec: " + reason], FollowUpPlan()
+        claims, contradictions, missing = to_claims(parsed, passages)
+        followup = followup_plan(parsed, followup_max)
+        answer = parsed.get("answer", "")
+
+        input_chars = sum(len(p.text) for p in passages) + len(request.brief)
+        trace.tokens = {
+            "llm1_input_chars": input_chars,
+            "llm1_input_tokens_est": input_chars // 4,
+        }
+
+        # vérification des citations : le texte de l'affirmation doit réellement
+        # se retrouver (approximativement) dans un passage cité. On ne vérifie
+        # PAS p.quote contre p.text : quote est l'amorce du passage, donc le
+        # test réussirait toujours.
+        by_id = {p.id: p for p in passages}
+        verifier = self.config.claim_verifier
+        use_semantic = (
+            request.options.verify_citations
+            and request.options.semantic_verify
+            and verifier is not None
+        )
+        for claim in claims:
+            verified = False
+            snippet = claim.text[:200]
+            unverified_passages: list[Passage] = []
+            for pid in claim.evidence:
+                p = by_id.get(pid)
+                if p is None:
+                    continue
+                if verify_quote(snippet, p.text, threshold=0.6):
+                    p.verified = True
+                    verified = True
+                else:
+                    unverified_passages.append(p)
+            # repli sémantique : le test lexical échoue souvent sur les
+            # paraphrases correctes — un LLM juge tranche sur les passages
+            # non confirmés lexicalement
+            if not verified and use_semantic:
+                for p in unverified_passages[:3]:
+                    try:
+                        raw = await call_llm(
+                            verifier,
+                            build_verifier_prompt(claim.text, p.text),
+                            timeout_s=min(self.config.verifier_timeout_s, max(1.0, remaining())),
+                        )
+                    except Exception as e:
+                        logger.info("claim verifier failed: %s", e)
+                        break
+                    if parse_verifier_verdict(raw or "") is True:
+                        p.verified = True
+                        verified = True
+                        break
+            claim.verified = verified
+            if (
+                request.options.verify_citations
+                and request.options.strict_citations
+                and not verified
+            ):
+                missing.append(
+                    f"Affirmation non vérifiable dans ses sources : {claim.text[:120]}"
+                )
+        # mode strict : seules les affirmations vérifiées sont présentées. Le
+        # texte de sum_LLM est donc réécrit à partir d'elles : une phrase non
+        # rattachée à une claim n'est pas vérifiable, et la laisser en place
+        # afficherait dans la réponse ce que le tableau vient de rejeter.
+        if request.options.verify_citations and request.options.strict_citations:
+            kept = [c for c in claims if c.verified]
+            answer = _render_verified_answer(
+                kept, {pid for pid, p in by_id.items() if p.verified}
+            )
+            trace.tokens["strict_answer"] = {
+                "claims_dropped": len(claims) - len(kept),
+                "claims_kept": len(kept),
+            }
+            claims = kept
+        trace.tokens["llm1_output_chars"] = len(answer)
+        if followup_max:
+            trace.tokens["coverage"] = {
+                "sufficient": followup.sufficient,
+                "next_sets": len(followup.sets),
+            }
+        return answer, claims, contradictions, missing, followup
+
+    # ------------------------------------------------------------- public
+    async def _run_bounded(self, fn, timeout_s: float, *args):
+        """Exécute ``fn`` dans un thread sans dépasser ``timeout_s``.
+
+        ``asyncio.wait_for(asyncio.to_thread(...))`` attendrait la fin du thread
+        (une fonction bloquante n'est pas interruptible) : à l'expiration on
+        abandonne la tâche et le thread se termine en arrière-plan.
+        """
+        loop = asyncio.get_running_loop()
+        future = loop.run_in_executor(_SYNC_POOL, functools.partial(fn, *args))
+        done, _pending = await asyncio.wait({future}, timeout=timeout_s)
+        if not done:
+            future.cancel()
+            raise asyncio.TimeoutError()
+        return future.result()
+
+    async def _with_chinese_group(
+        self,
+        request: SearchRequest,
+        settings: EffectiveSettings,
+        trace: Trace,
+        remaining: Callable[[], float],
+    ) -> SearchRequest:
+        """Ajoute un ensemble de mots-clés **chinois** quand il en manque un.
+
+        Les quatre outils MCP demandent à l'appelant de fournir lui-même cet
+        ensemble (4.md §4.25) : c'est la consigne, et elle suffit quand le
+        modèle appelant la suit. Cette méthode est le **repli** : si une
+        catégorie de :data:`BAIDU_CATEGORIES` est demandée sans aucun ensemble
+        chinois, sel_LLM écrit la requête chinoise, qui devient un ensemble
+        supplémentaire — sans quoi le canal Baidu, payé, ne serait jamais
+        sollicité.
+
+        Deux limites assumées :
+
+        - **jamais pour ``fast_search``** : ce profil a 29 s et des quotas
+          d'étape, un appel sel_LLM de plus le ralentirait pour un ensemble qu'il
+          n'aurait pas le temps d'exploiter (le profil ne synthétise pas) ;
+        - **jamais plus d'un ensemble ajouté** : une recherche coûte un crédit
+          par ensemble servi par Baidu, et le premier suffit à ouvrir l'index
+          chinois.
+        """
+        if "web" not in request.sources or not request.web_queries:
+            return request
+        if resolve_profile(request.profile) == "fast":
+            return request
+        targets = [g for g in request.web_queries if g.category in BAIDU_CATEGORIES]
+        if not targets or any(is_chinese_group(g) for g in targets):
+            return request
+        llm2 = self.resolve_llm2(request.llm2_name, request.llm2_fallbacks)
+        if not settings.use_llm2 or llm2 is None:
+            return request
+        try:
+            keywords = await chinese_keywords(
+                llm2,
+                request.brief,
+                [group.query for group in targets],
+                3,
+                language=targets[0].language,
+                timeout_s=min(
+                    self._llm_budget(settings.llm2_timeout_s, llm2, remaining),
+                    max(1.0, remaining() - 5.0),
+                ),
+            )
+        except Exception as exc:  # pragma: no cover - chinese_keywords replie
+            logger.info("ensemble chinois sel_LLM indisponible : %s", exc)
+            keywords = []
+        if not keywords:
+            return request
+        base = targets[0]
+        group = WebQuery(
+            keywords=keywords,
+            language="zh-Hans",
+            category=base.category,
+            time_range=base.time_range,
+        )
+        trace.queries.append(
+            f"web: ensemble chinois sel_LLM ({' / '.join(keywords)}) → "
+            f"{BAIDU_PROVIDER}/baidu"
+        )
+        return request.model_copy(
+            update={"web_queries": list(request.web_queries) + [group]}
+        )
+
+    async def _retrieve(
+        self,
+        request: SearchRequest,
+        settings: EffectiveSettings,
+        trace: Trace,
+        errors: list[PartialError],
+        remaining: Callable[[], float],
+    ) -> list[Passage]:
+        """Branches RAG + Web en parallèle, puis fusion/reranking.
+
+        Phase commune à :meth:`research` (qui poursuit par la synthèse sum_LLM)
+        et :meth:`research_raw` (qui s'arrête là et renvoie les passages).
+        """
+        # canal chinois (4.md §4.25) : l'ensemble chinois manquant est écrit
+        # avant la recherche Web, pas après (une recherche ne se rejoue pas)
+        request = await self._with_chinese_group(
+            request, settings, trace, remaining
+        )
+
+
+        async def _branch(stage: str, coro):
+            t0 = time.monotonic()
+            try:
+                return await coro
+            finally:
+                trace.stages[stage] = round(time.monotonic() - t0, 2)
+
+        rag_task = asyncio.create_task(
+            _branch("rag", self._run_rag(request, settings, trace))
+        )
+        web_task = asyncio.create_task(
+            _branch(
+                "web",
+                (
+                    self._run_grouped_web(request, settings, trace, remaining)
+                    if request.web_queries
+                    else self._run_web(request, settings, trace, remaining)
+                ),
+            )
+        )
+        done, pending = await asyncio.wait({rag_task, web_task}, timeout=remaining())
+
+        # une branche interrompue ne doit pas faire perdre l'autre : ce qui est
+        # terminé est conservé (avant, l'échéance rendait 0 passage des deux
+        # côtés, y compris le RAG déjà prêt)
+        collected: dict[str, tuple[list[Passage], list[PartialError]]] = {}
+        for stage, task in (("rag", rag_task), ("web", web_task)):
+            if task in done and not task.cancelled():
+                try:
+                    collected[stage] = task.result()
+                except Exception as e:
+                    collected[stage] = (
+                        [],
+                        [
+                            PartialError(
+                                stage=stage,
+                                target="",
+                                error=str(e) or e.__class__.__name__,
+                            )
+                        ],
+                    )
+            else:
+                errors.append(
+                    PartialError(
+                        stage="retrieval",
+                        target=stage,
+                        error=(
+                            "étape interrompue à l'échéance "
+                            f"({settings.deadline_s:g} s)"
+                        ),
+                    )
+                )
+        if pending:
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+
+        (rag_p, rag_e) = collected.get("rag", ([], []))
+        (web_p, web_e) = collected.get("web", ([], []))
+        errors.extend(rag_e)
+        errors.extend(web_e)
+
+        # le reranking a son propre budget : il ne doit pas manger la synthèse
+        try:
+            return await self._run_bounded(
+                self._fuse_and_rerank, remaining(), request, settings, rag_p, web_p
+            )
+        except asyncio.TimeoutError:
+            errors.append(
+                PartialError(stage="rerank", target="", error="deadline dépassée")
+            )
+            trace.stages.setdefault("rerank", round(remaining(), 2))
+            return []
+
+    async def research_raw(self, request: SearchRequest) -> SearchResult:
+        """Recherche sans synthèse sum_LLM : les passages retenus sont la réponse.
+
+        Même récupération que :meth:`research` (RAG + Web, fusion, reranking),
+        mais **aucun appel à sum_LLM** et pas de second pass : ``answer`` est la
+        liste textuelle des résultats (titre, source, extrait) construite sans
+        LLM, et ``passages`` contient les extraits complets, enregistrés sous
+        ``search_id`` pour ``get_source``. Seul sel_LLM peut intervenir (variantes
+        de requêtes, présélection d'URL) si ``use_llm2`` est vrai.
+        """
+        start = time.monotonic()
+        profile = self.config.profile_settings(request.profile)
+        settings = effective_settings(request, profile, self.config)
+        trace = Trace(queries=[])
+        self.last_trace = trace
+        errors: list[PartialError] = []
+        search_id = uuid.uuid4().hex[:12]
+
+        def _remaining() -> float:
+            return max(1.0, settings.deadline_s - (time.monotonic() - start))
+
+        passages = await self._retrieve(request, settings, trace, errors, _remaining)
+        trace.duration_s = round(time.monotonic() - start, 2)
+        trace.tokens = {"synthesis": "skipped (raw)"}
+        self.register_passages(search_id, passages)
+        return SearchResult(
+            search_id=search_id,
+            answer=_format_raw_answer(request.brief, passages),
+            passages=passages,
+            partial_errors=errors,
+            trace=trace,
+            request={
+                "profile": request.profile,
+                "sources": request.sources,
+                "collections": request.collections,
+                "keyword_sets": request.keyword_sets,
+                "web_queries": [q.model_dump() for q in request.web_queries],
+                "llm2_name": request.llm2_name,
+                "raw": True,
+                "settings": {
+                    "max_urls": settings.max_urls,
+                    "max_passages": settings.max_passages,
+                    "deadline_s": settings.deadline_s,
+                    "results_per_query": settings.results_per_query,
+                    "query_variants": settings.query_variants,
+                    "rag_top_k": settings.rag_top_k,
+                },
+            },
+        )
+
+    async def _second_pass_plan(
+        self,
+        request: SearchRequest,
+        settings: EffectiveSettings,
+        missing: list[str],
+        coverage: FollowUpPlan,
+        mode: str,
+        remaining: Callable[[], float],
+    ) -> tuple[list[WebQuery], list[list[str]], str]:
+        """Ensembles du second tour : ceux de sum_LLM, sinon ceux de sel_LLM.
+
+        Rend ``(web_queries, keyword_sets, origine)``. Trois cas, dans l'ordre :
+
+        1. **sum_LLM a jugé le brief non couvert et a écrit des ensembles** : ils
+           partent tels quels (langue et catégorie comprises), donc par la voie
+           groupée — c'est elle qui applique le routage langue × catégorie ;
+        2. **sum_LLM a jugé le brief couvert** : aucun second tour. C'est le
+           point de la demande : la recherche s'arrête quand la réponse suffit,
+           au lieu de relancer un tour sur des manques de forme ;
+        3. **sum_LLM ne s'est pas prononcé** (sortie d'une version antérieure,
+           JSON tronqué) : comportement historique — les ``missing`` passent à
+           sel_LLM (:meth:`_followup_sets`), avec repli déterministe.
+
+        Le **réglage d'usage** borne le nombre d'ensembles : ``light`` garde tout
+        ce que sum_LLM a écrit (le quota est loin), ``frequent`` n'en garde que
+        :data:`SECOND_PASS_SETS_FREQUENT` — les autres ne sont pas utilisés, et
+        l'appelant les sert sans aucun fournisseur à quota.
+        """
+        max_sets = (
+            SECOND_PASS_SETS_FREQUENT
+            if mode == "frequent"
+            else SECOND_PASS_SETS_LIGHT
+        )
+        if coverage.wants_more:
+            return coverage.sets[:max_sets], [], "sum_LLM"
+        if coverage.sufficient is True:
+            logger.info(
+                "second tour : sum_LLM juge le brief couvert, aucun second tour"
+            )
+            return [], [], "sum_LLM brief couvert"
+        sets = await self._followup_sets(request, settings, missing, remaining)
+        return [], sets[:max_sets], "sel_LLM"
+
+    async def _followup_sets(
+        self,
+        request: SearchRequest,
+        settings: EffectiveSettings,
+        missing: list[str],
+        remaining: Callable[[], float],
+    ) -> list[list[str]]:
+        """Requêtes du second tour (profil ``long``), déduites des ``missing``.
+
+        Les manques sont des phrases : « il manque le coût de X », pas une
+        requête. sel_LLM — déjà résolu pour la présélection — les reformule en 2 à
+        3 requêtes ciblées, chacune devenant un ensemble d'un seul terme (une
+        expression, transmise telle quelle au moteur). Sans sel_LLM (désactivé,
+        absent, JSON illisible ou délai dépassé), l'heuristique d'origine
+        s'applique : les huit premiers mots de chaque manque.
+        """
+        llm2 = self.resolve_llm2(request.llm2_name, request.llm2_fallbacks)
+        if settings.use_llm2 and llm2 is not None:
+            try:
+                queries = await queries_for_gaps(
+                    llm2,
+                    request.brief,
+                    missing,
+                    3,
+                    # l'appel ne doit pas manger le second tour qu'il prépare
+                    timeout_s=min(
+                        self._llm_budget(settings.llm2_timeout_s, llm2, remaining),
+                        max(1.0, remaining() - 5.0),
+                    ),
+                )
+            except Exception as e:  # pragma: no cover - queries_for_gaps replie
+                logger.info("requêtes de suivi sel_LLM indisponibles: %s", e)
+                queries = []
+            if queries:
+                logger.info("second tour (deep) : requêtes sel_LLM %s", queries)
+                return [[q] for q in queries]
+            logger.info("second tour (deep) : repli heuristique sur les manques")
+        return _heuristic_followup_sets(missing)
+
+    async def research(self, request: SearchRequest) -> SearchResult:
+        """Exécute une recherche unifiée (async).
+
+        ``deadline_s`` borne l'ensemble des étapes (récupération, reranking,
+        synthèse) : chaque étape ne reçoit que le temps restant. Un profil qui
+        ne synthétise pas (``synthesize: False``, c'est-à-dire ``fast_search``)
+        est exécuté par :meth:`research_raw` : sum_LLM n'est pas appelé.
+        """
+        profile = self.config.profile_settings(request.profile)
+        if not profile.get("synthesize", True):
+            return await self.research_raw(request)
+        start = time.monotonic()
+        settings = effective_settings(request, profile, self.config)
+        deadline = settings.deadline_s
+        trace = Trace(queries=[])
+        self.last_trace = trace
+        errors: list[PartialError] = []
+        search_id = uuid.uuid4().hex[:12]
+
+        def _remaining() -> float:
+            return max(1.0, deadline - (time.monotonic() - start))
+
+        passages = await self._retrieve(request, settings, trace, errors, _remaining)
+
+        # la synthèse est bornée par le temps restant (asynchrone natif :
+        # annulable, contrairement à un thread bloqué) ; en cas de
+        # dépassement, les passages déjà retenus sont quand même renvoyés
+        try:
+            answer, claims, contradictions, missing, coverage = await asyncio.wait_for(
+                self._synthesize(request, settings, passages, errors, trace, _remaining),
+                timeout=_remaining(),
+            )
+        except asyncio.TimeoutError:
+            errors.append(
+                PartialError(stage="synthesis", target="sum_LLM", error="deadline dépassée")
+            )
+            answer, claims, contradictions = "", [], []
+            missing = ["synthèse interrompue : délai global dépassé"]
+            coverage = FollowUpPlan()
+
+        # Second tour : sum_LLM a dit s'il avait assez d'informations pour le
+        # brief et, sinon, a écrit les ensembles de mots-clés (4.md §4.34).
+        # Repli : les manques repartent chez sel_LLM, comme avant.
+        second_pass: dict = {}
+        if settings.second_pass and "web" in request.sources and _remaining() > 10.0:
+            mode = self.quota_mode(request.options)
+            web_queries, followup_sets, origin = await self._second_pass_plan(
+                request, settings, missing, coverage, mode, _remaining
+            )
+            if web_queries or followup_sets:
+                logger.info(
+                    "second tour (%s, usage %s) : %s",
+                    origin,
+                    mode,
+                    [q.query for q in web_queries] or followup_sets,
+                )
+                followup = request.model_copy(
+                    update={
+                        "keyword_sets": followup_sets
+                        or [q.keywords for q in web_queries],
+                        "web_queries": web_queries,
+                        "sources": ["web"],
+                        "options": request.options.model_copy(
+                            update={
+                                "query_variants": 0,
+                                # mode « fréquente » : le second tour ne consomme
+                                # aucun quota, il cherche avec SearXNG et
+                                # LangSearch seulement
+                                "paid_web": mode != "frequent",
+                            }
+                        ),
+                    }
+                )
+                # les réglages sont recalculés pour la requête de suivi :
+                # réutiliser ceux du premier tour rejouait ses variantes sel_LLM
+                # (le `query_variants=0` de la requête n'était jamais lu)
+                followup_settings = effective_settings(followup, profile, self.config)
+                # la voie groupée est celle qui applique le routage
+                # langue × catégorie (un moteur SearXNG et une API par ensemble)
+                runner = self._run_grouped_web if web_queries else self._run_web
+                t0_second = time.monotonic()
+                try:
+                    web_p2, web_e2 = await asyncio.wait_for(
+                        runner(followup, followup_settings, trace, _remaining),
+                        timeout=_remaining(),
+                    )
+                except asyncio.TimeoutError:
+                    web_p2, web_e2 = [], []
+                errors.extend(web_e2)
+                # la trace est écrite à la fin : la seconde synthèse réinitialise
+                # ``trace.tokens``, ce qui effacerait cette ligne
+                second_pass = {
+                    "origin": origin,
+                    "mode": mode,
+                    "sets": len(web_queries) or len(followup_sets),
+                    "paid_web": mode != "frequent",
+                }
+                if web_p2:
+                    try:
+                        passages = await self._run_bounded(
+                            self._fuse_and_rerank,
+                            _remaining(),
+                            request,
+                            settings,
+                            passages,
+                            web_p2,
+                        )
+                    except asyncio.TimeoutError:
+                        pass
+                    try:
+                        answer, claims, contradictions, missing2, _again = (
+                            await asyncio.wait_for(
+                                self._synthesize(
+                                    request, settings, passages, errors, trace, _remaining
+                                ),
+                                timeout=_remaining(),
+                            )
+                        )
+                        missing = missing2
+                    except asyncio.TimeoutError:
+                        pass
+                trace.stages["web_second_pass"] = round(time.monotonic() - t0_second, 2)
+            else:
+                # rien à relancer : on le dit dans la trace au lieu de laisser
+                # croire que le second tour a tourné
+                second_pass = {"skipped": origin, "mode": mode}
+        if second_pass:
+            trace.tokens["second_pass"] = second_pass
+        trace.duration_s = round(time.monotonic() - start, 2)
+        self.register_passages(search_id, passages)
+        return SearchResult(
+            search_id=search_id,
+            answer=answer,
+            claims=claims,
+            passages=passages,
+            contradictions=contradictions,
+            missing=missing,
+            partial_errors=errors,
+            trace=trace,
+            request={
+                "profile": request.profile,
+                "sources": request.sources,
+                "collections": request.collections,
+                "keyword_sets": request.keyword_sets,
+                "web_queries": [q.model_dump() for q in request.web_queries],
+                "llm1_name": request.llm1_name,
+                "llm2_name": request.llm2_name,
+                "settings": {
+                    "max_urls": settings.max_urls,
+                    "max_passages": settings.max_passages,
+                    "max_tokens": settings.max_tokens,
+                    "deadline_s": settings.deadline_s,
+                    "results_per_query": settings.results_per_query,
+                    "query_variants": settings.query_variants,
+                    "rag_top_k": settings.rag_top_k,
+                    "second_pass": settings.second_pass,
+                },
+            },
+        )
+
+    def research_sync(self, request: SearchRequest) -> SearchResult:
+        """Version synchrone (pour Gradio) : exécute la boucle async dans un thread."""
+        return asyncio.run(self.research(request))

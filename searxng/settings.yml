@@ -1,0 +1,98 @@
+# Configuration SearXNG pour la recherche unifiée Kotaemon (brained_search).
+# Le service reste séparé et non modifié (licence AGPL-3.0) : Kotaemon l'appelle
+# uniquement en HTTP. La clé secrète est générée par scripts/init_stack.sh.
+
+# Catalogue complet : `use_default_settings: true` garde TOUS les moteurs livrés
+# avec SearXNG. Un moteur ou une catégorie nommé explicitement par un agent
+# (arxiv, github, stackoverflow, news, science, it, files, images…) fonctionne
+# donc. Ne restreignez PAS la liste ici (`use_default_settings.engines.keep_only`)
+# : cela retirerait ces moteurs du chargement, dans toutes les catégories, et une
+# catégorie choisie dans la GUI n'aurait plus aucun moteur pour la servir.
+#
+# Les moteurs par défaut de l'application ne sont pas un réglage d'instance mais
+# une décision du client : brained_search envoie
+# `engines=brave,duckduckgo,google,startpage` quand la requête n'en précise
+# aucun (BRAINED_SEARXNG_ENGINES, lu par brained_search/providers/searxng.py).
+#
+# Attention à l'API, en revanche : SearXNG fait l'UNION du paramètre `engines` et
+# des moteurs de chaque catégorie demandée (searx/webadapter.py, parse_generic).
+# Une catégorie n'est pas un filtre mais un ajout de moteurs — la catégorie
+# « general » active 55 moteurs par défaut (wikipedia, bing images, arxiv…).
+# Le client n'envoie donc `categories` que si l'appelant en demande une
+# explicitement, et jamais « general » à côté des moteurs par défaut.
+use_default_settings: true
+
+# SearXNG livre brave et google avec `disabled: true`, et startpage avec
+# `inactive: true` (captcha Anubis par preuve de travail). Sans ces entrées, ces
+# moteurs ne sont jamais chargés : la recherche par défaut se réduirait à
+# DuckDuckGo, voire à rien. Les autres moteurs gardent leur état par défaut
+# (`disabled: true` = disponible sur demande via `engines` ou sa catégorie,
+# jamais interrogé spontanément).
+engines:
+  - name: brave
+    disabled: false
+  - name: duckduckgo
+    disabled: false
+  - name: google
+    disabled: false
+  - name: startpage
+    disabled: false
+    # `inactive: true` fait sauter l'engine au chargement (searx/engines/
+    # __init__.py, load_engines) : il faut le remettre à false, `disabled`
+    # seul ne suffit pas. Coût : startpage exige la résolution d'un captcha
+    # Anubis (PoW, difficulté 4) au premier appel ; le jeton obtenu est
+    # mémorisé par l'engine.
+    inactive: false
+
+general:
+  # URL de contact : exigée par certains moteurs (Wikimedia) pour accepter les
+  # requêtes automatisées. Utile dès qu'un agent interroge wikipedia ou
+  # wikidata ; surchargeable par SEARXNG_CONTACT_URL — mettez l'URL publique de
+  # votre instance si vous l'exposez.
+  contact_url: "http://localhost:7861/"
+
+server:
+  port: 8080
+  bind_address: "0.0.0.0"
+  # Clé de signature des sessions : valeur PUBLIQUE d'exemple remplacée par
+  # une clé aléatoire locale. Ne jamais publier ce service avec la clé
+  # d'exemple ; scripts/init_stack.sh en génère une si la placehold
+  # CHANGE_ME_INIT_STACK est encore présente.
+  secret_key: "ebc8585d16fcf3bffae00dd2336c08c1ec0539f295f73c07d9a22b6af57c2386"
+  limiter: false          # usage interne derrière Kotaemon : pas de limiter
+  image_proxy: true
+
+search:
+  formats:
+    - html
+    - json                  # indispensable pour l'API brained_search
+  # Filtrage adulte : 0 (désactivé), 1 (modéré), 2 (strict). Le client envoie
+  # son propre `safesearch=0` ; ce réglage couvre l'interface web de SearXNG.
+  safe_search: 0
+  # Langue par défaut de l'instance. Le client envoie aussi `language=en` ;
+  # une langue demandée par la requête reste prioritaire.
+  default_lang: en
+
+# Délais sortants. `request_timeout` = une requête HTTP vers un moteur ;
+# `max_request_timeout` = plafond d'une recherche complète (au-delà, SearXNG
+# rend les résultats déjà obtenus). Ces deux clés vivent sous `outgoing:`,
+# pas sous `search:` : une clé `search.max_request_timeout` serait ignorée.
+# Le client attend 8,5 s (SEARXNG_TIMEOUT_S) : rester franchement
+# en dessous (4 s) fait que SearXNG rend les résultats partiels de ses moteurs
+# avant que le client ne coupe. Un plafond haut (20 s) rendait la recherche
+# muette à chaque fois que l'étape était plafonnée.
+outgoing:
+  request_timeout: 3.0
+  max_request_timeout: 4.0
+  # proxies:               # utile derrière un réseau filtré
+  #   all://:
+  #     - http://proxy:3128
+
+# Cache partagé avec SearXNG. Les versions récentes (image `latest`) attendent
+# la clé `valkey:` ; pour une image antérieure à ce renommage, remplacez-la
+# par `redis:` (même contenu).
+valkey:
+  url: valkey://valkey:6379/0
+
+ui:
+  static_use_hash: true

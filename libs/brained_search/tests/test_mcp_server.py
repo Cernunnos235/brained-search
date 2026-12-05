@@ -1,0 +1,1139 @@
+"""Tests unitaires du serveur MCP `brained_search` (brained_search.mcp_server).
+
+Couverture : lecture des paramètres HTTP (jeton obligatoire, désactivation) et
+surface d'outils. La surface est le cœur du point ouvert : un serveur sans
+backend RAG ne sert que le web, un serveur avec backend RAG doit exposer
+``rag_search``, ``list_collections`` et un ``get_source`` qui resservent les
+passages documentaires.
+
+Exécutables avec ``python -m unittest`` (depuis libs/brained_search) ou pytest.
+Les tests de surface nécessitent le paquet ``mcp`` (extra ``mcp`` du paquet) et
+sont ignorés sans lui.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import os
+import sys
+import unittest
+import unittest.mock
+import urllib.parse
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from brained_search.config import BrainedSearchConfig  # noqa: E402
+from brained_search.mcp_server import (  # noqa: E402
+    ADVANCED_PARAMETER_DOCS,
+    DEFAULT_BRAINED_SEARCH_DEADLINE_S,
+    DEFAULT_MCP_DEADLINE_S,
+    DEFAULT_MCP_HOST,
+    DEFAULT_MCP_PORT,
+    MCPOAuthClient,
+    MCPOAuthConfig,
+    MCPSettings,
+    _issue_access_token,
+    _verify_access_token,
+    create_server,
+    http_app,
+    http_settings,
+    oauth_config_from_env,
+    parse_tools,
+    search_rag,
+)
+from brained_search.rag import ListRAGBackend, RAGHit  # noqa: E402
+
+try:  # pragma: no cover - dépend de l'extra `mcp`
+    import mcp  # noqa: F401
+
+    HAVE_MCP = True
+except ImportError:  # pragma: no cover
+    HAVE_MCP = False
+
+
+def _hits() -> list[RAGHit]:
+    return [
+        RAGHit(
+            text="Le RAG hybride combine BM25 et recherche vectorielle.",
+            doc_id="doc-1",
+            file_name="rag.pdf",
+            page_label="3",
+            score=0.9,
+            metadata={"collection": "default"},
+        ),
+        RAGHit(
+            text="SearXNG agrège les moteurs de recherche.",
+            doc_id="doc-2",
+            file_name="searxng.md",
+            page_label=None,
+            score=0.4,
+            metadata={"collection": "web"},
+        ),
+    ]
+
+
+class _RecordingBackend:
+    """Backend RAG qui enregistre les paramètres reçus."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def search(self, query, *, collections=None, top_k=15, mode="hybrid"):
+        self.calls.append(
+            {"query": query, "collections": collections, "top_k": top_k, "mode": mode}
+        )
+        return _hits()
+
+    def list_collections(self):
+        return [{"id": "1", "name": "default"}]
+
+
+class _FakeOrchestrator:
+    """Orchestrateur minimal : juste ce que `create_server` utilise."""
+
+    def __init__(self, rag_backend=None):
+        self.config = BrainedSearchConfig(rag_backend=rag_backend)
+        self.last_passages: dict = {}
+        self.requests: list = []
+        self.raw_requests: list = []
+
+    async def research(self, request):
+        from brained_search.models import SearchResult
+
+        self.requests.append(request)
+        return SearchResult(answer="ok")
+
+    async def research_raw(self, request):
+        from brained_search.models import SearchResult
+
+        self.raw_requests.append(request)
+        return SearchResult(answer="raw ok")
+
+
+class HttpSettingsTests(unittest.TestCase):
+    def test_requires_token(self):
+        self.assertIsNone(http_settings({}))
+        self.assertIsNone(http_settings({"BRAINDED_MCP_TOKEN": "   "}))
+
+    def test_disabled_by_env(self):
+        env = {"BRAINDED_MCP_TOKEN": "secret", "BRAINDED_MCP_ENABLED": "false"}
+        self.assertIsNone(http_settings(env))
+
+    def test_defaults_and_overrides(self):
+        settings = http_settings({"BRAINDED_MCP_TOKEN": "secret"})
+        self.assertEqual(
+            settings, MCPSettings(DEFAULT_MCP_HOST, DEFAULT_MCP_PORT, "secret")
+        )
+
+        settings = http_settings(
+            {
+                "BRAINDED_MCP_TOKEN": "secret",
+                "BRAINDED_MCP_HOST": "0.0.0.0",
+                "BRAINDED_MCP_PORT": "9000",
+            }
+        )
+        self.assertEqual(settings.host, "0.0.0.0")
+        self.assertEqual(settings.port, 9000)
+
+    def test_http_app_refuses_empty_token(self):
+        with self.assertRaises(ValueError):
+            http_app(object(), "")
+
+
+class SearchRagTests(unittest.TestCase):
+    def test_hits_are_numbered_and_parameters_forwarded(self):
+        backend = _RecordingBackend()
+        result = asyncio.run(
+            search_rag(
+                backend,
+                "rag hybride",
+                collections=["default"],
+                top_k=3,
+                mode="text",
+            )
+        )
+        self.assertEqual(backend.calls[0]["query"], "rag hybride")
+        self.assertEqual(backend.calls[0]["collections"], ["default"])
+        self.assertEqual(backend.calls[0]["top_k"], 3)
+        self.assertEqual(backend.calls[0]["mode"], "text")
+
+        self.assertEqual(result["query"], "rag hybride")
+        self.assertEqual([hit["id"] for hit in result["hits"]], ["r1", "r2"])
+        self.assertEqual(result["hits"][0]["file_name"], "rag.pdf")
+        self.assertEqual(result["hits"][1]["doc_id"], "doc-2")
+
+    def test_no_hits(self):
+        result = asyncio.run(search_rag(ListRAGBackend([]), "rien"))
+        self.assertEqual(result, {"query": "rien", "hits": []})
+
+
+@unittest.skipUnless(HAVE_MCP, "paquet mcp absent (extra 'mcp')")
+class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
+    async def _tool_names(self, server) -> set[str]:
+        return {tool.name for tool in await server.list_tools()}
+
+    async def test_web_only_without_rag_backend(self):
+        server = create_server(_FakeOrchestrator())
+        self.assertEqual(
+            await self._tool_names(server),
+            {
+                "brained_search",
+                "deep_brained_search",
+                "fast_search",
+                "get_source",
+                "settings",
+            },
+        )
+
+    async def test_rag_surface_with_backend(self):
+        backend = _RecordingBackend()
+        server = create_server(_FakeOrchestrator(backend))
+        self.assertEqual(
+            await self._tool_names(server),
+            {
+                "brained_search",
+                "deep_brained_search",
+                "fast_search",
+                "rag_search",
+                "list_collections",
+                "get_source",
+                "settings",
+            },
+        )
+
+    async def test_explicit_backend_overrides_config(self):
+        server = create_server(_FakeOrchestrator(), rag_backend=_RecordingBackend())
+        self.assertIn("rag_search", await self._tool_names(server))
+
+    async def test_read_only_tools_declare_read_only_annotations(self):
+        """Sans annotation, un client MCP applique ``destructiveHint: true``."""
+        server = create_server(_FakeOrchestrator(_RecordingBackend()))
+        tools = {tool.name: tool for tool in await server.list_tools()}
+
+        for name in ("list_collections", "settings", "get_source"):
+            annotations = tools[name].annotations
+            self.assertIsNotNone(annotations, f"{name} sans annotation MCP")
+            self.assertTrue(annotations.readOnlyHint, name)
+            self.assertFalse(annotations.destructiveHint, name)
+            self.assertTrue(annotations.idempotentHint, name)
+
+    async def test_search_tools_do_not_claim_to_be_read_only(self):
+        """Les outils de recherche sortent sur le réseau : pas d'auto-approbation."""
+        server = create_server(_FakeOrchestrator())
+        tools = {tool.name: tool for tool in await server.list_tools()}
+
+        for name in ("brained_search", "deep_brained_search", "fast_search"):
+            annotations = tools[name].annotations
+            if annotations is None:
+                continue
+            self.assertIsNot(annotations.readOnlyHint, True, name)
+
+    async def test_brained_search_defaults_to_rag_web_with_backend(self):
+        orchestrator = _FakeOrchestrator(_RecordingBackend())
+        server = create_server(orchestrator)
+        await server.call_tool(
+            "brained_search",
+            {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
+        )
+        self.assertEqual(orchestrator.requests[0].sources, ["rag", "web"])
+
+        web_only = _FakeOrchestrator()
+        server = create_server(web_only)
+        await server.call_tool(
+            "brained_search",
+            {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
+        )
+        self.assertEqual(web_only.requests[0].sources, ["web"])
+
+    async def test_fast_search_default_deadline_below_client_timeout(self):
+        """Sans `deadline_s`, l'outil vise 25 s : les clients coupent à 30 s."""
+        orchestrator = _FakeOrchestrator()
+        server = create_server(orchestrator)
+        await server.call_tool(
+            "fast_search",
+            {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
+        )
+        options = orchestrator.raw_requests[0].options
+        self.assertEqual(options.deadline_s, DEFAULT_MCP_DEADLINE_S)
+        self.assertLess(options.deadline_s, 30.0)
+
+    async def test_fast_search_respects_explicit_deadline(self):
+        orchestrator = _FakeOrchestrator()
+        server = create_server(orchestrator)
+        await server.call_tool(
+            "fast_search",
+            {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}], "deadline_s": 12},
+        )
+        self.assertEqual(orchestrator.raw_requests[0].options.deadline_s, 12)
+
+    async def test_fast_search_deadline_from_env(self):
+        with unittest.mock.patch.dict(os.environ, {"BRAINED_MCP_DEADLINE_S": "18"}):
+            orchestrator = _FakeOrchestrator()
+            server = create_server(orchestrator)
+            await server.call_tool(
+                "fast_search",
+                {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
+            )
+        self.assertEqual(orchestrator.raw_requests[0].options.deadline_s, 18)
+
+    async def test_brained_search_uses_its_own_deadline(self):
+        """`brained_search` vise 75 s par défaut, au-delà du profil (67,5 s)."""
+        orchestrator = _FakeOrchestrator()
+        server = create_server(orchestrator)
+        await server.call_tool(
+            "brained_search",
+            {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
+        )
+        self.assertEqual(
+            orchestrator.requests[0].options.deadline_s,
+            DEFAULT_BRAINED_SEARCH_DEADLINE_S,
+        )
+        self.assertEqual(orchestrator.requests[0].options.deadline_s, 75.0)
+
+    async def test_brained_search_respects_explicit_deadline(self):
+        orchestrator = _FakeOrchestrator()
+        server = create_server(orchestrator)
+        await server.call_tool(
+            "brained_search",
+            {
+                "brief": "état de l'art",
+                "keyword_sets": [{"keywords": ["rag"]}],
+                "deadline_s": 90,
+            },
+        )
+        self.assertEqual(orchestrator.requests[0].options.deadline_s, 90)
+
+    async def test_brained_search_generates_no_query_variants(self):
+        """`query_variants` a été retiré de l'outil : aucune variante générée."""
+        server = create_server(_FakeOrchestrator())
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        self.assertNotIn(
+            "query_variants", tools["brained_search"].inputSchema["properties"]
+        )
+        for name in ("deep_brained_search", "fast_search"):
+            self.assertIn("query_variants", tools[name].inputSchema["properties"])
+
+        orchestrator = _FakeOrchestrator()
+        server = create_server(orchestrator)
+        await server.call_tool(
+            "brained_search",
+            {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
+        )
+        self.assertEqual(orchestrator.requests[0].options.query_variants, 0)
+
+    async def test_fast_search_skips_llm1_synthesis(self):
+        """fast_search passe par research_raw, jamais par brained_search."""
+        orchestrator = _FakeOrchestrator(_RecordingBackend())
+        server = create_server(orchestrator)
+        result = await server.call_tool(
+            "fast_search",
+            {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
+        )
+        self.assertEqual(
+            orchestrator.requests, [], "brained_search (synthèse sum_LLM) non appelé"
+        )
+        self.assertEqual(len(orchestrator.raw_requests), 1)
+        raw_request = orchestrator.raw_requests[0]
+        self.assertEqual(raw_request.sources, ["rag", "web"])
+        self.assertEqual(raw_request.profile, "fast", "profil fast par défaut")
+        self.assertIn("raw ok", str(result))
+
+        web_only = _FakeOrchestrator()
+        server = create_server(web_only)
+        await server.call_tool(
+            "fast_search",
+            {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
+        )
+        self.assertEqual(web_only.raw_requests[0].sources, ["web"])
+
+    async def test_fast_search_applies_per_group_parameters(self):
+        """Language, category and recency belong to each structured group."""
+        orchestrator = _FakeOrchestrator()
+        server = create_server(orchestrator)
+        await server.call_tool(
+            "fast_search",
+            {
+                "brief": "état de l'art",
+                "keyword_sets": [
+                    {
+                        "keywords": ["rag"],
+                        "language": "fr",
+                        "category": "news",
+                        "time_range": "week",
+                    }
+                ],
+                "sources": "web",
+                "include_domains": "example.com",
+            },
+        )
+        request = orchestrator.raw_requests[0]
+        self.assertEqual(request.options.lang, ["fr"])
+        self.assertIsNone(request.options.engines)
+        self.assertEqual(request.options.categories, [])
+        self.assertEqual(request.options.langsearch_count, 15)
+        self.assertEqual(request.options.langsearch_text_max_chars, 0)
+        self.assertEqual(request.web_queries[0].category, "news")
+        self.assertEqual(request.web_queries[0].time_range, "week")
+        self.assertEqual(request.options.include_domains, ["example.com"])
+        self.assertEqual(request.sources, ["web"])
+
+    async def test_reranking_and_citation_checks_off_by_default(self):
+        orchestrator = _FakeOrchestrator()
+        server = create_server(orchestrator)
+        await server.call_tool(
+            "brained_search", {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]}
+        )
+        options = orchestrator.requests[0].options
+        self.assertFalse(options.use_reranker)
+        self.assertFalse(options.verify_citations)
+        self.assertFalse(options.semantic_verify)
+        self.assertFalse(options.strict_citations)
+
+    async def test_reranker_can_be_enabled_from_the_tool(self):
+        orchestrator = _FakeOrchestrator()
+        server = create_server(orchestrator)
+        await server.call_tool(
+            "brained_search",
+            {
+                "brief": "état de l'art",
+                "keyword_sets": [{"keywords": ["rag"]}],
+                "use_reranker": True,
+            },
+        )
+        self.assertTrue(orchestrator.requests[0].options.use_reranker)
+
+    async def test_rag_search_results_served_by_get_source(self):
+        orchestrator = _FakeOrchestrator(_RecordingBackend())
+        server = create_server(orchestrator)
+        await server.call_tool("rag_search", {"query": "rag hybride"})
+        passages = await server.call_tool("get_source", {"id": "r2"})
+        self.assertIn("SearXNG agrège", str(passages))
+
+        unknown = await server.call_tool("get_source", {"id": "r99"})
+        self.assertIn("source inconnue", str(unknown))
+
+    async def test_settings_falls_back_to_standard(self):
+        """Sans fournisseur Web configuré, l'outil propose les catégories standard."""
+        server = create_server(_FakeOrchestrator())
+        result = await server.call_tool("settings", {})
+        self.assertIn("news", str(result))
+        self.assertIn("general", str(result))
+
+    async def test_settings_separates_the_two_category_vocabularies(self):
+        """``category`` d'un groupe n'accepte que les 5 catégories applicatives :
+        l'outil les nomme, et range les catégories SearXNG à part (moteurs)."""
+        server = create_server(_FakeOrchestrator())
+        blocks = await server.call_tool("settings", {})
+        data = json.loads(blocks[0].text)
+        self.assertEqual(
+            data["search_categories"],
+            [
+                "general",
+                "news",
+                "it",
+                "medical",
+                "academic",
+                "ai",
+                "astronomy",
+                "chemistry",
+                "coding",
+                "economy",
+                "geopolitics",
+                "history",
+                "mythology",
+                "physics",
+                "psychology",
+                "mathematics",
+                "science_other",
+                "social_media",
+            ],
+        )
+        # ``arxiv`` a laissé la place à ``it`` : la liste applicative n'a plus
+        # de vocabulaire SearXNG en son sein
+        self.assertNotIn("arxiv", data["search_categories"])
+        self.assertEqual(data["search_categories_labeled"]["science_other"], "Science other")
+        self.assertEqual(data["search_categories_labeled"]["ai"], "AI")
+        self.assertEqual(data["search_categories_labeled"]["social_media"], "Social media")
+        self.assertIn("searxng_categories", data)
+        self.assertIn("category_hint", data)
+        self.assertIn("search_category_engines", data)
+
+    async def test_old_tool_names_translate_to_the_current_ones(self):
+        """``searxng_settings`` a été renommé ``settings`` : une sélection
+        existante (env, fichier de la GUI) doit continuer d'exposer l'outil."""
+        self.assertEqual(parse_tools("searxng_settings"), {"settings"})
+        self.assertEqual(parse_tools("brained_search,searxng_settings"), {"brained_search", "settings"})
+        server = create_server(_FakeOrchestrator(), tools=["searxng_settings"])
+        self.assertEqual(await self._tool_names(server), {"settings"})
+
+    async def test_brained_search_forwards_llm_fallbacks(self):
+        """Le repli sum_LLM/sel_LLM est transmis à la requête, comme dans l'onglet GUI.
+
+        Sans lui, un modèle retiré chez son fournisseur laisse la synthèse vide
+        sans qu'aucun repli ne soit tenté (404 observé en production).
+        """
+        orchestrator = _FakeOrchestrator()
+        server = create_server(orchestrator)
+        await server.call_tool(
+            "brained_search",
+            {
+                "brief": "état de l'art",
+                "keyword_sets": [{"keywords": ["rag"]}],
+                "llm1_fallbacks": [
+                    {"provider": "openrouter", "model": "or-particle-ai/particle-1:free"}
+                ],
+                "llm2_fallbacks": "openrouter/liquid/lfm-3-1.7b:free",
+            },
+        )
+        request = orchestrator.requests[0]
+        self.assertEqual(len(request.llm1_fallbacks), 1)
+        self.assertEqual(request.llm1_fallbacks[0].provider, "openrouter")
+        self.assertEqual(
+            request.llm1_fallbacks[0].model,
+            "particle-ai/particle-1:free",
+            "l'étiquette « or- » ne doit pas atteindre le fournisseur",
+        )
+        self.assertEqual(request.llm2_fallbacks[0].model, "liquid/lfm-3-1.7b:free")
+
+    async def test_brained_search_without_fallbacks_stays_empty(self):
+        orchestrator = _FakeOrchestrator()
+        server = create_server(orchestrator)
+        await server.call_tool(
+            "brained_search",
+            {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
+        )
+        self.assertEqual(orchestrator.requests[0].llm1_fallbacks, [])
+
+    async def test_advanced_parameters_documented_by_settings(self):
+        """La description des outils de recherche ne garde que les paramètres
+        utiles : les paramètres avancés restent acceptés mais sont décrits à la
+        demande par ``settings`` (chaque description part à chaque
+        ``tools/list``). Le plafond laisse la place au guide des catégories
+        usuelles (général, IT, AI, coding, academic, social media) demandé
+        dans chaque outil, et continue de borner le reste."""
+        server = create_server(_FakeOrchestrator())
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        brained = tools["brained_search"].inputSchema["properties"]
+        fast = tools["fast_search"].inputSchema["properties"]
+        self.assertTrue(
+            set(ADVANCED_PARAMETER_DOCS) <= (set(brained) | set(fast)),
+            "Every documented parameter is accepted by the relevant tool",
+        )
+        for name in ("brained_search", "fast_search", "deep_brained_search"):
+            description = tools[name].description or ""
+            properties = tools[name].inputSchema["properties"]
+            self.assertIn("keyword_sets", description, name)
+            self.assertLess(len(description), 3000, name)
+            # le guide des catégories usuelles est bien dans chaque outil
+            for category in ("general", "it", "ai", "coding", "academic", "social_media"):
+                self.assertIn(category, description, name)
+            # et le renvoi vers ``settings`` pour les autres catégories
+            self.assertIn("`settings`", description, name)
+            for advanced in ("use_reranker", "langsearch_enabled", "use_cache"):
+                self.assertNotIn(advanced, description, name)
+                self.assertIn(advanced, properties, name)
+        self.assertNotIn("verify_citations", tools["brained_search"].description or "")
+
+        settings_description = tools["settings"].description or ""
+        self.assertIn("advanced_parameters", settings_description)
+        payload = str(await server.call_tool("settings", {}))
+        for advanced in ("verify_citations", "use_reranker", "langsearch_enabled"):
+            self.assertIn(advanced, payload, advanced)
+
+    async def test_settings_lists_the_instance_engines(self):
+        """Les moteurs disponibles ne se limitent pas aux quatre par défaut :
+        ``settings`` les donne, en liste complète et par catégorie."""
+
+        class _Provider:
+            async def fetch_engines(self):
+                return {
+                    "brave": ["general", "web"],
+                    "arxiv": ["science"],
+                    "stackoverflow": ["it", "q&a"],
+                }
+
+        orchestrator = _FakeOrchestrator()
+        orchestrator.config = BrainedSearchConfig(search_provider=_Provider())
+        server = create_server(orchestrator)
+        blocks = await server.call_tool("settings", {})
+        data = json.loads(blocks[0].text)
+        self.assertEqual(data["searxng_engines"], ["arxiv", "brave", "stackoverflow"])
+        # la vue « par catégorie » remplace le filtre `category` de l'ancien outil
+        self.assertEqual(data["searxng_engines_by_category"]["it"], ["stackoverflow"])
+        self.assertEqual(data["searxng_engines_by_category"]["science"], ["arxiv"])
+        self.assertNotIn("arxiv", data["searxng_engines_by_category"]["it"])
+
+    async def test_settings_without_provider_claims_no_engine(self):
+        """Sans fournisseur Web, l'outil ne prétend aucun moteur disponible."""
+        server = create_server(_FakeOrchestrator())
+        blocks = await server.call_tool("settings", {})
+        data = json.loads(blocks[0].text)
+        self.assertEqual(data["searxng_engines"], [])
+        self.assertEqual(data["searxng_engines_by_category"], {})
+
+    async def test_searxng_engines_is_no_longer_a_tool(self):
+        """L'outil a été supprimé : ses informations vivent dans les réglages."""
+        server = create_server(_FakeOrchestrator())
+        self.assertNotIn("searxng_engines", await self._tool_names(server))
+
+    async def test_get_source_serves_research_passages(self):
+        from brained_search.models import Passage, SearchResult
+
+        class _WithPassages(_FakeOrchestrator):
+            async def research(self, request):
+                passage = Passage(
+                    id="p1",
+                    kind="web",
+                    text="texte complet du passage",
+                    source="https://example.com",
+                )
+                self.last_passages = {"p1": passage}
+                return SearchResult(answer="ok", passages=[passage])
+
+        server = create_server(_WithPassages(_RecordingBackend()))
+        await server.call_tool(
+            "brained_search",
+            {
+                "brief": "brief de recherche",
+                "keyword_sets": [{"keywords": ["k"]}],
+                "sources": ["web"],
+            },
+        )
+        passages = await server.call_tool("get_source", {"id": "p1"})
+        self.assertIn("texte complet du passage", str(passages))
+
+    async def test_get_source_never_falls_back_to_another_search(self):
+        """Un ``search_id`` explicite est strict : inconnu, il renvoie une erreur.
+
+        Régression : ``passages_for`` retombait sur ``last_passages``, donc un
+        identifiant périmé resservait les passages de la dernière recherche —
+        potentiellement ceux d'un autre utilisateur.
+        """
+        from brained_search.models import Passage
+        from brained_search.orchestrator import UnifiedSearchOrchestrator
+
+        orchestrator = UnifiedSearchOrchestrator(BrainedSearchConfig())
+        orchestrator.register_passages(
+            "aaaa",
+            [Passage(id="p1", kind="web", text="texte", source="https://a.example")],
+        )
+        orchestrator.register_passages(
+            "bbbb",
+            [Passage(id="p2", kind="web", text="autre", source="https://b.example")],
+        )
+        server = create_server(orchestrator)
+
+        found = await server.call_tool("get_source", {"id": "p1", "search_id": "aaaa"})
+        self.assertIn("texte", str(found))
+
+        # le passage existe, mais pas dans cette recherche : aucun repli
+        other = await server.call_tool("get_source", {"id": "p1", "search_id": "bbbb"})
+        self.assertIn("error", str(other))
+        self.assertNotIn("texte complet", str(other))
+
+        unknown = await server.call_tool("get_source", {"id": "p1", "search_id": "zzzz"})
+        self.assertIn("unknown search_id", str(unknown))
+
+        # sans search_id, la dernière recherche reste servie (compatibilité)
+        last = await server.call_tool("get_source", {"id": "p2"})
+        self.assertIn("autre", str(last))
+
+
+def _asgi_request(app, method, path, headers=None, body=b"", query_string=b""):
+    """Appelle une app ASGI en mémoire ; retourne (status, headers, body)."""
+    scope = {
+        "type": "http",
+        "method": method,
+        "path": path,
+        "query_string": query_string,
+        "headers": [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()],
+    }
+    messages = [{"type": "http.request", "body": body, "more_body": False}]
+
+    async def receive():
+        return messages.pop(0) if messages else {"type": "http.disconnect"}
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    asyncio.run(app(scope, receive, send))
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    body_out = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    return start["status"], dict(start["headers"]), body_out
+
+
+def _oauth_app(client_secret="s3cret", dcr=False, public_url="https://mcp.example.com"):
+    cfg = MCPOAuthConfig(
+        clients={
+            "mammouth": MCPOAuthClient("mammouth", client_secret, set()),
+        },
+        allow_dcr=dcr,
+        public_url=public_url,
+    )
+    return http_app(_FakeServer(), "master-token", oauth=cfg)
+
+
+class _FakeServer:
+    """Serveur MCP factice : /mcp répond 200 si le middleware a laissé passer."""
+
+    def streamable_http_app(self):
+        async def app(scope, receive, send):
+            body = json.dumps({"ok": True}).encode()
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 200,
+                    "headers": [(b"content-type", b"application/json")],
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
+
+        return app
+
+
+class OAuthConfigTests(unittest.TestCase):
+    def test_inactive_without_env(self):
+        self.assertIsNone(oauth_config_from_env({}))
+        self.assertIsNone(
+            oauth_config_from_env({"BRAINED_MCP_OAUTH_DCR": "false"})
+        )
+
+    def test_client_from_env(self):
+        cfg = oauth_config_from_env(
+            {
+                "BRAINED_MCP_OAUTH_CLIENT_ID": "mammouth",
+                "BRAINED_MCP_OAUTH_CLIENT_SECRET": "s3cret",
+                "BRAINED_MCP_PUBLIC_URL": "https://mcp.example.com/",
+            }
+        )
+        self.assertIn("mammouth", cfg.clients)
+        self.assertEqual(cfg.clients["mammouth"].client_secret, "s3cret")
+        self.assertFalse(cfg.allow_dcr)
+        self.assertEqual(cfg.public_url, "https://mcp.example.com")
+
+    def test_dcr_from_env(self):
+        cfg = oauth_config_from_env({"BRAINED_MCP_OAUTH_DCR": "true"})
+        self.assertTrue(cfg.allow_dcr)
+        self.assertEqual(cfg.clients, {})
+
+    def test_public_client_has_no_secret(self):
+        cfg = oauth_config_from_env({"BRAINED_MCP_OAUTH_CLIENT_ID": "public"})
+        self.assertIsNone(cfg.clients["public"].client_secret)
+
+
+class OAuthEndpointTests(unittest.TestCase):
+    def test_well_known_metadata(self):
+        app = _oauth_app(dcr=True)
+        status, _, body = _asgi_request(
+            app, "GET", "/.well-known/oauth-authorization-server"
+        )
+        self.assertEqual(status, 200)
+        meta = json.loads(body)
+        self.assertEqual(meta["issuer"], "https://mcp.example.com")
+        self.assertEqual(
+            meta["token_endpoint"], "https://mcp.example.com/oauth/token"
+        )
+        self.assertIn("authorization_code", meta["grant_types_supported"])
+        self.assertIn("client_credentials", meta["grant_types_supported"])
+        self.assertEqual(
+            meta["registration_endpoint"],
+            "https://mcp.example.com/oauth/register",
+        )
+
+        status, _, body = _asgi_request(
+            app, "GET", "/.well-known/oauth-protected-resource"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["resource"], "https://mcp.example.com")
+
+    def test_no_registration_endpoint_without_dcr(self):
+        app = _oauth_app(dcr=False)
+        _, _, body = _asgi_request(
+            app, "GET", "/.well-known/oauth-authorization-server"
+        )
+        self.assertNotIn("registration_endpoint", json.loads(body))
+
+    def test_client_credentials_ok(self):
+        app = _oauth_app()
+        body = urllib.parse.urlencode(
+            {
+                "grant_type": "client_credentials",
+                "client_id": "mammouth",
+                "client_secret": "s3cret",
+            }
+        ).encode()
+        status, _, resp = _asgi_request(
+            app,
+            "POST",
+            "/oauth/token",
+            headers={"content-type": "application/x-www-form-urlencoded"},
+            body=body,
+        )
+        self.assertEqual(status, 200)
+        token = json.loads(resp)["access_token"]
+        payload = _verify_access_token("master-token", token)
+        self.assertEqual(payload["sub"], "mammouth")
+        self.assertEqual(payload["scope"], "mcp")
+
+    def test_client_credentials_basic_auth(self):
+        app = _oauth_app()
+        basic = base64.b64encode(b"mammouth:s3cret").decode()
+        body = urllib.parse.urlencode({"grant_type": "client_credentials"}).encode()
+        status, _, resp = _asgi_request(
+            app,
+            "POST",
+            "/oauth/token",
+            headers={
+                "content-type": "application/x-www-form-urlencoded",
+                "authorization": f"Basic {basic}",
+            },
+            body=body,
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("access_token", json.loads(resp))
+
+    def test_client_credentials_bad_secret(self):
+        app = _oauth_app()
+        body = urllib.parse.urlencode(
+            {
+                "grant_type": "client_credentials",
+                "client_id": "mammouth",
+                "client_secret": "mauvais",
+            }
+        ).encode()
+        status, headers, resp = _asgi_request(
+            app,
+            "POST",
+            "/oauth/token",
+            headers={"content-type": "application/x-www-form-urlencoded"},
+            body=body,
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(resp)["error"], "invalid_client")
+        self.assertIn(b"www-authenticate", {k.lower() for k in headers})
+
+    def test_unknown_client(self):
+        app = _oauth_app()
+        body = urllib.parse.urlencode(
+            {
+                "grant_type": "client_credentials",
+                "client_id": "inconnu",
+                "client_secret": "x",
+            }
+        ).encode()
+        status, _, _ = _asgi_request(
+            app,
+            "POST",
+            "/oauth/token",
+            headers={"content-type": "application/x-www-form-urlencoded"},
+            body=body,
+        )
+        self.assertEqual(status, 401)
+
+    def test_authorization_code_flow_with_pkce(self):
+        app = _oauth_app(client_secret=None)  # client public : PKCE requis
+        verifier = "v" * 64
+        challenge = base64.urlsafe_b64encode(
+            hashlib.sha256(verifier.encode()).digest()
+        ).rstrip(b"=").decode()
+        qs = urllib.parse.urlencode(
+            {
+                "response_type": "code",
+                "client_id": "mammouth",
+                "redirect_uri": "https://app.mammouth.ai/oauth/callback",
+                "state": "xyz",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            }
+        ).encode()
+        status, headers, _ = _asgi_request(
+            app, "GET", "/oauth/authorize", query_string=qs
+        )
+        self.assertEqual(status, 302)
+        location = headers[b"location"].decode()
+        self.assertTrue(location.startswith("https://app.mammouth.ai/oauth/callback?code="))
+        self.assertIn("state=xyz", location)
+        code = urllib.parse.parse_qs(urllib.parse.urlparse(location).query)["code"][0]
+
+        def token_call(verifier_value):
+            body = urllib.parse.urlencode(
+                {
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "redirect_uri": "https://app.mammouth.ai/oauth/callback",
+                    "client_id": "mammouth",
+                    "code_verifier": verifier_value,
+                }
+            ).encode()
+            return _asgi_request(
+                app,
+                "POST",
+                "/oauth/token",
+                headers={"content-type": "application/x-www-form-urlencoded"},
+                body=body,
+            )
+
+        # mauvais verifier -> invalid_grant, le code reste consommé ? non :
+        # le code n'est consommé que si tout est valide -> on consomme avant PKCE,
+        # donc un mauvais verifier consomme le code (usage unique, sûr).
+        status, _, resp = token_call("mauvais-verifier")
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(resp)["error"], "invalid_grant")
+        # le code a été consommé : rejoué -> invalid_grant
+        status, _, _ = token_call(verifier)
+        self.assertEqual(status, 400)
+
+    def test_authorization_code_flow_ok(self):
+        app = _oauth_app()  # client confidentiel
+        verifier = "v" * 64
+        challenge = base64.urlsafe_b64encode(
+            hashlib.sha256(verifier.encode()).digest()
+        ).rstrip(b"=").decode()
+        qs = urllib.parse.urlencode(
+            {
+                "response_type": "code",
+                "client_id": "mammouth",
+                "redirect_uri": "https://app.mammouth.ai/cb",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            }
+        ).encode()
+        _, headers, _ = _asgi_request(app, "GET", "/oauth/authorize", query_string=qs)
+        code = urllib.parse.parse_qs(urllib.parse.urlparse(headers[b"location"].decode()).query)["code"][0]
+        body = urllib.parse.urlencode(
+            {
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": "https://app.mammouth.ai/cb",
+                "client_id": "mammouth",
+                "client_secret": "s3cret",
+                "code_verifier": verifier,
+            }
+        ).encode()
+        status, _, resp = _asgi_request(
+            app,
+            "POST",
+            "/oauth/token",
+            headers={"content-type": "application/x-www-form-urlencoded"},
+            body=body,
+        )
+        self.assertEqual(status, 200)
+        payload = _verify_access_token("master-token", json.loads(resp)["access_token"])
+        self.assertEqual(payload["sub"], "mammouth")
+
+    def test_authorize_rejects_http_redirect(self):
+        app = _oauth_app()
+        qs = urllib.parse.urlencode(
+            {
+                "response_type": "code",
+                "client_id": "mammouth",
+                "redirect_uri": "http://evil.example.com/cb",
+            }
+        ).encode()
+        status, _, _ = _asgi_request(app, "GET", "/oauth/authorize", query_string=qs)
+        self.assertEqual(status, 400)
+
+    def test_authorize_accepts_loopback_http_redirect(self):
+        # client natif (Claude Code, inspecteur MCP) : RFC 8252 §7.3
+        app = _oauth_app(client_secret=None)
+        qs = urllib.parse.urlencode(
+            {
+                "response_type": "code",
+                "client_id": "mammouth",
+                "redirect_uri": "http://127.0.0.1:42123/callback",
+                "code_challenge": "x" * 43,
+                "code_challenge_method": "S256",
+            }
+        ).encode()
+        status, headers, _ = _asgi_request(
+            app, "GET", "/oauth/authorize", query_string=qs
+        )
+        self.assertEqual(status, 302)
+        self.assertIn(b"location", {k.lower() for k in headers})
+
+    def test_protected_resource_metadata_suffixed_path(self):
+        # RFC 9728 §3.1 : le client peut suffixer le chemin de la ressource
+        app = _oauth_app(dcr=True)
+        status, _, body = _asgi_request(
+            app, "GET", "/.well-known/oauth-protected-resource/mcp"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            json.loads(body)["authorization_servers"], ["https://mcp.example.com"]
+        )
+
+    def test_public_client_requires_pkce(self):
+        app = _oauth_app(client_secret=None)
+        qs = urllib.parse.urlencode(
+            {
+                "response_type": "code",
+                "client_id": "mammouth",
+                "redirect_uri": "https://app.mammouth.ai/cb",
+            }
+        ).encode()
+        status, _, resp = _asgi_request(app, "GET", "/oauth/authorize", query_string=qs)
+        self.assertEqual(status, 400)
+        self.assertIn("PKCE", json.loads(resp)["error_description"])
+
+    def test_dynamic_client_registration(self):
+        app = _oauth_app(dcr=True)
+        body = json.dumps(
+            {
+                "client_name": "Mammouth",
+                "redirect_uris": ["https://app.mammouth.ai/cb"],
+            }
+        ).encode()
+        status, _, resp = _asgi_request(
+            app, "POST", "/oauth/register", headers={"content-type": "application/json"}, body=body
+        )
+        self.assertEqual(status, 201)
+        reg = json.loads(resp)
+        self.assertTrue(reg["client_id"])
+        self.assertTrue(reg["client_secret"])
+        # le client enregistré peut obtenir un token en client_credentials
+        body = urllib.parse.urlencode(
+            {
+                "grant_type": "client_credentials",
+                "client_id": reg["client_id"],
+                "client_secret": reg["client_secret"],
+            }
+        ).encode()
+        status, _, resp = _asgi_request(
+            app,
+            "POST",
+            "/oauth/token",
+            headers={"content-type": "application/x-www-form-urlencoded"},
+            body=body,
+        )
+        self.assertEqual(status, 200)
+
+    def test_dcr_disabled(self):
+        app = _oauth_app(dcr=False)
+        status, _, _ = _asgi_request(
+            app, "POST", "/oauth/register", headers={"content-type": "application/json"}, body=b"{}"
+        )
+        self.assertEqual(status, 404)
+
+    def test_unsupported_grant(self):
+        app = _oauth_app()
+        body = urllib.parse.urlencode(
+            {
+                "grant_type": "password",
+                "client_id": "mammouth",
+                "client_secret": "s3cret",
+            }
+        ).encode()
+        status, _, resp = _asgi_request(
+            app,
+            "POST",
+            "/oauth/token",
+            headers={"content-type": "application/x-www-form-urlencoded"},
+            body=body,
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(resp)["error"], "unsupported_grant_type")
+
+
+class BearerAcceptanceTests(unittest.TestCase):
+    """Le middleware /mcp accepte le bearer statique ET les JWT du mini AS."""
+
+    def _app(self):
+        return _oauth_app()
+
+    def test_static_token_accepted(self):
+        status, _, _ = _asgi_request(
+            self._app(), "POST", "/mcp", headers={"authorization": "Bearer master-token"}
+        )
+        self.assertEqual(status, 200)
+
+    def test_oauth_jwt_accepted(self):
+        token = _issue_access_token("master-token", "https://mcp.example.com", "mammouth", 3600)
+        status, _, _ = _asgi_request(
+            self._app(), "POST", "/mcp", headers={"authorization": f"Bearer {token}"}
+        )
+        self.assertEqual(status, 200)
+
+    def test_forged_jwt_rejected(self):
+        token = _issue_access_token("autre-master", "https://mcp.example.com", "mammouth", 3600)
+        status, _, resp = _asgi_request(
+            self._app(), "POST", "/mcp", headers={"authorization": f"Bearer {token}"}
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(resp), {"error": "unauthorized"})
+
+    def test_expired_jwt_rejected(self):
+        token = _issue_access_token("master-token", "https://mcp.example.com", "mammouth", -10)
+        status, _, _ = _asgi_request(
+            self._app(), "POST", "/mcp", headers={"authorization": f"Bearer {token}"}
+        )
+        self.assertEqual(status, 401)
+
+    def test_no_token_rejected(self):
+        status, _, _ = _asgi_request(self._app(), "POST", "/mcp")
+        self.assertEqual(status, 401)
+
+    def test_unauthorized_advertises_resource_metadata(self):
+        # sans cet en-tête, un client OAuth (connecteur « custom ») ne découvre
+        # pas l'authorization server et échoue à l'authentification
+        status, headers, _ = _asgi_request(self._app(), "POST", "/mcp")
+        self.assertEqual(status, 401)
+        self.assertEqual(
+            headers[b"www-authenticate"],
+            b'Bearer resource_metadata="https://mcp.example.com'
+            b'/.well-known/oauth-protected-resource"',
+        )
+
+    def test_unauthorized_issuer_from_host_when_no_public_url(self):
+        cfg = MCPOAuthConfig(clients={}, allow_dcr=True, public_url="")
+        app = http_app(_FakeServer(), "master-token", oauth=cfg)
+        status, headers, _ = _asgi_request(
+            app,
+            "POST",
+            "/mcp",
+            headers={"host": "poste-brained.tail112782.ts.net", "x-forwarded-proto": "https"},
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(
+            headers[b"www-authenticate"],
+            b'Bearer resource_metadata="https://poste-brained.tail112782.ts.net'
+            b'/.well-known/oauth-protected-resource"',
+        )
+
+    def test_unauthorized_without_oauth_has_no_hint(self):
+        with unittest.mock.patch.dict(
+            os.environ,
+            {"BRAINED_MCP_OAUTH_CLIENT_ID": "", "BRAINED_MCP_OAUTH_DCR": "false"},
+        ):
+            app = http_app(_FakeServer(), "master-token")
+        status, headers, _ = _asgi_request(app, "POST", "/mcp")
+        self.assertEqual(status, 401)
+        self.assertNotIn(b"www-authenticate", headers)
+
+    def test_oauth_routes_public(self):
+        # /.well-known/* et /oauth/* passent sans bearer (testé partout au-dessus)
+        status, _, _ = _asgi_request(self._app(), "GET", "/.well-known/oauth-authorization-server")
+        self.assertEqual(status, 200)
+
+    def test_inactive_oauth_keeps_bearer_only(self):
+        with unittest.mock.patch.dict(
+            os.environ,
+            {"BRAINED_MCP_OAUTH_CLIENT_ID": "", "BRAINED_MCP_OAUTH_DCR": "false"},
+        ):
+            app = http_app(_FakeServer(), "master-token")
+        # sans mini AS, /.well-known/* retombe sur le middleware bearer -> 401
+        status, _, _ = _asgi_request(app, "GET", "/.well-known/oauth-authorization-server")
+        self.assertEqual(status, 401)
+        status, _, _ = _asgi_request(
+            app, "POST", "/mcp", headers={"authorization": "Bearer master-token"}
+        )
+        self.assertEqual(status, 200)
+
+
+if __name__ == "__main__":
+    unittest.main()

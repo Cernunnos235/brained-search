@@ -1,0 +1,569 @@
+"""Contrat de données de la recherche unifiée (brained_search).
+
+Entrée : :class:`SearchRequest` — brief + 1 à 10 ensembles de mots-clés.
+Sortie : :class:`SearchResult` — réponse structurée, extraits sourcés,
+citations vérifiées, contradictions, informations manquantes, erreurs
+partielles et trace d'exécution.
+
+Les limites de :class:`SearchOptions` valent ``None`` par défaut : elles sont
+alors fournies par le **profil** choisi (voir ``config.PROFILES``). Une valeur
+explicite (curseur de l'interface, appel MCP) l'emporte toujours sur le
+profil — le profil n'est qu'un jeu de valeurs par défaut.
+"""
+
+from __future__ import annotations
+
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field, field_validator
+
+from .categories import WebQuery
+
+MAX_KEYWORD_SETS = 10
+MAX_TERMS_PER_SET = 8
+# SearXNG n'accepte qu'un seul code de langue par requête : une langue demandée
+# devient donc une requête (fusionnée ensuite avec les autres). Au-delà de
+# trois langues, le coût (requêtes x moteurs) dépasse le gain : la sélection est
+# tronquée, et l'interface doit le dire au lieu de laisser croire qu'une
+# quatrième langue est interrogée.
+MAX_LANGUAGES = 3
+
+
+def limit_languages(langs: list[str] | None) -> tuple[list[str], str | None]:
+    """Tronque une sélection de langues à :data:`MAX_LANGUAGES`.
+
+    Retourne la sélection retenue et, si des langues ont été écartées, le
+    message à afficher à l'utilisateur.
+    """
+    requested = [lang for lang in (langs or []) if lang]
+    if len(requested) <= MAX_LANGUAGES:
+        return requested, None
+    kept = requested[:MAX_LANGUAGES]
+    dropped = requested[MAX_LANGUAGES:]
+    return kept, (
+        f"At most {MAX_LANGUAGES} search languages are used (one SearXNG "
+        f"request per language); ignored: {', '.join(dropped)}."
+    )
+
+
+class SearchOptions(BaseModel):
+    """Options avancées de recherche.
+
+    Chaque limite à ``None`` prend la valeur du profil de la requête ; toute
+    valeur explicite (curseur de l'interface, appel MCP) est prioritaire, y
+    compris pour *augmenter* la limite au-delà du profil.
+    """
+
+    freshness: Optional[Literal["day", "week", "month", "year"]] = None
+    lang: list[str] = Field(
+        default_factory=lambda: ["en"],
+        description=(
+            f"Langues de recherche (défaut : en), au plus {MAX_LANGUAGES} : "
+            "une requête SearXNG est émise par langue"
+        ),
+    )
+    max_urls: Optional[int] = Field(
+        None,
+        ge=1,
+        le=50,
+        description=(
+            "Nombre de pages Web attendues (défaut : profil) ; quelques URL de "
+            "réserve sont tentées en plus pour remplacer celles qui échouent"
+        ),
+    )
+    max_passages: Optional[int] = Field(
+        None, ge=1, le=200, description="Plafond de passages envoyés à sum_LLM"
+    )
+    max_tokens: Optional[int] = Field(
+        None, ge=1000, description="Plafond approximatif de tokens envoyés à sum_LLM"
+    )
+    deadline_s: Optional[float] = Field(
+        None, gt=0, le=600, description="Délai global max"
+    )
+    # --- réglages figés jusqu'ici par le seul profil --------------------
+    results_per_query: Optional[int] = Field(
+        None, ge=1, le=100, description="Résultats demandés par requête SearXNG"
+    )
+    query_variants: Optional[int] = Field(
+        None, ge=0, le=10, description="Nombre de variantes de requêtes générées par sel_LLM"
+    )
+    rag_top_k: Optional[int] = Field(
+        None, ge=1, le=100, description="Passages récupérés par requête RAG"
+    )
+    second_pass: Optional[bool] = Field(
+        None, description="Second tour Web ciblé sur les manques (profil long)"
+    )
+    # --- scraping / exécution ------------------------------------------
+    page_timeout_s: Optional[float] = Field(
+        None, gt=0, le=120, description="Délai par page scrapée"
+    )
+    max_page_bytes: Optional[int] = Field(
+        None, ge=10_000, description="Taille max lue par page (octets)"
+    )
+    passage_chars: Optional[int] = Field(
+        None, ge=200, le=8000, description="Longueur cible d'un passage"
+    )
+    use_jina_fallback: Optional[bool] = Field(
+        None,
+        description="Repli Jina Reader quand l'extraction locale échoue "
+        "(envoie les URL à un tiers : à désactiver pour la confidentialité) ; "
+        "ignoré dès que la requête inclut des documents internes "
+        "(sources != [\"web\"])",
+    )
+    jina_api_key: Optional[str] = Field(
+        None, description="Clé Jina Reader (défaut : env JINA_API_KEY)"
+    )
+    max_urls_per_domain: Optional[int] = Field(
+        None, ge=1, le=20, description="URL max retenues par domaine"
+    )
+    max_passages_per_url: Optional[int] = Field(
+        None, ge=1, le=50, description="Passages max issus d'une même URL"
+    )
+    max_passages_per_domain: Optional[int] = Field(
+        None, ge=1, le=100, description="Passages max issus d'un même domaine"
+    )
+    llm1_timeout_s: Optional[float] = Field(None, gt=0, le=600)
+    llm2_timeout_s: Optional[float] = Field(None, gt=0, le=600)
+    # --- moteurs SearXNG ----------------------------------------------
+    engines: Optional[list[str]] = Field(
+        None, description="Moteurs SearXNG à interroger (None = réglage du service)"
+    )
+    categories: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Catégories SearXNG (general, news, science, it, files…). Vide = "
+            "catégories par défaut du service ; la liste réelle est fournie "
+            "par ``SearXNGProvider.fetch_categories()``."
+        ),
+    )
+    safesearch: Optional[Literal["0", "1", "2"]] = None
+    # --- LangSearch : second fournisseur Web, en parallèle de SearXNG ---
+    # Ses résultats s'ajoutent à ceux de SearXNG et l'ensemble part en un seul
+    # appel de présélection à sel_LLM. Les deux recherches démarrent ensemble :
+    # LangSearch n'allonge pas la recherche, il l'élargit.
+    langsearch_enabled: Optional[bool] = Field(
+        None,
+        description="Interroge l'API LangSearch en parallèle de SearXNG "
+        "(None = réglage de l'environnement, BRAINED_LANGSEARCH_ENABLED). "
+        "Sans clé API, cette recherche est ignorée.",
+    )
+    langsearch_api_key: Optional[str] = Field(
+        None,
+        description="Clé API LangSearch (défaut : LANGSEARCH_API_KEY de "
+        "l'environnement). Créée sur https://langsearch.com/dashboard",
+    )
+    langsearch_count: Optional[int] = Field(
+        None,
+        ge=1,
+        le=50,
+        description="Résultats demandés par requête LangSearch (1–50, "
+        "``count`` de l'API ; défaut : results_per_query)",
+    )
+    langsearch_freshness: Optional[
+        Literal["noLimit", "oneDay", "oneWeek", "oneMonth", "oneYear"]
+    ] = Field(
+        None,
+        description="Fraîcheur LangSearch (préréglage de l'API) ; None = "
+        "celle de la requête (Recency)",
+    )
+    langsearch_text_max_chars: Optional[int] = Field(
+        None,
+        ge=0,
+        le=20000,
+        description="0 = extraits de l'API ; > 0 = texte des pages "
+        "(``contents.text.maxCharacters``), tronqué avant sel_LLM",
+    )
+    langsearch_timeout_s: Optional[float] = Field(
+        None,
+        gt=0,
+        le=120,
+        description="Délai de l'appel LangSearch (défaut : "
+        "BRAINED_LANGSEARCH_TIMEOUT_S, 10 s)",
+    )
+    # --- Usage des fournisseurs à quota (seul réglage du quota) ---
+    # ``light`` : le quota du compte est loin d'être atteint, donc le
+    # fournisseur à quota est sollicité sur toutes les recherches, tous les
+    # ensembles de mots-clés compris. ``frequent`` : il n'est sollicité que sur
+    # les recherches où il apporte ce que le reste n'apporte pas (vue
+    # verticale, localisation, moteur gratuit muet ou faible), au plus un appel
+    # par recherche.
+    quota_mode: Optional[str] = Field(
+        None,
+        description="Usage des fournisseurs à quota : 'light' (défaut, sollicités "
+        "sur toutes les recherches) ou 'frequent' (seulement quand ils sont "
+        "très pertinents). None = réglage de l'environnement, "
+        "BRAINED_QUOTA_MODE.",
+    )
+    paid_web: Optional[bool] = Field(
+        None,
+        description="Autorise les fournisseurs Web à quota (Decodo, ReefAPI, "
+        "brightdata/Baidu) pendant cette recherche : False = SearXNG et "
+        "LangSearch seuls. None = selon le réglage d'usage (BRAINED_QUOTA_MODE). "
+        "Le second tour du mode 'frequent' le met à False.",
+    )
+    # --- Bright Data SERP API : le canal chinois (Baidu, 4.md §4.26) ---
+    # Il ne sert que l'ensemble de mots-clés en chinois d'une catégorie
+    # technique ou scientifique ; le SERP Google du créneau est chez Decodo.
+    brightdata_enabled: Optional[bool] = Field(
+        None,
+        description="Interroge le SERP Baidu de Bright Data pour l'ensemble de "
+        "mots-clés en chinois d'une catégorie technique ou scientifique (None = "
+        "réglage de l'environnement, BRAINED_BRIGHTDATA_ENABLED). Sans clé ni "
+        "zone, cette recherche est ignorée.",
+    )
+    brightdata_api_key: Optional[str] = Field(
+        None,
+        description="Clé API Bright Data (défaut : BRAINED_BRIGHTDATA_API_KEY "
+        "de l'environnement)",
+    )
+    brightdata_zone: Optional[str] = Field(
+        None,
+        description="Zone SERP ouverte dans la console Bright Data (elle ouvre "
+        "le moteur Baidu ; défaut : BRAINED_BRIGHTDATA_ZONE)",
+    )
+    brightdata_timeout_s: Optional[float] = Field(
+        None,
+        gt=0,
+        le=120,
+        description="Délai de l'appel SERP (défaut : "
+        "BRAINED_BRIGHTDATA_TIMEOUT_S, 8 s)",
+    )
+    # --- ReefAPI : second fournisseur Web à quota, même créneau ---
+    # Il ne sert que si Bright Data n'est pas configuré (même ensemble de
+    # mots-clés) et consomme le quota du compte de la même façon.
+    reefapi_enabled: Optional[bool] = Field(
+        None,
+        description="Interroge ReefAPI pour le premier ensemble de mots-clés "
+        "quand Bright Data n'est pas configuré (None = réglage de "
+        "l'environnement, BRAINED_REEFAPI_ENABLED). Sans clé, cette recherche "
+        "est ignorée.",
+    )
+    reefapi_api_key: Optional[str] = Field(
+        None,
+        description="Clé API ReefAPI (défaut : BRAINED_REEFAPI_API_KEY de "
+        "l'environnement)",
+    )
+    reefapi_engine: Optional[str] = Field(
+        None,
+        description="Moteur ReefAPI : bing (défaut, 1 crédit) ou brave "
+        "(2 crédits) ; None = BRAINED_REEFAPI_ENGINE",
+    )
+    reefapi_timeout_s: Optional[float] = Field(
+        None,
+        gt=0,
+        le=120,
+        description="Délai de l'appel ReefAPI (défaut : "
+        "BRAINED_REEFAPI_TIMEOUT_S, 8 s)",
+    )
+    # --- Decodo « search » : le SERP Google en-US du créneau payant (§4.26) ---
+    # Il remplace le SERP Google de Bright Data sur le **premier** ensemble de
+    # mots-clés (ou tous, en usage ``light``) ; chaque appel réussi est facturé.
+    decodo_enabled: Optional[bool] = Field(
+        None,
+        description="Interroge le SERP Google (américain, anglais) de Decodo "
+        "pour le premier ensemble de mots-clés (None = réglage de "
+        "l'environnement, BRAINED_DECODO_ENABLED). Sans clé API, cette "
+        "recherche est ignorée.",
+    )
+    decodo_api_key: Optional[str] = Field(
+        None,
+        description="Clé API Decodo (défaut : DECODO_API_KEY ou DECODO de "
+        "l'environnement)",
+    )
+    decodo_timeout_s: Optional[float] = Field(
+        None,
+        gt=0,
+        le=120,
+        description="Délai de l'appel Decodo (défaut : "
+        "BRAINED_DECODO_TIMEOUT_S, 10 s)",
+    )
+    # --- SerpApi : conservé mais hors routage (§4.26) ---
+    # Il assurait le canal chinois ; Bright Data le remplace et SerpApi attend
+    # son « autre chose ». Aucune catégorie ne le sollicite, et son activation
+    # par défaut est passée à ``false``.
+    serpapi_enabled: Optional[bool] = Field(
+        None,
+        description="Interroge SerpApi (désactivé par défaut depuis 4.md §4.26 : "
+        "il est conservé pour un autre usage, plus aucun canal ne le sollicite). "
+        "None = réglage de l'environnement, BRAINED_SERPAPI_ENABLED.",
+    )
+    serpapi_api_key: Optional[str] = Field(
+        None,
+        description="Clé API SerpApi (défaut : SERPAPI_API_KEY de "
+        "l'environnement)",
+    )
+    serpapi_engine: Optional[str] = Field(
+        None,
+        description="Moteur SerpApi : baidu (défaut, canal chinois) ; "
+        "None = BRAINED_SERPAPI_ENGINE",
+    )
+    serpapi_timeout_s: Optional[float] = Field(
+        None,
+        gt=0,
+        le=120,
+        description="Délai de l'appel SerpApi (défaut : "
+        "BRAINED_SERPAPI_TIMEOUT_S, 15 s)",
+    )
+    # --- divers --------------------------------------------------------
+    include_domains: list[str] = Field(default_factory=list)
+    exclude_domains: list[str] = Field(default_factory=list)
+    output: Literal["synthesis", "extracts"] = "synthesis"
+    verify_citations: bool = Field(
+        False,
+        description="Vérifie que chaque citation existe dans sa source "
+        "(désactivé par défaut)",
+    )
+    semantic_verify: bool = Field(
+        False,
+        description="Vérification sémantique par LLM juge (claim_verifier) des "
+        "affirmations que le test lexical ne confirme pas — rattrape les "
+        "paraphrases correctes que le mode strict aurait écartées "
+        "(désactivé par défaut)",
+    )
+    strict_citations: bool = Field(
+        False,
+        description="En mode strict, une affirmation sans passage vérifié est "
+        "déplacée dans 'missing' (désactivé par défaut)",
+    )
+    respect_robots: bool = True
+    use_llm2: bool = Field(True, description="Active la présélection d'URL par sel_LLM")
+    use_cache: bool = Field(True, description="Réutilise les caches de recherche et de pages")
+    use_reranker: bool = Field(
+        False,
+        description="Active le reranking cross-encoder (désactivé par défaut : "
+        "les passages restent triés par fusion RRF puis score BM25)",
+    )
+    reranker_name: Optional[str] = Field(
+        None,
+        description="Reranker à utiliser quand ``use_reranker`` est vrai "
+        "(None = reranker par défaut de la configuration)",
+    )
+
+    @field_validator("categories")
+    @classmethod
+    def _normalize_categories(cls, v):
+        """Normalise la sélection de catégories SearXNG.
+
+        Tolère plusieurs valeurs dans une seule chaîne (``"news,science"``,
+        utile depuis un appel MCP), la casse et les espaces superflus, et
+        déduplique. Les noms à espace interne (``"social media"``) sont
+        conservés.
+        """
+        out: list[str] = []
+        for item in v or []:
+            for part in str(item).split(","):
+                part = " ".join(part.split()).lower()
+                if part and part not in out:
+                    out.append(part)
+        return out
+
+
+class LLMFallback(BaseModel):
+    """Repli de LLM : fournisseur + nom précis du modèle.
+
+    ``provider`` reste une chaîne libre : c'est l'application (ktem) qui sait
+    construire un client pour chaque fournisseur (openrouter, llmgateway,
+    ollama, openai…). Un modèle vide ne crée aucun repli.
+    """
+
+    provider: str = Field(
+        "", description="Fournisseur du modèle de repli (openrouter, llmgateway…)"
+    )
+    model: str = Field("", description="Nom précis du modèle de repli")
+
+
+class SearchRequest(BaseModel):
+    """Demande de recherche unifiée."""
+
+    brief: str = Field(
+        ...,
+        min_length=10,
+        description=(
+            "Brief en langage naturel : informations recherchées, usage prévu, "
+            "critères de pertinence (actualité, fiabilité, détail, sources "
+            "privilégiées, exclusions)"
+        ),
+    )
+    # Structured groups are used by MCP web tools. Plain string lists remain
+    # supported by the GUI/chat and by non-MCP integrations.
+    web_queries: list[WebQuery] = Field(default_factory=list)
+    keyword_sets: list[list[str]] = Field(
+        ...,
+        description=(
+            "1 à 10 ensembles de mots-clés (aspects, synonymes, variantes "
+            "linguistiques) utilisés pour la recherche Web et RAG. Un terme "
+            "contenant une espace reste une expression, transmise telle quelle "
+            "(sans guillemets ajoutés)."
+        ),
+    )
+    collections: list[str] = Field(
+        default_factory=list,
+        description="Collections documentaires (index) autorisées ; vide = toutes",
+    )
+    sources: list[Literal["rag", "web"]] = Field(default_factory=lambda: ["rag", "web"])
+    # clé de ``config.PROFILES``, ou nom de l'outil MCP équivalent (cf.
+    # ``config.PROFILE_TOOLS``) : l'interface envoie le nom de l'outil. Le
+    # profil ``extended`` s'appelait ``deep`` puis ``long`` : les anciens noms
+    # restent admis et sont traduits par ``config.resolve_profile`` (l'outil
+    # ``deep_brained_search``, lui, garde son nom).
+    profile: Literal[
+        "fast",
+        "balanced",
+        "extended",
+        "deep",
+        "long",
+        "fast_search",
+        "brained_search",
+        "deep_brained_search",
+    ] = "balanced"
+    # noms de LLM du pool ktem à utiliser pour cette requête (None = défaut
+    # de l'orchestrateur / env BRAINED_LLM1_NAME, BRAINED_LLM2_NAME)
+    llm1_name: Optional[str] = None
+    llm2_name: Optional[str] = None
+    # replis essayés dans l'ordre si le modèle demandé est en échec
+    llm1_fallbacks: list[LLMFallback] = Field(default_factory=list)
+    llm2_fallbacks: list[LLMFallback] = Field(default_factory=list)
+    options: SearchOptions = Field(default_factory=SearchOptions)
+
+    @field_validator("web_queries")
+    @classmethod
+    def _check_web_queries(cls, value):
+        if len(value) > MAX_KEYWORD_SETS:
+            raise ValueError(f"At most {MAX_KEYWORD_SETS} keyword sets are accepted")
+        return value
+
+    @field_validator("keyword_sets")
+    @classmethod
+    def _check_keyword_sets(cls, v):
+        if not (1 <= len(v) <= MAX_KEYWORD_SETS):
+            raise ValueError(
+                f"keyword_sets: 1 à {MAX_KEYWORD_SETS} ensembles requis, reçu {len(v)}"
+            )
+        for i, terms in enumerate(v):
+            terms = [t.strip() for t in terms if t and t.strip()]
+            if not (1 <= len(terms) <= MAX_TERMS_PER_SET):
+                raise ValueError(
+                    f"keyword_sets[{i}]: 1 à {MAX_TERMS_PER_SET} termes requis"
+                )
+            v[i] = terms
+        return v
+
+    @field_validator("sources")
+    @classmethod
+    def _check_sources(cls, v):
+        if not v:
+            raise ValueError("sources: au moins 'rag' ou 'web' requis")
+        return v
+
+    def queries(self) -> list[str]:
+        """Requêtes exécutées : un ensemble de mots-clés = une requête.
+
+        Les termes partent tels quels : une expression de plusieurs mots n'est
+        **plus** mise entre guillemets d'office. Les guillemets transforment la
+        requête en correspondance exacte chez la plupart des moteurs, ce qui
+        restreignait beaucoup les résultats ; seuls les guillemets saisis par
+        l'appelant sont transmis.
+        """
+        if self.web_queries:
+            return [item.query for item in self.web_queries]
+        return [" ".join(terms) for terms in self.keyword_sets]
+
+    def query_hint(self) -> str:
+        """Texte servant de requête au reranking : brief + mots-clés.
+
+        Le brief seul décrit l'*intention* mais pas le vocabulaire réellement
+        présent dans les pages ; les mots-clés seuls perdent les critères.
+        """
+        keywords = " ".join(t for terms in self.keyword_sets for t in terms)
+        return f"{self.brief}\n{keywords}".strip()
+
+
+class Claim(BaseModel):
+    """Une affirmation retenue, rattachée à ses passages sources."""
+
+    text: str
+    type: Literal["fact", "opinion", "contradiction"] = "fact"
+    confidence: Literal["high", "medium", "low"] = "medium"
+    evidence: list[str] = Field(
+        default_factory=list, description="ids des passages qui étayent l'affirmation"
+    )
+    verified: bool = Field(False, description="au moins une citation vérifiée dans la source")
+
+
+class Passage(BaseModel):
+    """Un extrait source (RAG ou Web)."""
+
+    id: str
+    kind: Literal["rag", "web"]
+    text: str = Field(description="texte du passage (citation possible)")
+    quote: str = Field(default="", description="extrait exact retenu pour citation")
+    source: str = Field(description="fichier/page (RAG) ou URL (Web)")
+    url: Optional[str] = None
+    title: Optional[str] = None
+    date: Optional[str] = None
+    page_label: Optional[str] = None
+    score: float = 0.0
+    rerank_score: float = 0.0
+    verified: bool = Field(False, description="le quote a été retrouvé dans la source")
+    metadata: dict = Field(default_factory=dict)
+
+
+class Contradiction(BaseModel):
+    claim: str
+    for_ids: list[str] = Field(default_factory=list)
+    against_ids: list[str] = Field(default_factory=list)
+
+
+class PartialError(BaseModel):
+    stage: str = Field(description="rag|web_search|url_select|scrape|synthesis")
+    target: str = ""
+    error: str
+
+
+class Trace(BaseModel):
+    queries: list[str] = Field(default_factory=list)
+    providers: list[str] = Field(
+        default_factory=list,
+        description=(
+            "fournisseurs Web réellement interrogés (searxng, langsearch, "
+            "brightdata, reefapi, serpapi — ce dernier étant le canal chinois, "
+            "seulement pour un ensemble en chinois d'une catégorie technique)"
+        ),
+    )
+    urls_selected: list[str] = Field(default_factory=list)
+    urls_reserve: list[str] = Field(
+        default_factory=list,
+        description="URL de réserve scrapées pour remplacer des pages en échec",
+    )
+    urls_rejected: list[dict] = Field(default_factory=list)
+    pages_failed: list[dict] = Field(default_factory=list)
+    engines_failed: list[dict] = Field(
+        default_factory=list,
+        description=(
+            "moteurs de la métarecherche que l'instance a signalés en échec "
+            "(``{'engine': 'arxiv', 'reason': 'HTTP error 403 …'}``) ; une "
+            "recherche peut revenir vide pour cette seule raison"
+        ),
+    )
+    duration_s: float = 0.0
+    tokens: dict = Field(default_factory=dict)
+    stages: dict = Field(default_factory=dict, description="durée par étape en secondes")
+
+
+class SearchResult(BaseModel):
+    """Réponse structurée de la recherche unifiée."""
+
+    search_id: str = Field(
+        "", description="identifiant de la recherche (sert à get_source, MCP)"
+    )
+    answer: str = ""
+    claims: list[Claim] = Field(default_factory=list)
+    passages: list[Passage] = Field(default_factory=list)
+    contradictions: list[Contradiction] = Field(default_factory=list)
+    missing: list[str] = Field(
+        default_factory=list,
+        description="informations manquantes, incertaines ou non confirmées",
+    )
+    partial_errors: list[PartialError] = Field(default_factory=list)
+    trace: Trace = Field(default_factory=Trace)
+    request: Optional[dict] = Field(None, description="écho de la demande (sans le brief complet)")

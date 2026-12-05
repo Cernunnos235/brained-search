@@ -1,0 +1,2073 @@
+"""Page Gradio « Recherche unifiée » (brained_search).
+
+Permet de lancer une recherche croisant documents internes (RAG hybride
+Kotaemon) et Web (SearXNG + présélection sel_LLM + scraping), suivie d'une
+synthèse sourcée par sum_LLM. Affiche la réponse, les affirmations avec leurs
+sources, les contradictions, les informations manquantes et la trace.
+
+Organisation de la colonne de saisie :
+- brief + mots-clés + sources + profil + collections (haut niveau) ;
+- **plan de recherche** : à partir du seul brief, sel_LLM propose 2 à 4 requêtes,
+  les langues, la fraîcheur et la catégorie SearXNG (``brained_search.planner``).
+  La case « Plan the search from the brief (sel_LLM) » l'applique au lancement en
+  ne remplissant que les champs laissés vides ; le bouton « Preview the plan »
+  écrit le plan dans les champs pour le relire et le corriger. Les recherches
+  venues du serveur MCP (port 8765) ne passent pas par ce plan ;
+- choix de sum_LLM et de sel_LLM directement dans l'onglet ;
+- replis des LLM (2 par rôle) : fournisseur (openrouter, llmgateway, ollama,
+  openai) + nom précis du modèle, essayés dans l'ordre en cas d'échec ;
+- options avancées : « Limites & budget », « Sources Web & scraping »,
+  « Moteurs SearXNG », « LangSearch » (second fournisseur Web interrogé en
+  parallèle de SearXNG, clé API requise), le réglage **usage des fournisseurs à
+  quota** (« légère » / « fréquente », voir 4.md §4.24), « Qualité de la
+  réponse », « Export » ;
+- le profil ne fait que **pré-remplir** les curseurs : une valeur modifiée
+  l'emporte (y compris au-delà de la valeur du profil).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+import tempfile
+import time
+
+import gradio as gr
+
+from brained_search import SearchRequest
+from brained_search.config import (
+    DEFAULT_SEARXNG_CATEGORIES,
+    DEFAULT_SEARXNG_ENGINES,
+    PROFILES,
+    BrainedSearchConfig,
+    normalize_quota_mode,
+    profile_max_keyword_sets,
+    resolve_profile,
+)
+from brained_search.models import (
+    LLMFallback,
+    MAX_LANGUAGES,
+    MAX_TERMS_PER_SET,
+    SearchOptions,
+    limit_languages,
+)
+from brained_search.planner import ResearchPlan, plan_research
+from brained_search.providers.searxng import STANDARD_CATEGORIES
+from ktem.app import BasePage
+from ktem.brained_search_bridge import (
+    FALLBACK_PROVIDERS as LLM_FALLBACK_PROVIDERS,
+)
+from ktem.brained_search_bridge import (
+    apply_saved_profiles,
+    default_profile_tool,
+    save_profile_settings,
+)
+from ktem.llms.manager import llms
+from ktem.saves import (
+    MASK,
+    auto_download_js,
+    mask_secrets,
+    read_save,
+    resolve_save_path,
+    write_save,
+)
+from theflow.settings import settings as flowsettings
+
+logger = logging.getLogger(__name__)
+
+# Sous-répertoire des exports, créé sous ``GRADIO_TEMP_DIR``.
+EXPORTS_DIRNAME = "brained_search"
+
+
+def exports_directory() -> str:
+    """Répertoire des exports Markdown/JSON de l'onglet.
+
+    Gradio ne sert que ``GRADIO_TEMP_DIR`` (et les assets) : un
+    ``tempfile.mkdtemp()`` produisait un lien de téléchargement mort. Le
+    répertoire temporaire du système ne sert de repli que si l'application n'a
+    pas posé ``GRADIO_TEMP_DIR`` (page construite seule, tests).
+    """
+    root = os.environ.get("GRADIO_TEMP_DIR") or tempfile.gettempdir()
+    return os.path.join(root, EXPORTS_DIRNAME)
+
+
+def purge_exports() -> None:
+    """Supprime les exports de l'exécution précédente (appelé au lancement)."""
+    shutil.rmtree(exports_directory(), ignore_errors=True)
+
+FRESHNESS_CHOICES = [
+    ("Any date", ""),
+    ("Last 24 hours", "day"),
+    ("Last 7 days", "week"),
+    ("Last 30 days", "month"),
+    ("Last 12 months", "year"),
+]
+
+LANG_CHOICES = [
+    ("French", "fr"),
+    ("English", "en"),
+    ("German", "de"),
+    ("Spanish", "es"),
+    ("Italian", "it"),
+    ("Portuguese", "pt"),
+    ("Dutch", "nl"),
+    ("Arabic", "ar"),
+    ("Chinese", "zh"),
+    ("Japanese", "ja"),
+    ("Russian", "ru"),
+]
+
+OUTPUT_CHOICES = [
+    ("Synthesis citing sources", "synthesis"),
+    ("Extracts copied verbatim", "extracts"),
+]
+
+# Les trois profils portent le nom et les valeurs des trois outils de recherche
+# (voir ``brained_search.config.PROFILES`` / ``PROFILE_TOOLS``).
+PROFILE_CHOICES = [
+    ("fast_search", "fast_search"),
+    ("brained_search", "brained_search"),
+    ("deep_brained_search", "deep_brained_search"),
+]
+
+# Composants du formulaire couverts par le fichier de réglages (« Save to
+# file » / « Load from file »), dans l'ordre des entrées du bouton « Run »
+# (moins l'identifiant utilisateur) : le tuple sert à la fois d'étiquettes
+# et de liste de composants.
+SAVE_FIELD_COMPONENTS = (
+    "brief",
+    "keyword_sets",
+    "auto_plan",
+    "sources",
+    "profile",
+    "collections",
+    "llm1",
+    "llm2",
+    "llm1_fb1_provider",
+    "llm1_fb1_model",
+    "llm1_fb2_provider",
+    "llm1_fb2_model",
+    "llm2_fb1_provider",
+    "llm2_fb1_model",
+    "llm2_fb2_provider",
+    "llm2_fb2_model",
+    "max_urls",
+    "max_passages",
+    "max_tokens",
+    "freshness",
+    "lang",
+    "deadline",
+    "output",
+    "include_domains",
+    "exclude_domains",
+    "verify",
+    "semantic",
+    "strict",
+    "robots",
+    "use_llm2",
+    "results_per_query",
+    "query_variants",
+    "rag_top_k",
+    "second_pass",
+    "max_urls_per_domain",
+    "max_passages_per_url",
+    "page_timeout",
+    "max_page_bytes",
+    "use_jina",
+    "jina_api_key",
+    "ignore_cache",
+    "engines",
+    "categories",
+    "safesearch",
+    "langsearch_enabled",
+    "langsearch_api_key",
+    "langsearch_count",
+    "langsearch_freshness",
+    "langsearch_text",
+    "langsearch_text_chars",
+    "langsearch_timeout",
+    "quota_mode",
+    "decodo_enabled",
+    "decodo_api_key",
+    "decodo_timeout",
+    "brightdata_enabled",
+    "brightdata_api_key",
+    "brightdata_zone",
+    "brightdata_timeout",
+    "reefapi_enabled",
+    "reefapi_api_key",
+    "reefapi_engine",
+    "reefapi_timeout",
+    "llm1_timeout",
+    "llm2_timeout",
+    "use_reranker",
+    "reranker",
+)
+
+
+def _split_expressions(line: str) -> list[str]:
+    """Découpe sur les virgules, en respectant les expressions entre guillemets.
+
+    « RAG hybride, RRF » donne deux termes (« RAG hybride » reste une
+    expression) ; ``"RAG hybride", RRF`` aussi.
+    """
+    terms: list[str] = []
+    buf = ""
+    quoted = False
+    for char in line:
+        if char == '"':
+            quoted = not quoted
+            continue
+        if char == "," and not quoted:
+            term = buf.strip()
+            if term:
+                terms.append(term)
+            buf = ""
+            continue
+        buf += char
+    term = buf.strip()
+    if term:
+        terms.append(term)
+    return terms
+
+
+def parse_keyword_sets(raw: str) -> tuple[list[list[str]], list[str]]:
+    """Parse le champ mots-clés : un ensemble par ligne, termes séparés par des virgules.
+
+    Retourne (ensembles, avertissements). Une expression de plusieurs mots
+    reste un seul terme (elle sera citée pour SearXNG) : « RAG hybride » ne
+    devient plus deux mots séparés, et ne fait donc plus déborder la limite de
+    termes par ensemble.
+    """
+    sets: list[list[str]] = []
+    warnings: list[str] = []
+    for index, line in enumerate((raw or "").splitlines(), start=1):
+        if not line.strip():
+            continue
+        terms = _split_expressions(line)
+        if len(terms) > MAX_TERMS_PER_SET:
+            warnings.append(
+                f"Line {index}: {len(terms)} terms, only the first "
+                f"{MAX_TERMS_PER_SET} are kept."
+            )
+            terms = terms[:MAX_TERMS_PER_SET]
+        if terms:
+            sets.append(terms)
+    return sets, warnings
+
+
+def limit_profile_keyword_sets(
+    keyword_sets: list[list[str]], profile: str
+) -> tuple[list[list[str]], str | None]:
+    """Ramène les ensembles de mots-clés au plafond du profil.
+
+    Les trois outils acceptent 2 (``fast_search``), 3 (``brained_search``) ou 5
+    (``deep_brained_search``) ensembles : les lignes en trop sont ignorées —
+    pas la requête entière — et l'avertissement dit combien. Comme pour les
+    langues, la sélection peut être remplie par le plan sel_LLM : le plafond
+    s'applique donc aussi à ce qu'il écrit.
+    """
+    max_sets = profile_max_keyword_sets(profile)
+    if len(keyword_sets) <= max_sets:
+        return keyword_sets, None
+    return keyword_sets[:max_sets], (
+        f"{profile} accepts {max_sets} keyword sets at most: the "
+        f"{len(keyword_sets) - max_sets} extra one(s) are ignored."
+    )
+
+
+def _llm1_choices() -> list[tuple[str, str]]:
+    """Choix réduits de sum_LLM : un modèle par fournisseur, nommé explicitement.
+
+    La liste vient de ``flowsettings.KH_LLM1_CHOICES`` ; les modèles dont le
+    fournisseur n'a pas de clé API ne sont pas dans le pool et sont masqués.
+    Aucun choix « par défaut » n'est proposé. Si aucun modèle curaté n'est
+    disponible, on retombe sur le pool complet (toujours sans pseudo-défaut).
+    """
+    curated = getattr(flowsettings, "KH_LLM1_CHOICES", []) or []
+    try:
+        available = set(llms.info().keys())
+    except Exception as e:
+        logger.warning("pool LLM indisponible pour le dropdown sum_LLM: %s", e)
+        return []
+    choices = [(label, name) for label, name in curated if name in available]
+    if choices:
+        return choices
+    return [(name, name) for name in sorted(available)]
+
+
+def _llm1_value(choices: list[tuple[str, str]]) -> str:
+    """sum_LLM sélectionné au départ : son modèle par défaut, sous son nom."""
+    names = [name for _label, name in choices]
+    default_name = getattr(flowsettings, "KH_LLM1_DEFAULT", "")
+    if default_name in names:
+        return default_name
+    try:
+        pool_default = llms.get_default_name()
+    except Exception:
+        pool_default = ""
+    return pool_default if pool_default in names else (names[0] if names else "")
+
+
+def _llm2_choices() -> list[tuple[str, str]]:
+    """Choix de sel_LLM : le pool ktem, sans pseudo-choix « défaut »."""
+    try:
+        names = sorted(llms.info().keys())
+    except Exception as e:
+        logger.warning("pool LLM indisponible pour le dropdown sel_LLM: %s", e)
+        return []
+    return [(name, name) for name in names]
+
+
+def _llm2_value(choices: list[tuple[str, str]]) -> str:
+    """sel_LLM sélectionné au départ : son modèle par défaut, sous son nom."""
+    names = [name for _label, name in choices]
+    default_name = getattr(flowsettings, "KH_LLM2_DEFAULT", "")
+    if default_name in names:
+        return default_name
+    return names[0] if names else ""
+
+
+def _fallback_defaults(chain) -> list[str]:
+    """Modèles de repli 1 et 2 pré-remplis depuis la chaîne OpenRouter du rôle."""
+    replis = list(chain or [])[1:3]
+    return (replis + ["", ""])[:2]
+
+
+def _fallback_specs(*pairs) -> list[LLMFallback]:
+    """Couples (fournisseur, modèle) renseignés -> replis de la requête."""
+    specs: list[LLMFallback] = []
+    for provider, model in pairs:
+        model = (model or "").strip()
+        if model:
+            specs.append(LLMFallback(provider=(provider or "").strip(), model=model))
+    return specs
+
+
+def _reranker_choices() -> list[tuple[str, str]]:
+    """Choix du reranker ktem : « Par défaut » puis les rerankers disponibles."""
+    choices = [("Default reranker", "")]
+    try:
+        from ktem.rerankings.manager import reranking_models_manager
+
+        choices += [(name, name) for name in sorted(reranking_models_manager.info().keys())]
+    except Exception as e:
+        logger.warning("rerankers indisponibles pour le dropdown: %s", e)
+    return choices
+
+
+class BrainedSearchPage(BasePage):
+    """Onglet de recherche unifiée RAG + Web."""
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.on_building_ui()
+
+    def _on_app_created(self):
+        """Purge les exports de l'exécution précédente, une fois au lancement."""
+        purge_exports()
+
+    def on_building_ui(self):
+        # Réglages de profils enregistrés dans la GUI (Resources → Outils
+        # MCP) : appliqués avant la construction pour que les verrous et le
+        # préremplissage du profil par défaut reflètent les valeurs sauvegardées.
+        apply_saved_profiles()
+        gr.Markdown(
+            "# Unified search (RAG + Web)\n"
+            "Crosses your indexed documents with **web (search engines)**: "
+            "SearXNG, whose engine and language are chosen per keyword set and "
+            "per category (`routage-langues.md`), LangSearch in parallel once an "
+            "API key is set, plus the quota APIs when configured (Decodo, "
+            "ReefAPI, Baidu). The retained passages are sent to sum_LLM, which "
+            "only states information backed by a verified source."
+        )
+        with gr.Row():
+            with gr.Column(scale=1):
+                self.brief = gr.Textbox(
+                    label="Brief (required)",
+                    placeholder=(
+                        "What are you looking for, and to what end? Criteria: "
+                        "recency, reliability, level of detail, preferred "
+                        "sources, exclusions..."
+                    ),
+                    lines=5,
+                )
+                self.keyword_sets = gr.Textbox(
+                    label="Keyword sets (one per line, comma-separated terms)",
+                    placeholder=(
+                        "kotaemon, hybrid RAG\nRRF, rank fusion\n"
+                        '"hybrid search", BM25'
+                    ),
+                    lines=4,
+                    info=(
+                        "Commas separate the terms of one query; a multi-word "
+                        "expression stays a single term (automatically quoted "
+                        "for SearXNG). Leave empty to have sel_LLM write the "
+                        "queries from the brief (auto plan below)."
+                    ),
+                )
+                with gr.Row():
+                    self.auto_plan = gr.Checkbox(
+                        value=True,
+                        label="Plan the search from the brief (sel_LLM)",
+                        scale=3,
+                        info=(
+                            "sel_LLM derives 2 to 4 queries, the search languages, "
+                            "the recency and the SearXNG category from the "
+                            "brief. Only empty fields are filled: a value you "
+                            "set always wins. One extra sel_LLM call, with its own "
+                            "budget (BRAINED_PLAN_TIMEOUT_S, 45 s). Not used by "
+                            "the MCP endpoint."
+                        ),
+                    )
+                    self.plan_btn = gr.Button(
+                        "Preview the plan",
+                        size="sm",
+                        scale=1,
+                    )
+                self.sources = gr.CheckboxGroup(
+                    label="Sources",
+                    choices=[
+                        ("Internal documents (RAG)", "rag"),
+                        ("web (search engines)", "web"),
+                    ],
+                    value=["rag", "web"],
+                )
+                self.profile = gr.Radio(
+                    label="Search tool (pre-fills the settings below)",
+                    choices=PROFILE_CHOICES,
+                    value=default_profile_tool(),
+                )
+                with gr.Row():
+                    self.collections = gr.CheckboxGroup(
+                        label="Document collections (empty = all)",
+                        choices=self._collection_choices(),
+                        value=[],
+                    )
+                    self.refresh_collections = gr.Button(
+                        "Refresh collections", size="sm", scale=0
+                    )
+                with gr.Row():
+                    llm1_choices = _llm1_choices()
+                    self.llm1 = gr.Dropdown(
+                        label="sum_LLM (synthesis)",
+                        choices=llm1_choices,
+                        value=_llm1_value(llm1_choices),
+                        info=(
+                            "Model that writes the final answer: one model per "
+                            "provider, the pool default being preselected under "
+                            "its name."
+                        ),
+                    )
+                    llm2_choices = _llm2_choices()
+                    self.llm2 = gr.Dropdown(
+                        label="sel_LLM (URL preselection)",
+                        choices=llm2_choices,
+                        value=_llm2_value(llm2_choices),
+                        info=(
+                            "Small, cheap model that picks the URLs to scrape; "
+                            "automatic OpenRouter fallbacks."
+                        ),
+                    )
+                with gr.Accordion(
+                    "LLM fallbacks (used when the chosen model fails)",
+                    open=False,
+                ):
+                    gr.Markdown(
+                        "Each fallback is a provider + exact model name pair, "
+                        "tried in order after the chosen sum_LLM/sel_LLM. "
+                        "Empty name = no fallback at that rank."
+                    )
+                    llm1_defaults = _fallback_defaults(
+                        getattr(flowsettings, "KH_LLM1_OPENROUTER_CHAIN", [])
+                    )
+                    llm2_defaults = _fallback_defaults(
+                        getattr(flowsettings, "KH_LLM2_OPENROUTER_CHAIN", [])
+                    )
+                    with gr.Row():
+                        self.llm1_fb1_provider = gr.Dropdown(
+                            label="sum_LLM — fallback 1: provider",
+                            choices=LLM_FALLBACK_PROVIDERS,
+                            value="openrouter",
+                        )
+                        self.llm1_fb1_model = gr.Textbox(
+                            label="sum_LLM — fallback 1: model",
+                            value=llm1_defaults[0],
+                        )
+                    with gr.Row():
+                        self.llm1_fb2_provider = gr.Dropdown(
+                            label="sum_LLM — fallback 2: provider",
+                            choices=LLM_FALLBACK_PROVIDERS,
+                            value="openrouter",
+                        )
+                        self.llm1_fb2_model = gr.Textbox(
+                            label="sum_LLM — fallback 2: model",
+                            value=llm1_defaults[1],
+                        )
+                    with gr.Row():
+                        self.llm2_fb1_provider = gr.Dropdown(
+                            label="sel_LLM — fallback 1: provider",
+                            choices=LLM_FALLBACK_PROVIDERS,
+                            value="openrouter",
+                        )
+                        self.llm2_fb1_model = gr.Textbox(
+                            label="sel_LLM — fallback 1: model",
+                            value=llm2_defaults[0],
+                        )
+                    with gr.Row():
+                        self.llm2_fb2_provider = gr.Dropdown(
+                            label="sel_LLM — fallback 2: provider",
+                            choices=LLM_FALLBACK_PROVIDERS,
+                            value="openrouter",
+                        )
+                        self.llm2_fb2_model = gr.Textbox(
+                            label="sel_LLM — fallback 2: model",
+                            value=llm2_defaults[1],
+                        )
+                with gr.Accordion("Limits & budget", open=True):
+                    self.max_urls = gr.Slider(
+                        1, 50, value=8, step=1,
+                        label="Max scraped URLs (1 to 50)",
+                    )
+                    self.max_passages = gr.Slider(
+                        5, 200, value=40, step=5,
+                        label="Max passages sent to sum_LLM",
+                    )
+                    self.max_tokens = gr.Slider(
+                        1000, 200000, value=60000, step=1000,
+                        label="Approximate token budget for sum_LLM",
+                    )
+                    self.deadline = gr.Slider(
+                        10, 300, value=75, step=2.5, label="Overall deadline (s)"
+                    )
+                    with gr.Row():
+                        self.results_per_query = gr.Slider(
+                            5, 100, value=20, step=5,
+                            label="Results requested per query",
+                        )
+                        self.query_variants = gr.Slider(
+                            0, 5, value=0, step=1,
+                            interactive=False,
+                            label="Query variants (sel_LLM)",
+                            info=(
+                                "Locked by the tool: only "
+                                "deep_brained_search generates variants."
+                            ),
+                        )
+                    with gr.Row():
+                        self.rag_top_k = gr.Slider(
+                            5, 100, value=15, step=5,
+                            label="Passages retrieved per RAG query",
+                        )
+                        self.second_pass = gr.Checkbox(
+                            value=False,
+                            label=(
+                                "Second web pass decided by sum_LLM "
+                                "(deep_brained_search)"
+                            ),
+                            info=(
+                                "sum_LLM judges whether the retained passages "
+                                "cover the brief and, if not, writes the "
+                                "follow-up keyword sets itself. Light use keeps "
+                                "up to 4 sets and may call the quota APIs; "
+                                "frequent use keeps 2 and searches without them."
+                            ),
+                        )
+                with gr.Accordion("Web sources & scraping", open=False):
+                    self.freshness = gr.Dropdown(
+                        label="Recency",
+                        choices=FRESHNESS_CHOICES,
+                        value="",
+                        info="“Any date” lets the auto plan decide, if it "
+                        "detects a recency requirement in the brief.",
+                    )
+                    self.lang = gr.CheckboxGroup(
+                        label="Search languages",
+                        choices=LANG_CHOICES,
+                        value=[],
+                        info=f"At most {MAX_LANGUAGES} languages: one SearXNG "
+                        "request per language. Empty = the auto plan decides, "
+                        "otherwise English (SearXNG default).",
+                    )
+                    self.include_domains = gr.Textbox(
+                        label="Preferred domains (comma-separated)", value=""
+                    )
+                    self.exclude_domains = gr.Textbox(
+                        label="Excluded domains (comma-separated)", value=""
+                    )
+                    with gr.Row():
+                        self.max_urls_per_domain = gr.Slider(
+                            1, 10, value=2, step=1,
+                            label="Max URLs per domain",
+                        )
+                        self.max_passages_per_url = gr.Slider(
+                            1, 20, value=7, step=1,
+                            label="Max passages per URL",
+                        )
+                    with gr.Row():
+                        self.page_timeout = gr.Slider(
+                            2, 60, value=10, step=1,
+                            label="Timeout per page (s)",
+                        )
+                        self.max_page_bytes = gr.Slider(
+                            10000, 5000000, value=2000000, step=100000,
+                            label="Max bytes read per page",
+                        )
+                    with gr.Row():
+                        self.robots = gr.Checkbox(
+                            value=True, label="Respect robots.txt"
+                        )
+                        self.use_llm2 = gr.Checkbox(
+                            value=True, label="sel_LLM preselection of URLs"
+                        )
+                        self.ignore_cache = gr.Checkbox(
+                            value=False, label="Ignore caches (search + pages)"
+                        )
+                    with gr.Row():
+                        self.use_jina = gr.Checkbox(
+                            value=True,
+                            label="Jina Reader fallback",
+                            info="The URL is sent to a third party (Jina).",
+                        )
+                        self.jina_api_key = gr.Textbox(
+                            label="Jina Reader key (optional)",
+                            value="",
+                            type="password",
+                            info="Empty = JINA_API_KEY from the environment.",
+                        )
+                with gr.Accordion("SearXNG engines", open=False):
+                    self.engines = gr.Textbox(
+                        label="Engines to query (comma-separated, empty = those "
+                        "of the category)",
+                        value=", ".join(DEFAULT_SEARXNG_ENGINES),
+                        placeholder="brave, duckduckgo, google, startpage",
+                        info=(
+                            "Default: brave, duckduckgo, google, startpage. Any "
+                            "engine loaded by the instance is accepted (arxiv, "
+                            "wikipedia, stackoverflow…). Engines that do not "
+                            "serve the language of a keyword set are skipped "
+                            "(github and arxiv are English, gmx German, baidu "
+                            "Chinese…): see routing.py."
+                        ),
+                    )
+                    with gr.Row():
+                        self.categories = gr.Dropdown(
+                            label="SearXNG categories",
+                            choices=list(STANDARD_CATEGORIES),
+                            value=list(DEFAULT_SEARXNG_CATEGORIES),
+                            multiselect=True,
+                            allow_custom_value=True,
+                            info=(
+                                "A category adds its engines to the selection "
+                                "(SearXNG takes the union); “general” adds "
+                                "nothing. Empty, or only “general”, means the "
+                                "engines above. The exact list comes from the "
+                                "instance. “science” also queries the OpenAlex "
+                                "and Semantic Scholar APIs (free, no quota): "
+                                "papers keyed on the language and recency of "
+                                "each keyword set (Semantic Scholar, English "
+                                "only, mostly answers 429 without a key — its "
+                                "SearXNG engine then relays it)."
+                            ),
+                        )
+                        self.safesearch = gr.Dropdown(
+                            label="Adult filtering",
+                            choices=[
+                                ("Disabled", "0"),
+                                ("Moderate", "1"),
+                                ("Strict", "2"),
+                            ],
+                            value="0",
+                        )
+                    self.refresh_categories = gr.Button(
+                        "Load the categories of the SearXNG instance",
+                        size="sm",
+                    )
+                    with gr.Row():
+                        self.llm1_timeout = gr.Slider(
+                            10, 300, value=60, step=5,
+                            label="sum_LLM timeout (s, capped by remaining time)",
+                        )
+                        self.llm2_timeout = gr.Slider(
+                            5, 120, value=15, step=5,
+                            label="sel_LLM timeout (s, capped by remaining time)",
+                        )
+                with gr.Accordion("LangSearch (parallel web search)", open=False):
+                    langsearch_defaults = BrainedSearchConfig()
+                    gr.Markdown(
+                        "**LangSearch** is a second Web search API "
+                        "(`https://api.langsearch.com/v1/web-search`) queried "
+                        "**in parallel with SearXNG**, not after it. Both "
+                        "result sets are merged and deduplicated, then sent to "
+                        "sel_LLM in a **single** URL preselection call: sel_LLM sees "
+                        "the SearXNG hits and the LangSearch hits at once. "
+                        "SearXNG keeps its engines, categories and languages; "
+                        "LangSearch adds its own index, its own recency "
+                        "filter and domain filters. A provider that fails "
+                        "does not cancel the other.\n\n"
+                        "**An API key is required.** Create one in the "
+                        "dashboard (<https://langsearch.com/dashboard>) and "
+                        "paste it below, or set `LANGSEARCH_API_KEY` in "
+                        "`.env`. The key is used server-side only (never "
+                        "logged). Without a key the LangSearch call is "
+                        "skipped, SearXNG is queried alone and the search "
+                        "still succeeds. The API has a daily token allowance "
+                        "per account (reset at 00:00 UTC); a `429` is "
+                        "reported as a partial error, without losing the "
+                        "SearXNG results."
+                    )
+                    self.langsearch_enabled = gr.Checkbox(
+                        value=bool(langsearch_defaults.langsearch_enabled),
+                        label="Query LangSearch in parallel with SearXNG",
+                        info="Uncheck to fall back to SearXNG alone.",
+                    )
+                    self.langsearch_api_key = gr.Textbox(
+                        label="LangSearch API key",
+                        value="",
+                        type="password",
+                        info="Empty = LANGSEARCH_API_KEY from the environment.",
+                    )
+                    with gr.Row():
+                        self.langsearch_count = gr.Slider(
+                            1,
+                            50,
+                            value=int(langsearch_defaults.langsearch_count or 10),
+                            step=1,
+                            label="Results requested per LangSearch query",
+                            info="API `count`, 1–50 (above 50 the API answers "
+                            "400). These results are added to those of SearXNG.",
+                        )
+                        self.langsearch_freshness = gr.Dropdown(
+                            label="LangSearch recency",
+                            choices=[
+                                ("Follow recency above", ""),
+                                ("No limit", "noLimit"),
+                                ("Last 24 hours", "oneDay"),
+                                ("Last 7 days", "oneWeek"),
+                                ("Last 30 days", "oneMonth"),
+                                ("Last 12 months", "oneYear"),
+                            ],
+                            value=langsearch_defaults.langsearch_freshness or "",
+                            info="API `freshness`. “Follow recency above” "
+                            "reuses the Recency filter of this tab.",
+                        )
+                    with gr.Row():
+                        self.langsearch_text = gr.Checkbox(
+                            value=bool(langsearch_defaults.langsearch_text_max_chars),
+                            label="Full page text instead of snippets",
+                            info="API `contents.text`: costs more tokens and "
+                            "gets truncated before sel_LLM (the page is scraped "
+                            "anyway).",
+                        )
+                        self.langsearch_text_chars = gr.Slider(
+                            500,
+                            20000,
+                            value=int(
+                                langsearch_defaults.langsearch_text_max_chars or 5000
+                            ),
+                            step=500,
+                            label="Max characters of text per result",
+                            info="API `contents.text.maxCharacters`.",
+                        )
+                        self.langsearch_timeout = gr.Slider(
+                            2,
+                            60,
+                            value=int(langsearch_defaults.langsearch_timeout_s),
+                            step=1,
+                            label="LangSearch timeout (s)",
+                            info="Runs in parallel: it does not extend the "
+                            "search unless it is slower than SearXNG.",
+                        )
+                self.quota_mode = gr.Radio(
+                    label="How much do you search? (providers with a quota)",
+                    choices=[
+                        (
+                            "Light use — a few searches a month: ask them every time",
+                            "light",
+                        ),
+                        (
+                            "Frequent use — many searches: only when they matter",
+                            "frequent",
+                        ),
+                    ],
+                    value=normalize_quota_mode(BrainedSearchConfig().quota_mode),
+                    info="Light: every keyword set asks them. Frequent: only "
+                    "vertical views, localised searches, and searches where "
+                    "SearXNG returns fewer than 5 URLs — at most one call per "
+                    "search.",
+                )
+                with gr.Accordion("Decodo search API (quota)", open=False):
+                    decodo_defaults = BrainedSearchConfig()
+                    gr.Markdown(
+                        "**Decodo** returns the Google SERP for the "
+                        "**first** keyword set — US results in English by "
+                        "default (`gl=US`, `locale=en`), following the "
+                        "keyword set's language otherwise (`fr` → Google "
+                        "France in French, `fr-CA` → Google Canada) — where "
+                        "SearXNG aggregates many engines. **ReefAPI** sits on "
+                        "the **same slot** and relays a failed Decodo call. "
+                        "LangSearch has no quota: it serves the second keyword "
+                        "set and the following ones, so no two providers spend "
+                        "their quota on the same query.\\n\\n"
+                        "**Every successful call is billed** (no local "
+                        "counter). The setting above decides how often: every "
+                        "keyword set in light use, only the relevant searches "
+                        "in frequent use."
+                    )
+                    self.decodo_enabled = gr.Checkbox(
+                        value=bool(decodo_defaults.decodo_enabled),
+                        label="Query Decodo for the first keyword set",
+                        info="Uncheck to keep the first set on SearXNG (and "
+                        "ReefAPI) only.",
+                    )
+                    with gr.Row():
+                        self.decodo_api_key = gr.Textbox(
+                            label="Decodo API key",
+                            value="",
+                            type="password",
+                            info="Empty = DECODO_API_KEY (or DECODO) from the "
+                            "environment.",
+                        )
+                        self.decodo_timeout = gr.Slider(
+                            2,
+                            60,
+                            value=int(decodo_defaults.decodo_timeout_s),
+                            step=1,
+                            label="Decodo timeout (s)",
+                            info="A standard SERP is served in seconds.",
+                        )
+                with gr.Accordion("Bright Data SERP API (quota) — Baidu", open=False):
+                    serp_defaults = BrainedSearchConfig()
+                    gr.Markdown(
+                        "**Bright Data** serves the **Chinese** keyword set of "
+                        "an IT, academic, AI, astronomy, chemistry, coding, "
+                        "physics, mathematics or science search: it scrapes "
+                        "**Baidu** (raw HTML, parsed locally), which is the "
+                        "only way to reach Chinese-language documentation. "
+                        "That set has its own slot — it never goes to Decodo, "
+                        "ReefAPI or LangSearch.\\n\\n"
+                        "Results are filtered hard: 开发者搜索 "
+                        "(kaifa.baidu.com), CSDN, Zhihu, Juejin, 百家号, Baidu's "
+                        "recommendation and trends panels, book118 and 51cto "
+                        "are excluded in the query and again after parsing "
+                        "(`BRAINED_BAIDU_BLOCK_DOMAINS`, uBlacklist files).\\n\\n"
+                        "**Every call draws on the account's monthly quota** "
+                        "(5 000 searches on the free plan). No counter is kept "
+                        "here: the setting above is the whole policy."
+                    )
+                    self.brightdata_enabled = gr.Checkbox(
+                        value=bool(serp_defaults.brightdata_enabled),
+                        label="Query Baidu through Bright Data for the "
+                        "Chinese keyword set",
+                        info="Uncheck to spend nothing on the Chinese set.",
+                    )
+                    with gr.Row():
+                        self.brightdata_api_key = gr.Textbox(
+                            label="Bright Data API key",
+                            value="",
+                            type="password",
+                            info="Empty = BRAINED_BRIGHTDATA_API_KEY from the "
+                            "environment.",
+                        )
+                        self.brightdata_zone = gr.Textbox(
+                            label="Bright Data SERP zone",
+                            value="",
+                            info="Zone opened in the Bright Data console "
+                            "(empty = BRAINED_BRIGHTDATA_ZONE).",
+                        )
+                        self.brightdata_timeout = gr.Slider(
+                            2,
+                            60,
+                            value=int(serp_defaults.brightdata_timeout_s),
+                            step=1,
+                            label="Baidu page timeout (s)",
+                            info="A Baidu result page weighs ~850 KB: 4–5 s, "
+                            "more when cold.",
+                        )
+                with gr.Accordion("ReefAPI search API (quota)", open=False):
+                    reef_defaults = BrainedSearchConfig()
+                    gr.Markdown(
+                        "**ReefAPI** returns the SERP of **one** engine — Bing "
+                        "by default (1 credit per search), or Brave (2 credits) "
+                        "— and sits on the **same slot** as Decodo: Decodo is "
+                        "asked first when it has a key, ReefAPI relays it when "
+                        "that call fails. No two providers spend their quota on "
+                        "the same query.\\n\\n"
+                        "**Every call draws on the account's quota** (no local "
+                        "counter). The setting above decides how often: every "
+                        "keyword set in light use, only the relevant searches "
+                        "in frequent use."
+                    )
+                    self.reefapi_enabled = gr.Checkbox(
+                        value=bool(reef_defaults.reefapi_enabled),
+                        label="Relay a failed Decodo call with ReefAPI",
+                        info="Uncheck to disable the ReefAPI call.",
+                    )
+                    with gr.Row():
+                        self.reefapi_api_key = gr.Textbox(
+                            label="ReefAPI key",
+                            value="",
+                            type="password",
+                            info="Empty = BRAINED_REEFAPI_API_KEY from the "
+                            "environment.",
+                        )
+                        self.reefapi_engine = gr.Dropdown(
+                            label="ReefAPI engine",
+                            choices=["bing", "brave"],
+                            value=(reef_defaults.reefapi_engine or "bing"),
+                            info="bing = 1 credit per search, brave = 2.",
+                        )
+                        self.reefapi_timeout = gr.Slider(
+                            2,
+                            60,
+                            value=int(reef_defaults.reefapi_timeout_s),
+                            step=1,
+                            label="ReefAPI timeout (s)",
+                            info="A standard SERP is served in seconds.",
+                        )
+                with gr.Accordion("Answer quality", open=False):
+                    self.output = gr.Radio(
+                        label="Output format",
+                        choices=OUTPUT_CHOICES,
+                        value="synthesis",
+                    )
+                    self.use_reranker = gr.Checkbox(
+                        value=False,
+                        label="Enable reranking (cross-encoder)",
+                        info=(
+                            "Off by default: passages stay ordered by the RRF "
+                            "fusion, then the BM25 score. When checked, the "
+                            "reranker chosen below reorders the passages (one "
+                            "extra call to the provider)."
+                        ),
+                    )
+                    self.reranker = gr.Dropdown(
+                        label="Reranker (used when reranking is enabled)",
+                        choices=_reranker_choices(),
+                        value="",
+                    )
+                    self.verify = gr.Checkbox(
+                        value=False, label="Verify citations against the sources"
+                    )
+                    self.semantic = gr.Checkbox(
+                        value=False,
+                        label="Semantic check by a judge LLM "
+                        "(catches correct paraphrases)",
+                    )
+                    self.strict = gr.Checkbox(
+                        value=False, label="Strict mode (drops unsupported claims)"
+                    )
+                with gr.Accordion("Export", open=False):
+                    self.export_md = gr.File(
+                        label="Full result (Markdown)", interactive=False
+                    )
+                    self.export_json = gr.File(
+                        label="Full result (JSON)", interactive=False
+                    )
+                # Réglages de l'onglet : fichier au chemin choisi (charger =
+                # remplir le formulaire), et application à l'outil MCP
+                # sélectionné — on teste ici, on rend effectif pour le MCP
+                # quand les réglages plaisent.
+                with gr.Accordion("Save & load the settings", open=False):
+                    self.settings_path = gr.Textbox(
+                        label="Settings file (server path)",
+                        value=str(resolve_save_path("unified_search.json")),
+                        info=(
+                            "Absolute path, or relative to the saves folder "
+                            "(`BRAINED_SAVES_DIR`, default `<repo>/saves`). "
+                            "API keys are masked: “" + MASK + "” is left "
+                            "as-is when loading."
+                        ),
+                    )
+                    with gr.Row():
+                        self.btn_settings_save = gr.Button(
+                            "Save to file", size="sm"
+                        )
+                        # clic = sélecteur de fichiers du système : le
+                        # fichier choisi est chargé, n'importe où sur le
+                        # disque (une copie temporaire est lue)
+                        self.btn_settings_load = gr.UploadButton(
+                            "Load from file", file_types=[".json"], size="sm"
+                        )
+                    with gr.Row():
+                        self.btn_settings_apply_tool = gr.Button(
+                            "Apply to the selected MCP tool",
+                            variant="primary",
+                            size="sm",
+                        )
+                        self.chk_set_default_tool = gr.Checkbox(
+                            label="Also set as the default tool",
+                            container=False,
+                        )
+                    gr.Markdown(
+                        "*“Apply” renders the current limits (deadline, pages, "
+                        "passages, variants, second pass, output format…) "
+                        "effective for the selected tool — the MCP endpoint "
+                        "and the chat agents use them from the next call. "
+                        "Values are validated, never clipped: a refused value "
+                        "keeps the previous one.*"
+                    )
+                    # le fichier écrit apparaît ici et le téléchargement
+                    # démarre au clic sur « Save to file » (le navigateur
+                    # ouvre sa boîte « Enregistrer sous » s'il est réglé pour
+                    # demander) ; le chemin serveur ci-dessus reste la
+                    # destination, et le fichier reste cliquable pour un
+                    # navigateur qui bloque le téléchargement automatique
+                    self.settings_file = gr.File(
+                        label="Saved file",
+                        elem_id="settings-save-file",
+                        interactive=False,
+                    )
+                    self.settings_status = gr.Markdown()
+                self.run_btn = gr.Button("Run search", variant="primary")
+                self.status = gr.Markdown("")
+            with gr.Column(scale=2):
+                self.answer = gr.Markdown(label="Answer")
+                with gr.Accordion("Claims and sources", open=True):
+                    self.claims = gr.Dataframe(
+                        headers=[
+                            "claim",
+                            "type",
+                            "confidence",
+                            "evidence",
+                            "verified",
+                        ],
+                        label="Claims",
+                        interactive=False,
+                    )
+                with gr.Accordion("Sources consulted (links)", open=True):
+                    self.sources_md = gr.Markdown("")
+                with gr.Accordion("Source passages", open=False):
+                    self.passages = gr.Dataframe(
+                        headers=[
+                            "id",
+                            "origin",
+                            "source",
+                            "page",
+                            "date",
+                            "score",
+                            "excerpt",
+                        ],
+                        label="Retained passages",
+                        interactive=False,
+                    )
+                with gr.Accordion("Rejected URLs (reason)", open=False):
+                    self.rejected = gr.Dataframe(
+                        headers=["url", "reason"],
+                        label="Rejected URLs",
+                        interactive=False,
+                    )
+                with gr.Accordion("Contradictions", open=False):
+                    self.contradictions = gr.JSON(label="Detected contradictions")
+                with gr.Accordion(
+                    "Missing / uncertain information", open=False
+                ):
+                    self.missing = gr.JSON(label="Missing")
+                with gr.Accordion(
+                    "Search details (trace, partial errors)", open=False
+                ):
+                    self.details = gr.Markdown("")
+                    self.errors = gr.JSON(label="Partial errors")
+                    self.trace = gr.JSON(label="Trace")
+
+    def _collection_choices(self):
+        try:
+            return [
+                (f"{idx.name} (id {idx.id})", str(idx.id))
+                for idx in self._app.index_manager.indices
+            ]
+        except Exception:
+            return []
+
+    async def _load_categories(self):
+        """Choix de catégories réellement proposés par l'instance SearXNG.
+
+        Une instance peut définir ses propres catégories (settings.yml) : les
+        proposer évite de saisir un nom qui n'existe pas et ne renverrait
+        aucun résultat. Un fournisseur léger suffit ici (pas d'orchestrateur
+        complet : ni LLM ni reranker à construire pour une seule requête).
+        """
+        try:
+            from brained_search.config import BrainedSearchConfig
+            from brained_search.providers.searxng import SearXNGProvider
+
+            config = BrainedSearchConfig()
+            provider = SearXNGProvider(
+                config.searxng_url,
+                config.searxng_timeout_s,
+                max_retries=0,
+            )
+            categories = await provider.fetch_categories()
+            if not categories:
+                return gr.update(choices=list(STANDARD_CATEGORIES))
+            return gr.update(choices=categories)
+        except Exception as e:
+            logger.warning("catégories SearXNG indisponibles : %s", e)
+            gr.Warning(
+                "SearXNG unreachable: the standard category list is used."
+            )
+            return gr.update(choices=list(STANDARD_CATEGORIES))
+
+    @staticmethod
+    def _limit_languages(langs):
+        """Ramène la sélection de langues à ``MAX_LANGUAGES`` dans l'interface.
+
+        Chaque langue cochée coûte une requête SearXNG : au-delà de trois, le
+        service tronquait la liste sans le dire. La case surnuméraire est
+        décochée et l'utilisateur voit quelles langues sont écartées.
+        """
+        kept, warning = limit_languages(langs)
+        if warning is None:
+            return gr.update()
+        gr.Warning(warning)
+        return gr.update(value=kept)
+
+    def _settings_payload(self, user_id, values) -> dict:
+        """Réglages courants (clés masquées) + passages de la dernière recherche."""
+        from ktem.brained_search_bridge import get_orchestrator
+
+        settings = mask_secrets(
+            {name: value for name, value in zip(SAVE_FIELD_COMPONENTS, values)}
+        )
+        data: dict = {"settings": settings}
+        passages: list = []
+        try:
+            orchestrator = get_orchestrator(self._app, user_id)
+            registry = orchestrator.passages_for() or {}
+            passages = [p.model_dump() for p in registry.values()]
+        except Exception as e:  # l'export ne doit jamais échouer pour ça
+            logger.warning("export des passages indisponible: %s", e)
+            data["passages_error"] = str(e)
+        data["last_search_passages"] = passages
+        return data
+
+    def _save_settings_file(self, user_id, path, *values):
+        """Écrit les réglages de l'onglet dans le fichier demandé.
+
+        Retourne ``(message, chemin)`` : le chemin alimente la pièce jointe
+        « Saved file », cliquable pour enregistrer le fichier via le
+        navigateur — une page web ne peut pas ouvrir elle-même de boîte
+        « Enregistrer sous ».
+        """
+        data = self._settings_payload(user_id, values)
+        target = write_save(path, "Unified search", data)
+        return (
+            f"Saved to `{target}` — click the file below to download it; "
+            "“Load from file” opens the system file picker.",
+            str(target),
+        )
+
+    def _load_settings_file(self, path):
+        """Remplit le formulaire depuis un fichier choisi dans le sélecteur.
+
+        ``path`` est la copie uploadée du fichier choisi (le bouton ouvre
+        le sélecteur de fichiers du système) ; un chemin serveur du dossier
+        des sauvegardes fonctionne aussi. Les clés absentes du fichier
+        gardent leur valeur ; une valeur masquée aussi — un secret ne
+        quitte pas la machine. En cas de fichier introuvable ou illisible,
+        le formulaire est laissé tel quel et le message dit pourquoi.
+        """
+        try:
+            data = read_save(path)
+        except ValueError as e:
+            gr.Warning(str(e))
+            return (f"❌ {e}", *[gr.update()] * len(SAVE_FIELD_COMPONENTS))
+
+        settings = data.get("settings")
+        if not isinstance(settings, dict):
+            message = "No “settings” object in the file."
+            gr.Warning(message)
+            return (f"❌ {message}", *[gr.update()] * len(SAVE_FIELD_COMPONENTS))
+        updates = [
+            gr.update(value=settings[name])
+            if name in settings
+            and settings[name] is not None
+            and settings[name] != MASK
+            else gr.update()
+            for name in SAVE_FIELD_COMPONENTS
+        ]
+        loaded = sum(1 for update in updates if "value" in update)
+        return (
+            f"Loaded {loaded} setting(s) from `{resolve_save_path(path)}`.",
+            *updates,
+        )
+
+    def _apply_settings_to_tool(
+        self,
+        tool,
+        set_default,
+        deadline,
+        results_per_query,
+        max_urls,
+        rag_top_k,
+        max_passages,
+        max_tokens,
+        max_passages_per_url,
+        query_variants,
+        use_llm2,
+        second_pass,
+        output,
+    ):
+        """Rend les réglages courants effectifs pour l'outil MCP sélectionné.
+
+        Les limites du formulaire deviennent les réglages **de l'outil** (le
+        profil qu'il applique) : l'endpoint MCP et les agents du chat les
+        utilisent dès l'appel suivant, et le radio de l'onglet les
+        pré-remplira. Les réglages des autres outils enregistrés ne sont pas
+        touchés ; une valeur refusée (hors bornes) garde la précédente et est
+        nommée dans le message.
+        """
+        settings = {
+            "deadline_s": deadline,
+            "results_per_query": results_per_query,
+            "max_urls": max_urls,
+            "rag_top_k": rag_top_k,
+            "max_passages": max_passages,
+            "max_tokens": max_tokens,
+            "max_passages_per_url": max_passages_per_url,
+            "query_variants": query_variants,
+            "use_llm2": use_llm2,
+            "second_pass": second_pass,
+            "synthesize": output == "synthesis",
+        }
+        path, rejected = save_profile_settings(
+            tool if set_default else None, {tool: settings}
+        )
+        message = (
+            f"Settings applied to `{tool}` — the MCP endpoint and the chat "
+            f"agents use them from the next call. File: `{path}`."
+        )
+        if set_default:
+            message += f" `{tool}` is now the default tool of this tab."
+        if rejected:
+            message += (
+                "\n\nRefused (previous values kept): "
+                + ", ".join(f"`{item}`" for item in rejected)
+            )
+        return message
+
+    @staticmethod
+    def _profile_limits(profile: str):
+        """Valeurs de réglages pré-remplies pour un profil donné.
+
+        ``profile`` est le nom d'un outil MCP (``fast_search``…), ramené à sa
+        clé de ``PROFILES``. Le profil pré-remplit les curseurs, qui restent
+        libres — sauf les options que ``PROFILES[...]["locks"]`` verrouille
+        (aucune variante de requête hors ``deep_brained_search``, second
+        passage toujours actif pour ce dernier). ``fast_search`` n'appelle pas
+        sum_LLM : le format de sortie est donc imposé aux extraits.
+        """
+        p = PROFILES.get(resolve_profile(profile), PROFILES["balanced"])
+        return (
+            gr.update(value=int(p["max_urls"])),
+            gr.update(value=int(p["max_passages"])),
+            gr.update(value=int(p.get("max_tokens", 60_000))),
+            gr.update(value=float(p["deadline_s"])),
+            gr.update(value=int(p.get("results_per_query", 20))),
+            gr.update(
+                value=int(p.get("query_variants", 0)),
+                interactive="query_variants" not in (p.get("locks") or {}),
+            ),
+            gr.update(value=int(p.get("rag_top_k", 15))),
+            gr.update(
+                value=bool(p.get("second_pass", False)),
+                interactive="second_pass" not in (p.get("locks") or {}),
+            ),
+            gr.update(value=int(p.get("max_passages_per_url", 7))),
+            gr.update(
+                value="synthesis" if p.get("synthesize", True) else "extracts",
+                interactive=bool(p.get("synthesize", True)),
+            ),
+        )
+
+    def on_register_events(self):
+        self.profile.change(
+            self._profile_limits,
+            inputs=[self.profile],
+            outputs=[
+                self.max_urls,
+                self.max_passages,
+                self.max_tokens,
+                self.deadline,
+                self.results_per_query,
+                self.query_variants,
+                self.rag_top_k,
+                self.second_pass,
+                self.max_passages_per_url,
+                self.output,
+            ],
+        )
+        # Au chargement de la page : aligner les curseurs sur le profil par
+        # défaut (celui de ``profiles.json``, sinon ``brained_search``) — le
+        # profil peut avoir des réglages sauvegardés différents des valeurs
+        # codées en dur des curseurs.
+        self._app.app.load(
+            self._profile_limits,
+            inputs=[self.profile],
+            outputs=[
+                self.max_urls,
+                self.max_passages,
+                self.max_tokens,
+                self.deadline,
+                self.results_per_query,
+                self.query_variants,
+                self.rag_top_k,
+                self.second_pass,
+                self.max_passages_per_url,
+                self.output,
+            ],
+        )
+        self.refresh_collections.click(
+            lambda: gr.update(choices=self._collection_choices()),
+            inputs=[],
+            outputs=[self.collections],
+        )
+        self.refresh_categories.click(
+            self._load_categories,
+            inputs=[],
+            outputs=[self.categories],
+        )
+        self.lang.change(
+            self._limit_languages,
+            inputs=[self.lang],
+            outputs=[self.lang],
+        )
+        self.plan_btn.click(
+            self._plan_preview,
+            inputs=[
+                self.brief,
+                self.llm2,
+                self.llm2_fb1_provider,
+                self.llm2_fb1_model,
+                self.llm2_fb2_provider,
+                self.llm2_fb2_model,
+                self._app.user_id,
+            ],
+            outputs=[
+                self.keyword_sets,
+                self.lang,
+                self.freshness,
+                self.categories,
+                self.status,
+            ],
+        )
+        self.run_btn.click(
+            self._run,
+            inputs=[
+                self.brief,
+                self.keyword_sets,
+                self.auto_plan,
+                self.sources,
+                self.profile,
+                self.collections,
+                self.llm1,
+                self.llm2,
+                self.llm1_fb1_provider,
+                self.llm1_fb1_model,
+                self.llm1_fb2_provider,
+                self.llm1_fb2_model,
+                self.llm2_fb1_provider,
+                self.llm2_fb1_model,
+                self.llm2_fb2_provider,
+                self.llm2_fb2_model,
+                self.max_urls,
+                self.max_passages,
+                self.max_tokens,
+                self.freshness,
+                self.lang,
+                self.deadline,
+                self.output,
+                self.include_domains,
+                self.exclude_domains,
+                self.verify,
+                self.semantic,
+                self.strict,
+                self.robots,
+                self.use_llm2,
+                self.results_per_query,
+                self.query_variants,
+                self.rag_top_k,
+                self.second_pass,
+                self.max_urls_per_domain,
+                self.max_passages_per_url,
+                self.page_timeout,
+                self.max_page_bytes,
+                self.use_jina,
+                self.jina_api_key,
+                self.ignore_cache,
+                self.engines,
+                self.categories,
+                self.safesearch,
+                self.langsearch_enabled,
+                self.langsearch_api_key,
+                self.langsearch_count,
+                self.langsearch_freshness,
+                self.langsearch_text,
+                self.langsearch_text_chars,
+                self.langsearch_timeout,
+                self.quota_mode,
+                self.decodo_enabled,
+                self.decodo_api_key,
+                self.decodo_timeout,
+                self.brightdata_enabled,
+                self.brightdata_api_key,
+                self.brightdata_zone,
+                self.brightdata_timeout,
+                self.reefapi_enabled,
+                self.reefapi_api_key,
+                self.reefapi_engine,
+                self.reefapi_timeout,
+                self.llm1_timeout,
+                self.llm2_timeout,
+                self.use_reranker,
+                self.reranker,
+                self._app.user_id,
+            ],
+            outputs=[
+                self.status,
+                self.answer,
+                self.claims,
+                self.sources_md,
+                self.passages,
+                self.rejected,
+                self.contradictions,
+                self.missing,
+                self.details,
+                self.errors,
+                self.trace,
+                self.export_md,
+                self.export_json,
+                self.keyword_sets,
+                self.lang,
+                self.freshness,
+                self.categories,
+            ],
+        )
+        self.btn_settings_save.click(
+            self._save_settings_file,
+            inputs=[self._app.user_id, self.settings_path]
+            + [getattr(self, name) for name in SAVE_FIELD_COMPONENTS],
+            outputs=[self.settings_status, self.settings_file],
+            show_progress="hidden",
+        ).then(None, js=auto_download_js("settings-save-file"))
+        # UploadButton : le clic ouvre le sélecteur de fichiers du système,
+        # et le fichier choisi est chargé dès la sélection.
+        self.btn_settings_load.upload(
+            self._load_settings_file,
+            inputs=[self.btn_settings_load],
+            outputs=[self.settings_status]
+            + [getattr(self, name) for name in SAVE_FIELD_COMPONENTS],
+            show_progress="hidden",
+        )
+        self.btn_settings_apply_tool.click(
+            self._apply_settings_to_tool,
+            inputs=[
+                self.profile,
+                self.chk_set_default_tool,
+                self.deadline,
+                self.results_per_query,
+                self.max_urls,
+                self.rag_top_k,
+                self.max_passages,
+                self.max_tokens,
+                self.max_passages_per_url,
+                self.query_variants,
+                self.use_llm2,
+                self.second_pass,
+                self.output,
+            ],
+            outputs=[self.settings_status],
+            show_progress="hidden",
+        )
+
+    # ------------------------------------------------------------- rendu
+    @staticmethod
+    def _domain_of(url: str) -> str:
+        try:
+            from urllib.parse import urlsplit
+
+            host = urlsplit(url).netloc
+        except Exception:
+            return ""
+        return host
+
+    @classmethod
+    def _sources_markdown(cls, passages) -> str:
+        """Une ligne par page consultée, avec un lien cliquable."""
+        seen: dict[str, dict] = {}
+        for p in passages:
+            if p.kind != "web" or not p.url:
+                continue
+            entry = seen.setdefault(
+                p.url, {"title": p.title or p.url, "date": p.date, "count": 0}
+            )
+            entry["count"] += 1
+        if not seen:
+            return "_No web source consulted._"
+        lines = ["| source | domain | date | passages |", "|---|---|---|---|"]
+        for url, info in seen.items():
+            title = (info["title"] or url).replace("|", "\\|")
+            lines.append(
+                f"| [{title}]({url}) | {cls._domain_of(url)} | "
+                f"{info['date'] or '—'} | {info['count']} |"
+            )
+        return "\n".join(lines)
+
+    @staticmethod
+    def _details_markdown(result) -> str:
+        """Requêtes exécutées et étapes, en clair plutôt qu'en JSON brut."""
+        lines = ["**Queries executed**", ""]
+        lines += [f"- `{q}`" for q in result.trace.queries] or ["- _none_"]
+        if result.trace.providers:
+            lines += [
+                "",
+                "**Web providers** (queried in parallel): "
+                + ", ".join(result.trace.providers),
+            ]
+        lines += ["", "**Stages**", ""]
+        lines += [
+            f"- {stage} : {duration}s"
+            for stage, duration in sorted(result.trace.stages.items())
+        ]
+        if result.trace.pages_failed:
+            lines += ["", "**Failed pages**", ""]
+            lines += [
+                f"- {e.get('url', '')} — {e.get('error', '')}"
+                for e in result.trace.pages_failed
+            ]
+        if result.search_id:
+            lines += ["", f"**Search ID**: `{result.search_id}`"]
+        return "\n".join(lines)
+
+    @staticmethod
+    def _failure_markdown(orchestrator, request, started: float) -> str:
+        """Trace partielle d'une recherche interrompue par une exception.
+
+        L'orchestrateur publie sa trace au fil du pipeline
+        (``last_trace``) : on affiche les étapes atteintes, les requêtes déjà
+        lancées et les pages en échec, plutôt que de laisser l'onglet muet.
+        """
+        trace = getattr(orchestrator, "last_trace", None)
+        lines = [
+            f"**Request**: profile `{request.profile}`, sources "
+            f"{', '.join(request.sources) or '—'}, deadline "
+            f"{request.options.deadline_s} s",
+            f"**Elapsed**: {round(time.monotonic() - started, 1)} s",
+        ]
+        if trace is not None:
+            if trace.queries:
+                lines += ["", "**Queries executed**", ""]
+                lines += [f"- `{q}`" for q in trace.queries[:10]]
+            if trace.stages:
+                lines += ["", "**Stages reached**", ""]
+                lines += [
+                    f"- {stage} : {duration}s"
+                    for stage, duration in sorted(trace.stages.items())
+                ]
+            if trace.pages_failed:
+                lines += ["", "**Failed pages**", ""]
+                lines += [
+                    f"- {item.get('url', '')} — {item.get('error', '')}"
+                    for item in trace.pages_failed[:10]
+                ]
+        return "\n".join(lines)
+
+    @staticmethod
+    def _exports(result) -> tuple[str, str]:
+        """Écrit les exports Markdown et JSON, retourne leurs chemins."""
+        directory = exports_directory()
+        os.makedirs(directory, exist_ok=True)
+        stem = result.search_id or "result"
+        json_path = os.path.join(directory, f"{stem}.json")
+        md_path = os.path.join(directory, f"{stem}.md")
+        with open(json_path, "w", encoding="utf-8") as handle:
+            json.dump(result.model_dump(mode="json"), handle, ensure_ascii=False, indent=2)
+        lines = [
+            "# Unified search — result",
+            "",
+            f"Search ID: `{result.search_id}`",
+            "",
+            "## Answer",
+            "",
+            result.answer or "_(no answer)_",
+            "",
+            "## Claims",
+            "",
+        ]
+        for claim in result.claims:
+            lines.append(
+                f"- [{claim.type}/{claim.confidence}] {claim.text} "
+                f"({'verified' if claim.verified else 'unverified'}, "
+                f"evidence: {', '.join(claim.evidence) or '—'})"
+            )
+        if not result.claims:
+            lines.append("_none_")
+        lines += ["", "## Sources", ""]
+        for passage in result.passages:
+            where = passage.url or passage.source
+            lines.append(f"- `{passage.id}` ({passage.kind}) — {where}")
+        if result.missing:
+            lines += ["", "## Missing information", ""]
+            lines += [f"- {item}" for item in result.missing]
+        with open(md_path, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+        return md_path, json_path
+
+    # ------------------------------------------------- plan sel_LLM du brief
+    @staticmethod
+    def _plan_outputs(plan: ResearchPlan) -> tuple:
+        """Écrit un plan dans les quatre champs qu'il alimente."""
+        return (
+            gr.update(value=plan.keyword_text()),
+            gr.update(value=plan.lang),
+            gr.update(value=plan.freshness or ""),
+            gr.update(value=plan.categories),
+        )
+
+    @staticmethod
+    def _apply_plan_to(
+        plan: ResearchPlan,
+        keyword_sets: list[list[str]],
+        lang: list[str],
+        freshness: str,
+        categories: list[str],
+    ) -> tuple[list[list[str]], list[str], str, list[str], tuple]:
+        """Applique le plan aux seuls champs laissés vides.
+
+        Le plan ne remplace rien d'explicite (même règle que les curseurs face
+        au profil) : mot-clés tapés, langues cochées, fraîcheur choisie et
+        catégorie autre que « general » gardent la main. La valeur par défaut
+        « general » est traitée comme un champ vide, puisqu'elle n'ajoute aucun
+        moteur à SearXNG.
+
+        Retourne les valeurs retenues et les mises à jour d'interface (neutres
+        pour un champ déjà renseigné) : l'utilisateur voit les requêtes
+        réellement utilisées.
+        """
+        updates: list = [gr.update()] * 4
+        if not keyword_sets:
+            keyword_sets = plan.keyword_sets
+            updates[0] = gr.update(value=plan.keyword_text())
+        if not lang and plan.lang:
+            lang = plan.lang
+            updates[1] = gr.update(value=plan.lang)
+        if not freshness and plan.freshness:
+            freshness = plan.freshness
+            updates[2] = gr.update(value=plan.freshness)
+        if plan.categories and not [c for c in categories if c != "general"]:
+            categories = plan.categories
+            updates[3] = gr.update(value=plan.categories)
+        return keyword_sets, lang, freshness, categories, tuple(updates)
+
+    async def _plan_preview(
+        self,
+        brief,
+        llm2_name,
+        llm2_fb1_provider,
+        llm2_fb1_model,
+        llm2_fb2_provider,
+        llm2_fb2_model,
+        user_id,
+        progress=gr.Progress(),
+    ):
+        """sel_LLM planifie la recherche et écrit le plan dans les champs.
+
+        Contrairement au lancement (qui ne remplit que les vides), les quatre
+        champs sont **remplacés** : l'utilisateur relit le plan et le corrige
+        avant de lancer.
+        """
+        brief = (brief or "").strip()
+        if len(brief) < 10:
+            gr.Warning("The brief is required (at least 10 characters).")
+            return (gr.update(), gr.update(), gr.update(), gr.update(), "")
+        try:
+            from ktem.brained_search_bridge import get_orchestrator
+
+            orchestrator = get_orchestrator(self._app, user_id)
+        except Exception as e:
+            gr.Warning("Orchestrator unavailable: " + str(e))
+            return (gr.update(), gr.update(), gr.update(), gr.update(), "")
+        progress(0.3, desc="sel_LLM is planning the search from the brief...")
+        plan, plan_error = await plan_research(
+            orchestrator.resolve_llm2(
+                llm2_name or None,
+                _fallback_specs(
+                    (llm2_fb1_provider, llm2_fb1_model),
+                    (llm2_fb2_provider, llm2_fb2_model),
+                ),
+            ),
+            brief,
+            timeout_s=float(orchestrator.config.plan_timeout_s),
+        )
+        if plan is None:
+            gr.Warning(
+                "sel_LLM could not plan the search (" + plan_error + "): type "
+                "the keyword sets yourself."
+            )
+            return (gr.update(), gr.update(), gr.update(), gr.update(), "")
+        return (*self._plan_outputs(plan), f"**Plan (sel_LLM)** — {plan.summary()}")
+
+    async def _run(
+        self,
+        brief,
+        keyword_raw,
+        auto_plan,
+        sources,
+        profile,
+        collections,
+        llm1_name,
+        llm2_name,
+        llm1_fb1_provider,
+        llm1_fb1_model,
+        llm1_fb2_provider,
+        llm1_fb2_model,
+        llm2_fb1_provider,
+        llm2_fb1_model,
+        llm2_fb2_provider,
+        llm2_fb2_model,
+        max_urls,
+        max_passages,
+        max_tokens,
+        freshness,
+        lang,
+        deadline,
+        output,
+        include_domains,
+        exclude_domains,
+        verify,
+        semantic,
+        strict,
+        robots,
+        use_llm2,
+        results_per_query,
+        query_variants,
+        rag_top_k,
+        second_pass,
+        max_urls_per_domain,
+        max_passages_per_url,
+        page_timeout,
+        max_page_bytes,
+        use_jina,
+        jina_api_key,
+        ignore_cache,
+        engines,
+        categories,
+        safesearch,
+        langsearch_enabled,
+        langsearch_api_key,
+        langsearch_count,
+        langsearch_freshness,
+        langsearch_text,
+        langsearch_text_chars,
+        langsearch_timeout,
+        quota_mode,
+        decodo_enabled,
+        decodo_api_key,
+        decodo_timeout,
+        brightdata_enabled,
+        brightdata_api_key,
+        brightdata_zone,
+        brightdata_timeout,
+        reefapi_enabled,
+        reefapi_api_key,
+        reefapi_engine,
+        reefapi_timeout,
+        llm1_timeout,
+        llm2_timeout,
+        use_reranker,
+        reranker_name,
+        user_id,
+        progress=gr.Progress(),
+    ):
+        empty = (
+            "", [], [], "", [], [], None, None, "", None, None, None, None,
+            gr.update(), gr.update(), gr.update(), gr.update(),
+        )
+
+        # validation précoce : remonte les problèmes avant l'appel au modèle
+        brief = (brief or "").strip()
+        if len(brief) < 10:
+            gr.Warning("The brief is required (at least 10 characters).")
+            return ("❌ Brief too short (10 characters minimum).",) + empty[1:]
+
+        # replis configurés dans l'onglet (fournisseur + nom précis du modèle)
+        llm1_fallbacks = _fallback_specs(
+            (llm1_fb1_provider, llm1_fb1_model), (llm1_fb2_provider, llm1_fb2_model)
+        )
+        llm2_fallbacks = _fallback_specs(
+            (llm2_fb1_provider, llm2_fb1_model), (llm2_fb2_provider, llm2_fb2_model)
+        )
+
+        progress(0.05, desc="Preparing the orchestrator...")
+        try:
+            from ktem.brained_search_bridge import get_orchestrator
+
+            orchestrator = get_orchestrator(self._app, user_id)
+        except Exception as e:
+            return ("❌ Orchestrator unavailable: " + str(e),) + empty[1:]
+
+        # la recherche LangSearch est parallèle : sans clé elle est ignorée,
+        # autant le dire plutôt que de laisser croire qu'elle a tourné
+        if langsearch_enabled and not (
+            (langsearch_api_key or "").strip()
+            or orchestrator.config.langsearch_api_key
+        ):
+            gr.Warning(
+                "LangSearch has no API key: the parallel search is skipped "
+                "(paste the key in “LangSearch API key” or set "
+                "LANGSEARCH_API_KEY). SearXNG alone is queried."
+            )
+        # créneau payant : sans clé Decodo il ne part pas, et le premier
+        # ensemble de mots-clés reste sur SearXNG (ou passe à ReefAPI)
+        if decodo_enabled and not (
+            (decodo_api_key or "").strip() or orchestrator.config.decodo_api_key
+        ):
+            gr.Warning(
+                "Decodo: API key missing, the first keyword set is served by "
+                "ReefAPI (when configured) or SearXNG alone (fill in “Decodo "
+                "API key” or set DECODO_API_KEY / DECODO)."
+            )
+        # canal chinois : sans clé ni zone il ne part pas, l'ensemble chinois
+        # n'est alors pas payé du tout
+        if brightdata_enabled and not (
+            (
+                (brightdata_api_key or "").strip()
+                and (brightdata_zone or "").strip()
+            )
+            or (
+                orchestrator.config.brightdata_api_key
+                and orchestrator.config.brightdata_zone
+            )
+        ):
+            gr.Warning(
+                "Bright Data / Baidu: API key or zone missing, the Chinese "
+                "keyword set is not searched at all (fill in “Bright Data API "
+                "key”/“zone” or set BRAINED_BRIGHTDATA_API_KEY / "
+                "BRAINED_BRIGHTDATA_ZONE)."
+            )
+
+        # ReefAPI : sans clé il ne part pas, et un échec de Decodo n'a pas de
+        # relais — le premier ensemble reste sur SearXNG (ou LangSearch)
+        if reefapi_enabled and not (
+            (reefapi_api_key or "").strip() or orchestrator.config.reefapi_api_key
+        ):
+            gr.Warning(
+                "ReefAPI: API key missing, a failed Decodo call has no relay "
+                "and the first keyword set falls back to SearXNG (or "
+                "LangSearch) alone (fill in “ReefAPI key” or set "
+                "BRAINED_REEFAPI_API_KEY)."
+            )
+
+        keyword_sets, keyword_warnings = parse_keyword_sets(keyword_raw)
+        for warning in keyword_warnings:
+            gr.Warning(warning)
+        # une requête SearXNG par langue : la sélection est bornée ici aussi,
+        # au cas où elle aurait été remplie sans passer par l'interface
+        lang, lang_warning = limit_languages(lang)
+        if lang_warning:
+            gr.Warning(lang_warning)
+        if not sources:
+            gr.Warning("No source checked: 'rag' and 'web' will be used.")
+            sources = ["rag", "web"]
+
+        # plan déduit du brief par sel_LLM (onglet de l'interface seulement : le
+        # serveur MCP reçoit toujours des mots-clés explicites). Il ne remplit
+        # que les champs laissés vides, et la recherche part sans lui s'il
+        # échoue.
+        plan = None
+        plan_updates: tuple = (gr.update(),) * 4
+        if auto_plan:
+            progress(0.1, desc="sel_LLM is planning the search from the brief...")
+            plan, plan_error = await plan_research(
+                orchestrator.resolve_llm2(llm2_name or None, llm2_fallbacks),
+                brief,
+                # budget propre au plan (BRAINED_PLAN_TIMEOUT_S, 45 s) : le
+                # curseur « sel_LLM timeout » borne l'usage *pendant* la recherche
+                timeout_s=float(orchestrator.config.plan_timeout_s),
+            )
+            if plan is None:
+                gr.Warning(
+                    "sel_LLM could not plan the search (" + plan_error + "): the "
+                    "keyword sets must be typed in."
+                )
+            else:
+                keyword_sets, lang, freshness, categories, plan_updates = (
+                    self._apply_plan_to(plan, keyword_sets, lang, freshness, categories)
+                )
+        if not keyword_sets:
+            gr.Warning(
+                "Enter at least one keyword set (one per line), or let sel_LLM "
+                "plan the search from the brief."
+            )
+            return ("❌ No keyword set entered.",) + empty[1:]
+        # le profil borne les ensembles de mots-clés comme l'outil équivalent
+        keyword_sets, sets_warning = limit_profile_keyword_sets(
+            keyword_sets, profile
+        )
+        if sets_warning:
+            gr.Warning(sets_warning)
+
+        def _csv(value: str) -> list[str]:
+            return [item.strip().lstrip(".") for item in (value or "").split(",") if item.strip()]
+
+        try:
+            options = SearchOptions(
+                freshness=freshness or None,
+                lang=list(lang or []),
+                max_urls=int(max_urls),
+                max_passages=int(max_passages),
+                max_tokens=int(max_tokens),
+                deadline_s=float(deadline),
+                output=output,
+                include_domains=_csv(include_domains),
+                exclude_domains=_csv(exclude_domains),
+                verify_citations=bool(verify),
+                semantic_verify=bool(semantic),
+                strict_citations=bool(strict),
+                respect_robots=bool(robots),
+                use_llm2=bool(use_llm2),
+                results_per_query=int(results_per_query),
+                query_variants=int(query_variants),
+                rag_top_k=int(rag_top_k),
+                second_pass=bool(second_pass),
+                max_urls_per_domain=int(max_urls_per_domain),
+                max_passages_per_url=int(max_passages_per_url),
+                page_timeout_s=float(page_timeout),
+                max_page_bytes=int(max_page_bytes),
+                use_jina_fallback=bool(use_jina),
+                jina_api_key=(jina_api_key or "").strip() or None,
+                use_cache=not bool(ignore_cache),
+                engines=_csv(engines) or None,
+                # sélection multiple : la validation normalise (casse, espaces,
+                # doublons) et accepte « cat1,cat2 » dans une seule valeur
+                categories=list(categories or []),
+                safesearch=safesearch or None,
+                langsearch_enabled=bool(langsearch_enabled),
+                langsearch_api_key=(langsearch_api_key or "").strip() or None,
+                langsearch_count=(
+                    int(langsearch_count) if langsearch_enabled else None
+                ),
+                langsearch_freshness=(langsearch_freshness or None),
+                # 0 = extraits : le mode texte n'est envoyé que s'il est coché
+                langsearch_text_max_chars=(
+                    int(langsearch_text_chars) if langsearch_text else 0
+                ),
+                langsearch_timeout_s=(
+                    float(langsearch_timeout) if langsearch_enabled else None
+                ),
+                quota_mode=quota_mode,
+                decodo_enabled=bool(decodo_enabled),
+                decodo_api_key=(decodo_api_key or "").strip() or None,
+                decodo_timeout_s=(
+                    float(decodo_timeout) if decodo_enabled else None
+                ),
+                brightdata_enabled=bool(brightdata_enabled),
+                brightdata_api_key=(brightdata_api_key or "").strip() or None,
+                brightdata_zone=(brightdata_zone or "").strip() or None,
+                brightdata_timeout_s=(
+                    float(brightdata_timeout) if brightdata_enabled else None
+                ),
+                reefapi_enabled=bool(reefapi_enabled),
+                reefapi_api_key=(reefapi_api_key or "").strip() or None,
+                reefapi_engine=(reefapi_engine or "").strip() or None,
+                reefapi_timeout_s=(
+                    float(reefapi_timeout) if reefapi_enabled else None
+                ),
+                llm1_timeout_s=float(llm1_timeout),
+                llm2_timeout_s=float(llm2_timeout),
+                use_reranker=bool(use_reranker),
+                reranker_name=reranker_name or None,
+            )
+            request = SearchRequest(
+                brief=brief,
+                keyword_sets=keyword_sets,
+                collections=list(collections or []),
+                sources=list(sources),
+                profile=profile,
+                llm1_name=llm1_name or None,
+                llm2_name=llm2_name or None,
+                llm1_fallbacks=llm1_fallbacks,
+                llm2_fallbacks=llm2_fallbacks,
+                options=options,
+            )
+        except Exception as e:
+            gr.Warning(f"Invalid request: {e}")
+            return ("❌ Invalid request: " + str(e),) + empty[1:]
+
+        progress(
+            0.3, desc="RAG + Web search, URL preselection, scraping..."
+        )
+        started = time.monotonic()
+        try:
+            result = await orchestrator.research(request)
+        except Exception as e:
+            # sans ce garde-fou, l'exception remontait à Gradio : l'onglet
+            # restait muet et la recherche perdue
+            logger.exception("Recherche unifiée en échec (onglet)")
+            gr.Warning(f"Search failed: {e}")
+            return (
+                "❌ Search failed: "
+                + f"{type(e).__name__}: {e}\n\n"
+                + self._failure_markdown(orchestrator, request, started),
+            ) + empty[1:]
+        progress(0.9, desc="Formatting the results...")
+
+        claims_rows = [
+            [c.text, c.type, c.confidence, ", ".join(c.evidence), c.verified]
+            for c in result.claims
+        ]
+        passage_rows = [
+            [
+                p.id,
+                "RAG" if p.kind == "rag" else "Web",
+                p.source,
+                p.page_label or "",
+                p.date or "",
+                round(p.rerank_score, 3),
+                p.text[:200] + ("…" if len(p.text) > 200 else ""),
+            ]
+            for p in result.passages
+        ]
+        rejected_rows = [
+            [item.get("url", ""), item.get("reason", "")]
+            for item in result.trace.urls_rejected
+        ]
+        stages = ", ".join(f"{k}={v}s" for k, v in sorted(result.trace.stages.items()))
+        status = (
+            f"✅ Finished in {result.trace.duration_s}s"
+            + (f" ({stages})" if stages else "")
+            + f" — {len(result.passages)} passages, "
+            f"{len(result.claims)} claims, "
+            f"{len(result.trace.urls_selected)} URLs selected"
+            + (
+                f" ({len(result.trace.urls_reserve)} reserve used)"
+                if result.trace.urls_reserve
+                else ""
+            )
+            + f", {len(result.partial_errors)} partial error(s)"
+        )
+        if plan is not None:
+            status += f"\n\n**Plan (sel_LLM)** — {plan.summary()}"
+        try:
+            export_md, export_json = self._exports(result)
+        except Exception as e:  # pragma: no cover - écriture disque
+            logger.warning("export indisponible: %s", e)
+            export_md = export_json = None
+        return (
+            status,
+            result.answer or "(no answer)",
+            claims_rows,
+            self._sources_markdown(result.passages),
+            passage_rows,
+            rejected_rows,
+            [c.model_dump() for c in result.contradictions],
+            result.missing,
+            self._details_markdown(result),
+            [e.model_dump() for e in result.partial_errors],
+            result.trace.model_dump(mode="json"),
+            export_md,
+            export_json,
+            *plan_updates,
+        )

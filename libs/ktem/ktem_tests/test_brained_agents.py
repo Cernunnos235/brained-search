@@ -1,0 +1,433 @@
+"""Tests des trois agents Brained Search de l'onglet CHAT.
+
+Aucun modèle ni service n'est appelé : la surface d'outils est un faux serveur
+MCP (mêmes ``ToolSpec`` que l'endpoint) et le modèle est un script de tours. On
+vérifie le câblage — surface -> appels d'outils -> messages -> réponse — et
+l'absence de contexte injecté, qui est la condition de la parité avec un client
+MCP externe.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+from brained_search.config import BrainedSearchConfig
+from brained_search.mcp_local import ToolSpec
+from brained_search.mcp_server import create_server
+from brained_search.models import Claim, Passage, SearchResult, Trace
+from ktem.brained_search_tools import ChatToolbox
+from ktem.reasoning import brained_agents as ba
+
+from kotaemon.base import LLMInterface, ToolMessage
+
+SETTINGS = {
+    "reasoning.lang": "fr",
+    "reasoning.options.agent_rapide.llm": "",
+    "reasoning.options.agent_recherche_profonde.llm": "gpt-x",
+    "reasoning.options.agent_optimisation.llm": "",
+}
+
+STATES = {"app": {"regen": False, "user_id": 7}, "app_ref": object()}
+
+SPECS = (
+    ToolSpec(
+        name="fast_search",
+        description="Quick Web and RAG extracts.",
+        parameters={
+            "type": "object",
+            "properties": {"brief": {"type": "string"}},
+            "required": ["brief"],
+        },
+    ),
+    ToolSpec(
+        name="rag_search",
+        description="Search the indexed documents.",
+        parameters={
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        },
+    ),
+    ToolSpec(
+        name="get_source",
+        description="Read one passage in full.",
+        parameters={
+            "type": "object",
+            "properties": {"id": {"type": "string"}},
+            "required": ["id"],
+        },
+    ),
+)
+
+
+def fake_result() -> SearchResult:
+    return SearchResult(
+        search_id="abc123",
+        answer="Le délai par défaut est de 8 s [w1].",
+        claims=[
+            Claim(
+                text="Le délai par défaut est de 8 s",
+                evidence=["w1"],
+                verified=True,
+            )
+        ],
+        passages=[
+            Passage(
+                id="w1",
+                kind="web",
+                text="SEARXNG_TIMEOUT_S vaut 8 secondes par défaut.",
+                source="https://example.org/searxng",
+                url="https://example.org/searxng",
+                title="Réglages SearXNG",
+                date="2026-11-01",
+            )
+        ],
+        missing=["Aucune valeur propre à cette instance."],
+        trace=Trace(queries=["délai SearXNG"], duration_s=1.5, stages={"web": 0.4}),
+    )
+
+
+class _SearchOrchestrator:
+    """Orchestrateur minimal pour `create_server` (aucun réseau)."""
+
+    def __init__(self) -> None:
+        self.config = BrainedSearchConfig()
+        self.last_passages: dict = {}
+
+    async def research(self, request):
+        return fake_result()
+
+    async def research_raw(self, request):
+        return fake_result()
+
+
+class FakeServer:
+    """Serveur MCP factice : publie ``SPECS`` et joue les charges utiles."""
+
+    def __init__(self, payloads: dict | None = None, specs=SPECS) -> None:
+        self.specs = specs
+        self.payloads = payloads or {}
+        self.records: list[tuple[str, dict]] = []
+
+    async def list_tools(self):
+        return [
+            SimpleNamespace(
+                name=spec.name,
+                description=spec.description,
+                inputSchema=spec.parameters,
+            )
+            for spec in self.specs
+        ]
+
+    async def call_tool(self, name, arguments):
+        self.records.append((name, dict(arguments or {})))
+        if name not in self.payloads:
+            raise RuntimeError(f"Unknown tool: {name}")
+        return [SimpleNamespace(text=self.payloads[name])]
+
+
+class ScriptedLLM:
+    """Modèle scripté : chaque tour est un dict ``tools``/``text``."""
+
+    def __init__(self, turns: list[dict]) -> None:
+        self.turns = list(turns)
+        self.calls: list[dict] = []
+
+    def __call__(self, messages, **kwargs):
+        self.calls.append({"messages": list(messages), "kwargs": dict(kwargs)})
+        if not self.turns:
+            raise AssertionError("tour de modèle non prévu")
+        turn = self.turns.pop(0)
+        if isinstance(turn, Exception):
+            raise turn
+        return LLMInterface(
+            content=turn.get("text", ""),
+            additional_kwargs={"tool_calls": turn.get("tool_calls", [])},
+        )
+
+
+def tool_call(name: str, arguments: dict, call_id: str = "c1") -> dict:
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": name, "arguments": json.dumps(arguments)},
+    }
+
+
+def install(
+    monkeypatch, server: FakeServer, llm: ScriptedLLM, specs=SPECS
+) -> ChatToolbox:
+    """Branche le faux serveur et le modèle scripté sur les agents."""
+    toolbox = ChatToolbox(server=server, specs=specs)
+    monkeypatch.setattr(ba, "build_toolbox", lambda app, user_id: toolbox)
+    monkeypatch.setattr(ba.llms, "get", lambda name, default=None: llm)
+    return toolbox
+
+
+def collect(pipeline, message: str = "Quel est le délai SearXNG ?"):
+    documents = list(pipeline.stream(message, "conv", []))
+    chat = "".join(d.content for d in documents if d.channel == "chat")
+    info = "".join(d.content for d in documents if d.channel == "info" and d.content)
+    return chat, info, documents
+
+
+def test_build_toolbox_takes_the_endpoint_surface(monkeypatch):
+    """La boîte à outils vient du serveur MCP, sans surface redéclarée."""
+    server = create_server(_SearchOrchestrator())
+    monkeypatch.setattr(
+        "ktem.mcp.server.build_mcp_server", lambda app, user_id=None: server
+    )
+
+    toolbox = ba.build_toolbox(object(), 7)
+    published = asyncio.run(server.list_tools())
+
+    assert toolbox.names == tuple(tool.name for tool in published)
+    assert "fast_search" in toolbox.names
+
+
+def test_agent_runs_on_the_real_mcp_server(monkeypatch):
+    """Bout en bout : schémas du serveur, appel réel, résultat renvoyé au modèle."""
+    server = create_server(_SearchOrchestrator())
+    monkeypatch.setattr(
+        "ktem.mcp.server.build_mcp_server", lambda app, user_id=None: server
+    )
+    llm = ScriptedLLM(
+        [
+            {"tool_calls": [tool_call("settings", {})]},
+            {"text": "Catégories listées."},
+        ]
+    )
+    monkeypatch.setattr(ba.llms, "get", lambda name, default=None: llm)
+
+    pipeline = ba.AgentRapidePipeline.get_pipeline(SETTINGS, STATES)
+    chat, info, _ = collect(pipeline, "Quelles catégories puis-je demander ?")
+
+    published = [tool.name for tool in asyncio.run(server.list_tools())]
+    assert [tool["function"]["name"] for tool in llm.calls[0]["kwargs"]["tools"]] == (
+        published
+    )
+
+    payload = json.loads(llm.calls[1]["messages"][-1].text)
+    # deux vocabulaires distincts depuis la séparation des catégories : les
+    # valeurs admises par `category` d'un groupe, et les catégories SearXNG
+    assert payload["search_categories"]
+    assert payload["searxng_categories"]
+    assert chat.startswith("Catégories listées.")
+    assert "settings" in info
+
+
+def test_agent_calls_the_mcp_tool_then_answers(monkeypatch):
+    server = FakeServer({"fast_search": fake_result().model_dump_json()})
+    llm = ScriptedLLM(
+        [
+            {"tool_calls": [tool_call("fast_search", {"brief": "délai SearXNG"})]},
+            {"text": "Le délai par défaut est de 8 s [w1]."},
+        ]
+    )
+    toolbox = install(monkeypatch, server, llm)
+
+    pipeline = ba.AgentRapidePipeline.get_pipeline(SETTINGS, STATES)
+    chat, info, _ = collect(pipeline)
+
+    # la surface transmise au modèle est celle du serveur, ni plus ni moins
+    first = llm.calls[0]["kwargs"]
+    assert [tool["function"]["name"] for tool in first["tools"]] == list(toolbox.names)
+    assert first["tools_pydantic"] == first["tools"]
+    for tool in first["tools"]:
+        assert tool["type"] == "function"
+        assert tool["function"]["parameters"]
+
+    # aucun contexte n'est injecté : le prompt ne porte que la consigne
+    system = llm.calls[0]["messages"][0].text
+    assert "MCP tools" in system
+    assert "<context>" not in system
+    assert "Answer in French" in system
+
+    # l'outil est appelé avec les arguments du modèle
+    assert server.records == [("fast_search", {"brief": "délai SearXNG"})]
+
+    # le résultat revient au modèle comme message `tool` du même appel
+    second = llm.calls[1]["messages"]
+    assert isinstance(second[-1], ToolMessage)
+    assert second[-1].tool_call_id == "c1"
+    assert json.loads(second[-1].text)["answer"].startswith("Le délai")
+    echoed = second[-2].additional_kwargs["tool_calls"][0]
+    assert echoed["function"]["name"] == "fast_search"
+
+    assert chat.startswith("Le délai par défaut est de 8 s")
+    assert "1 MCP tool call(s)" in chat
+    assert "fast_search" in info
+    assert "https://example.org/searxng" in info
+    assert "Claims" not in info  # l'agent rapide reste concis
+
+
+def test_deep_agent_shows_claims_and_trace(monkeypatch):
+    server = FakeServer({"deep_brained_search": fake_result().model_dump_json()})
+    llm = ScriptedLLM(
+        [
+            {"tool_calls": [tool_call("deep_brained_search", {"brief": "délai"})]},
+            {"text": "Réponse profonde."},
+        ]
+    )
+    install(monkeypatch, server, llm)
+
+    pipeline = ba.AgentRechercheProfondePipeline.get_pipeline(SETTINGS, STATES)
+    chat, info, _ = collect(pipeline)
+
+    assert chat.startswith("Réponse profonde.")
+    assert "Claims" in info
+    assert "Missing information" in info
+    assert "Trace" in info
+    assert "abc123" in info
+
+
+def test_agent_answers_without_calling_a_tool(monkeypatch):
+    server = FakeServer()
+    llm = ScriptedLLM([{"text": "Bonjour !"}])
+    install(monkeypatch, server, llm)
+
+    pipeline = ba.AgentRapidePipeline.get_pipeline(SETTINGS, STATES)
+    chat, info, _ = collect(pipeline, "bonjour")
+
+    assert server.records == []
+    assert chat == "Bonjour !"  # pas de pied « appels d'outils » sans appel
+    assert "No tool call" in info
+
+
+def test_tool_errors_are_returned_to_the_model(monkeypatch):
+    server = FakeServer()  # aucun outil connu : tout appel échoue
+    llm = ScriptedLLM(
+        [
+            {"tool_calls": [tool_call("does_not_exist", {})]},
+            {"text": "Je n'ai pas pu interroger cet outil."},
+        ]
+    )
+    install(monkeypatch, server, llm)
+
+    pipeline = ba.AgentRapidePipeline.get_pipeline(SETTINGS, STATES)
+    chat, info, _ = collect(pipeline)
+
+    assert "Unknown tool" in info
+    assert "Tool error" in info
+    assert "Unknown tool" in llm.calls[1]["messages"][-1].text
+    assert chat.startswith("Je n'ai pas pu interroger cet outil.")
+
+
+def test_model_without_tool_support_is_an_explicit_error(monkeypatch):
+    server = FakeServer()
+    llm = ScriptedLLM([RuntimeError("tools are not supported by this model")])
+    install(monkeypatch, server, llm)
+
+    pipeline = ba.AgentRapidePipeline.get_pipeline(SETTINGS, STATES)
+    chat, info, _ = collect(pipeline)
+
+    assert chat.startswith("❌")
+    assert "tools are not supported" in chat
+    assert "function calling" in info
+    assert server.records == [], "aucun repli interne ne doit lancer une recherche"
+
+
+def test_empty_tool_selection_is_refused(monkeypatch):
+    server = FakeServer(specs=())
+    llm = ScriptedLLM([])
+    install(monkeypatch, server, llm, specs=())
+
+    pipeline = ba.AgentRapidePipeline.get_pipeline(SETTINGS, STATES)
+    chat, _, _ = collect(pipeline)
+
+    assert chat.startswith("❌")
+    assert "No MCP tool is exposed" in chat
+    assert llm.calls == []
+
+
+def test_normalise_tool_calls_accepts_both_formats():
+    calls = ba.normalise_tool_calls(
+        [
+            {
+                "id": "a",
+                "function": {"name": "fast_search", "arguments": '{"brief": "b"}'},
+            },
+            {"name": "rag_search", "args": {"query": "q"}, "id": "b"},
+            {"id": "c"},  # sans nom : ignoré
+        ]
+    )
+
+    assert [call.name for call in calls] == ["fast_search", "rag_search"]
+    assert calls[0].arguments == {"brief": "b"}
+    assert calls[1].arguments == {"query": "q"}
+    assert calls[0].raw == {
+        "id": "a",
+        "type": "function",
+        "function": {"name": "fast_search", "arguments": '{"brief": "b"}'},
+    }
+
+
+def test_llm_tool_turn_binds_tools_and_releases_them_at_the_end():
+    class SpyLLM:
+        def __init__(self) -> None:
+            self.kwargs: list[dict] = []
+
+        def __call__(self, messages, **kwargs):
+            self.kwargs.append(kwargs)
+            return LLMInterface(content="ok", additional_kwargs={})
+
+    spy = SpyLLM()
+    tools = [{"type": "function", "function": {"name": "fast_search"}}]
+
+    text, calls = ba.llm_tool_turn(spy, [], tools)
+    assert spy.kwargs[0]["tools"] == tools
+    assert spy.kwargs[0]["tool_choice"] == "auto"
+    assert spy.kwargs[0]["tools_pydantic"] == tools
+    assert (text, calls) == ("ok", [])
+
+    # dernier tour : plus d'outils liés, le modèle doit conclure
+    ba.llm_tool_turn(spy, [], [])
+    assert spy.kwargs[1] == {}
+
+
+def test_parse_search_result_ignores_other_payloads():
+    assert ba.parse_search_result(fake_result().model_dump_json()) is not None
+    assert ba.parse_search_result(json.dumps({"query": "x", "hits": []})) is None
+    assert ba.parse_search_result("pas du JSON") is None
+
+
+def test_optimizer_prompt_comes_from_the_repository():
+    prompt = ba.optimizer_system_prompt()
+
+    assert "optimization agent" in prompt.lower()
+    assert "MCP tools" in prompt
+    assert (
+        "<context>" not in prompt
+    ), "le prompt ne doit plus décrire un contexte injecté"
+    assert ba.project_root() is not None
+
+
+def test_each_agent_is_selectable_and_unique():
+    classes = (
+        ba.AgentRapidePipeline,
+        ba.AgentRechercheProfondePipeline,
+        ba.AgentOptimisationPipeline,
+    )
+    ids = [cls.get_info()["id"] for cls in classes]
+    assert ids == ["agent_rapide", "agent_recherche_profonde", "agent_optimisation"]
+    assert len(set(ids)) == 3
+    for cls in classes:
+        info = cls.get_info()
+        assert info["name"] and info["description"]
+        assert "." not in info["id"], "un identifiant sert de clé de réglage"
+        # seul le modèle est réglable : aucun réglage ne contourne la surface MCP
+        assert set(cls.get_user_settings()) == {"llm"}
+        pipeline = cls.get_pipeline(SETTINGS, STATES)
+        assert pipeline.app is STATES["app_ref"]
+        assert pipeline.user_id == 7
+
+
+def test_search_agents_name_their_preferred_tool():
+    fast = ba.AgentRapidePipeline.get_pipeline(SETTINGS, STATES)
+    deep = ba.AgentRechercheProfondePipeline.get_pipeline(SETTINGS, STATES)
+
+    assert "fast_search" in fast._system_prompt()
+    assert "deep_brained_search" in deep._system_prompt()
+    assert "settings" in fast._system_prompt()

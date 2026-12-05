@@ -1,0 +1,416 @@
+"""Budget de temps de ``fast_search`` : réponse avant la coupure du client.
+
+Ces tests couvrent trois défauts mesurés, tous dans le chemin « rapide » :
+
+- la deadline était attentiste : la première étape lente (SearXNG à 25 s de
+  délai, deux reprises) mangeait les 25 s, et la recherche rendait **zéro**
+  passage à l'échéance, précisément au moment où le client coupait ;
+- une branche interrompue faisait perdre l'autre (le RAG déjà prêt partait avec
+  la branche Web coupée) ;
+- une résolution DNS encore en vol à l'échéance retenait ``asyncio.run()`` :
+  ``asyncio.to_thread`` utilise le pool par défaut, que la fermeture de la
+  boucle attend. Mesuré 43 s pour une deadline de 25 s (25 s de pipeline + 18 s
+  de résolutions), d'où un ``fast_search`` au-delà des 30 s que coupent la
+  plupart des chatbots.
+
+Exécutables avec ``python -m unittest`` (depuis ``libs/brained_search``) ou
+pytest.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from brained_search import config as bs_config  # noqa: E402
+from brained_search import orchestrator as bs_orch  # noqa: E402
+from brained_search import scrape as bs_scrape  # noqa: E402
+from brained_search.models import SearchOptions, SearchRequest, WebQuery  # noqa: E402
+from brained_search.providers.base import SearchHit  # noqa: E402
+
+
+def _request(deadline_s: float = None, grouped: bool = True) -> SearchRequest:
+    if deadline_s is None:
+        deadline_s = bs_config.PROFILES["fast"]["deadline_s"]
+    return SearchRequest(
+        brief="état de l'art du RAG hybride pour un usage interne",
+        keyword_sets=[["RAG hybride"]],
+        web_queries=[WebQuery(keywords=["RAG hybride"])] if grouped else [],
+        sources=["web"],
+        profile="fast_search",
+        options=SearchOptions(deadline_s=deadline_s),
+    )
+
+
+def _profile_request(profile: str, deadline_s: float = None) -> SearchRequest:
+    """Requête d'un profil nommé, pour lire ses plafonds d'étape."""
+    return SearchRequest(
+        brief="état de l'art du RAG hybride pour un usage interne",
+        keyword_sets=[["RAG hybride"]],
+        sources=["web"],
+        profile=profile,
+        options=SearchOptions(deadline_s=deadline_s),
+    )
+
+
+def _hits() -> list[SearchHit]:
+    return [
+        SearchHit(
+            title=f"T{i}",
+            url=f"https://alpha{i}.example/page",
+            snippet="rag hybride",
+            engine="bing",
+        )
+        for i in range(4)
+    ]
+
+
+class StageCapsTests(unittest.TestCase):
+    """Les plafonds d'étape sont déclarés, lus et respectés."""
+
+    def test_fast_profile_caps_every_stage_inside_its_deadline(self):
+        fast = bs_config.PROFILES["fast"]
+        caps = fast["stage_caps"]
+        self.assertEqual(set(caps), {"search", "select", "scrape"})
+        self.assertLessEqual(
+            sum(caps.values()),
+            fast["deadline_s"],
+            "la somme des étapes doit tenir dans la deadline du profil",
+        )
+        # la deadline reste sous la coupure des clients (30 s), avec 1 s de marge
+        self.assertEqual(fast["deadline_s"], 29.0)
+        self.assertLessEqual(fast["deadline_s"], 29.0)
+
+    def test_balanced_and_deep_reserve_the_synthesis_time(self):
+        """§4.29 : sans plafond, l'étape Web prenait 56,8 s sur 75 et sum_LLM était coupé."""
+        for name in ("balanced", "extended"):
+            profile = bs_config.PROFILES[name]
+            self.assertEqual(
+                set(profile["stage_share"]), {"search", "select", "scrape"}
+            )
+            settings = bs_orch.effective_settings(
+                _profile_request(name), profile, bs_config.BrainedSearchConfig()
+            )
+            self.assertEqual(set(settings.stage_caps), {"search", "select", "scrape"})
+            spent = sum(settings.stage_caps.values())
+            self.assertLessEqual(
+                spent,
+                0.6 * profile["deadline_s"],
+                f"{name} : les étapes Web gardent la majorité de la deadline",
+            )
+            # la synthèse garde au moins 30 s : le modèle principal (ernie)
+            # en coûte 31 s sur un prompt réaliste (config.py)
+            self.assertGreaterEqual(profile["deadline_s"] - spent, 30.0, name)
+
+    def test_shares_follow_the_deadline_asked_by_the_caller(self):
+        """Une deadline plus large agrandit les étapes, pas la part de sum_LLM."""
+        settings = bs_orch.effective_settings(
+            _profile_request("balanced", deadline_s=100.0),
+            bs_config.PROFILES["balanced"],
+            bs_config.BrainedSearchConfig(),
+        )
+        self.assertEqual(settings.stage_caps["search"], 16.0)
+        self.assertEqual(settings.stage_caps["select"], 10.0)
+        self.assertEqual(settings.stage_caps["scrape"], 30.0)
+        self.assertGreaterEqual(100.0 - sum(settings.stage_caps.values()), 30.0)
+
+    def test_searxng_attempts_fit_in_the_search_share(self):
+        """8,5 s : une tentative par SearXNG tient dans la part de recherche."""
+        config = bs_config.BrainedSearchConfig()
+        self.assertEqual(config.searxng_timeout_s, 8.5)
+        self.assertEqual(config.searxng_max_retries, 1)
+        attempt = config.searxng_timeout_s + 0.7
+        settings = bs_orch.effective_settings(
+            _profile_request("balanced"),
+            bs_config.PROFILES["balanced"],
+            bs_config.BrainedSearchConfig(),
+        )
+        self.assertLess(attempt, settings.stage_caps["search"], "backoff compris")
+        # la reprise, elle, ne tient que dans le mou restant : à 8,5 s du client
+        # (17,7 s pour deux tentatives) le plafond d'étape la coupe, c'est le
+        # compromis assumé — le serveur rend ses résultats partiels à 4 s.
+        self.assertGreater(
+            config.searxng_timeout_s * (config.searxng_max_retries + 1) + 0.7,
+            settings.stage_caps["search"],
+        )
+
+    def test_caps_reach_the_effective_settings(self):
+        settings = bs_orch.effective_settings(
+            _request(), bs_config.PROFILES["fast"], bs_config.BrainedSearchConfig()
+        )
+        self.assertEqual(
+            settings.stage_caps, {"search": 10.5, "select": 7.5, "scrape": 10.0}
+        )
+
+    def test_stage_budget_takes_the_smallest_of_cap_and_remaining_time(self):
+        settings = bs_orch.effective_settings(
+            _request(), bs_config.PROFILES["fast"], bs_config.BrainedSearchConfig()
+        )
+        budget = bs_orch.UnifiedSearchOrchestrator._stage_budget
+        self.assertEqual(budget(settings, "search", lambda: 29.0), 10.5)
+        # moins de temps restant que le plafond : le restant gagne
+        self.assertEqual(budget(settings, "search", lambda: 2.0), 2.0)
+        # étape sans plafond : tout le temps restant (comportement historique)
+        self.assertEqual(budget(settings, "rerank", lambda: 12.0), 12.0)
+
+
+class SlowStageTests(unittest.IsolatedAsyncioTestCase):
+    """Un fournisseur ou une page lente ne consomme plus la deadline entière."""
+
+    def _config(self, provider) -> bs_config.BrainedSearchConfig:
+        config = bs_config.BrainedSearchConfig(search_provider=provider)
+        config.rag_backend = None
+        config.llm2 = None
+        config.langsearch_api_key = ""
+        return config
+
+    async def test_slow_search_is_cut_and_the_reason_is_named(self):
+        class _HangingProvider:
+            name = "lent"
+
+            async def search(self, query, **kwargs):
+                await asyncio.sleep(30)
+                return _hits()
+
+        async def fake_scrape(urls, **kwargs):
+            return ([], [])
+
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(self._config(_HangingProvider()))
+        start = time.monotonic()
+        with mock.patch.object(bs_orch, "scrape_urls", fake_scrape):
+            result = await orchestrator.research_raw(_request())
+        elapsed = time.monotonic() - start
+        cap = bs_config.PROFILES["fast"]["stage_caps"]["search"]
+        self.assertLess(
+            elapsed,
+            cap + 1.5,
+            f"recherche coupée au plafond de l'étape ({cap} s), pas à la deadline",
+        )
+        messages = [f"{e.target}: {e.error}" for e in result.partial_errors]
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("interrompue", messages[0])
+        self.assertIn("lent", messages[0])
+
+    async def test_completed_branch_survives_a_cut_web_branch(self):
+        """Le RAG déjà prêt ne part plus avec la branche Web interrompue."""
+
+        class _Rag:
+            def search(self, query, *, collections=None, top_k=10, mode="hybrid"):
+                return [
+                    bs_orch.RAGHit(
+                        doc_id="d1",
+                        text=f"passage interne pour {query}",
+                        score=0.9,
+                        file_name="notes.md",
+                        page_label=1,
+                        metadata={},
+                    )
+                ]
+
+        class _HangingProvider:
+            name = "lent"
+
+            async def search(self, query, **kwargs):
+                await asyncio.sleep(30)
+                return _hits()
+
+        config = self._config(_HangingProvider())
+        config.rag_backend = _Rag()
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
+        request = _request(deadline_s=2.0)
+        request.sources = ["rag", "web"]
+        request.web_queries = []
+
+        start = time.monotonic()
+        result = await orchestrator.research_raw(request)
+        self.assertLess(time.monotonic() - start, 4.0)
+        self.assertTrue(
+            [p for p in result.passages if p.kind == "rag"],
+            "les passages RAG terminés doivent être rendus",
+        )
+        stages = {e.target for e in result.partial_errors if e.stage == "retrieval"}
+        self.assertEqual(stages, {"web"})
+
+    async def test_scrape_budget_stops_the_wave_and_keeps_fetched_pages(self):
+        pages = {"https://a.example/1": "x" * 800}
+
+        async def fake_fetch(url, **kwargs):
+            if url in pages:
+                return "t", pages[url], None
+            await asyncio.sleep(30)
+            return "t", "y" * 800, None
+
+        start = time.monotonic()
+        with mock.patch.object(bs_scrape, "extract_page_content", fake_fetch):
+            passages, errors = await bs_scrape.scrape_urls(
+                ["https://a.example/1", "https://b.example/2"], budget_s=0.4
+            )
+        self.assertLess(time.monotonic() - start, 2.0)
+        self.assertEqual([p["url"] for p in passages], ["https://a.example/1"])
+        self.assertEqual([e["url"] for e in errors], ["https://b.example/2"])
+        self.assertIn("budget de scraping dépassé", errors[0]["error"])
+
+
+class LoopShutdownTests(unittest.TestCase):
+    """Une résolution DNS en vol ne retient plus la fin de ``asyncio.run()``."""
+
+    def test_pending_resolution_does_not_delay_asyncio_run(self):
+        def slow_resolve(url, **kwargs):
+            time.sleep(3)
+            return ("93.184.216.34",)
+
+        async def go():
+            # la résolution est abandonnée à l'échéance, comme au deadline d'une
+            # recherche, mais son thread tourne encore
+            with self.assertRaises(asyncio.TimeoutError):
+                await asyncio.wait_for(
+                    bs_scrape._resolve_public_ips("https://slow.example/p"), 0.05
+                )
+
+        with mock.patch.object(bs_scrape, "resolve_public_ips", slow_resolve):
+            start = time.monotonic()
+            asyncio.run(go())
+            elapsed = time.monotonic() - start
+
+        self.assertLess(
+            elapsed,
+            1.0,
+            "asyncio.run() a attendu le thread de résolution (pool par défaut)",
+        )
+
+
+class ParseOffloadTests(unittest.IsolatedAsyncioTestCase):
+    """L'extraction du texte ne bloque plus la boucle (les trois profils).
+
+    Trafilatura est du calcul pur : exécuté dans la coroutine, il immobilisait
+    la boucle et les autres pages du même scraping n'avançaient plus (ni
+    téléchargement ni lecture). Le scraping devenait séquentiel sans que rien ne
+    le signale — sur ``brained_search`` et ``deep_brained_search`` (8 à 15
+    pages), c'est du temps perdu sans aucune perte de qualité en échange.
+    """
+
+    async def test_pages_are_fetched_and_parsed_in_parallel(self):
+        urls = [f"https://ex{i}.example/p" for i in range(4)]
+
+        async def fake_fetch_page(url, **kwargs):
+            return f"<html><title>{url}</title><p>{'x' * 600}</p></html>"
+
+        def slow_extract(html, url):
+            time.sleep(0.3)  # extraction Trafilatura simulée
+            return "x" * 600, None
+
+        with mock.patch.object(bs_scrape, "fetch_page", fake_fetch_page), \
+             mock.patch.object(bs_scrape, "extract_main_content", slow_extract):
+            start = time.monotonic()
+            passages, errors = await bs_scrape.scrape_urls(
+                urls, respect_robots=False, use_jina_fallback=False, use_cache=False
+            )
+        elapsed = time.monotonic() - start
+
+        self.assertEqual(len(passages), 4, errors)
+        # 4 extractions de 0,3 s : 1,2 s si elles bloquaient la boucle l'une
+        # après l'autre, ~0,6 s avec deux fils de calcul
+        self.assertLess(
+            elapsed,
+            0.95,
+            "les extractions se sont sérialisées : la boucle était bloquée",
+        )
+
+
+class PartialSearchHitsTests(unittest.IsolatedAsyncioTestCase):
+    """Un hit déjà reçu n'est plus jeté par la coupure du quota d'étape.
+
+    Comportement avant la correction (mesuré sur `fast_search`, deadline 12 s) :
+    l'étape `search` était annulée à son quota, ses hits abandonnés, et la
+    réponse sortait **sans aucun passage** alors que des URL existaient.
+    Option A (§4.16) : le fournisseur publie son tampon ``last_partial_hits``
+    et l'orchestrateur récupère ce tampon au moment d'annuler.
+    """
+
+    def _config(self, provider) -> bs_config.BrainedSearchConfig:
+        config = bs_config.BrainedSearchConfig(search_provider=provider)
+        config.rag_backend = None
+        config.llm2 = None
+        config.langsearch_api_key = ""
+        return config
+
+    async def test_hits_rendered_before_the_cut_are_kept(self):
+        called = {"scrape": []}
+        saved = _hits()
+
+        class _ProviderThatAnswersThenHangs:
+            """Rend ses hits dans son tampon, puis ne se termine jamais."""
+
+            name = "lent-mais-parlant"
+
+            def __init__(self):
+                self.last_partial_hits = []
+
+            async def search(self, query, **kwargs):
+                self.last_partial_hits = list(saved)
+                await asyncio.sleep(60)
+                return list(saved)
+
+        async def fake_scrape(urls, **kwargs):
+            called["scrape"].append(list(urls))
+            return ([], [])
+
+        provider = _ProviderThatAnswersThenHangs()
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(self._config(provider))
+        request = _request()
+        request.options.deadline_s = 15.0
+        with mock.patch.object(bs_orch, "scrape_urls", fake_scrape), \
+             mock.patch.dict(bs_config.PROFILES["fast"]["stage_caps"],
+                             {"search": 0.3}):
+            result = await orchestrator.research_raw(request)
+
+        # la coupure est toujours signalée, et dit combien de hits survivent
+        messages = [f"{e.stage}: {e.error}" for e in result.partial_errors]
+        self.assertTrue(
+            any(e.stage == "web_search" and "interrompue" in (e.error or "")
+                for e in result.partial_errors),
+            messages,
+        )
+        salvaged = [e for e in result.partial_errors if e.stage == "web_search"]
+        self.assertIn("conservé", salvaged[0].error)
+        # les hits récupérés partent bien au scraping (donc vers des passages)
+        scraped = [u for urls in called["scrape"] for u in urls]
+        self.assertTrue(scraped, "les hits récupérés n'ont pas atteint le scraping")
+        self.assertTrue(
+            any(h.url in scraped for h in saved),
+            f"aucune URL d'origine retrouvée dans {scraped}",
+        )
+
+    async def test_a_silent_provider_still_reports_the_cut(self):
+        """Sans aucun hit reçu, le motif reste nu (rien à conserver)."""
+
+        class _MuteProvider:
+            name = "muet"
+            last_partial_hits: list = []
+
+            async def search(self, query, **kwargs):
+                await asyncio.sleep(60)
+                return []
+
+        async def fake_scrape(urls, **kwargs):
+            return ([], [])
+
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(
+            self._config(_MuteProvider())
+        )
+        request = _request()
+        request.options.deadline_s = 15.0
+        with mock.patch.object(bs_orch, "scrape_urls", fake_scrape), \
+             mock.patch.dict(bs_config.PROFILES["fast"]["stage_caps"],
+                             {"search": 0.3}):
+            result = await orchestrator.research_raw(request)
+
+        cut = [e for e in result.partial_errors if e.stage == "web_search"]
+        self.assertTrue(cut and "interrompue" in cut[0].error)
+        self.assertNotIn("conservé", cut[0].error)

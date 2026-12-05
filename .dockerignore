@@ -1,0 +1,34 @@
+# Contexte de construction minimal : ce qui n'est pas copié n'est ni envoyé au
+# démon Docker ni téléchargé. Le `.venv` local (plusieurs Go) et les caches des
+# outils de développement n'ont rien à faire dans l'image : `uv sync` recrée
+# l'environnement dans l'étage `deps`.
+.venv/
+env/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+node_modules/
+
+# état local et secrets : le conteneur reçoit sa configuration par
+# l'environnement (docker-compose), jamais par un .env copié dans l'image
+ktem_app_data/
+.env
+
+# outils et artefacts de développement
+.github/
+.git/
+.pre-commit-config.yaml
+.commitlintrc
+.gitignore
+.gitattributes
+README.md
+*.zip
+*.sh
+
+# exceptions : entrypoint et scripts appelés pendant la construction (les
+# motifs `*.sh` ci-dessus ne portent que sur la racine du contexte)
+!/launch.sh
+!/scripts/*.sh

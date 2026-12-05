@@ -1,0 +1,185 @@
+# Pile de recherche unifiée Kotaemon (brained_search)
+#   docker compose up --build
+#
+# Services :
+#   kotaemon     : GUI Kotaemon modifiée (port 7861 par défaut, voir
+#                  KOTAEMON_PORT) + serveur MCP brained_search
+#                  (port interne 8765, streamable-http, index ktem + web)
+#   searxng      : métamoteur de recherche, appelé en HTTP, non modifié (AGPL-3.0)
+#   valkey       : cache de SearXNG et des résultats de recherche (BRAINED_CACHE_URL)
+#
+# Dégradation : si SearXNG tombe, la branche RAG continue de fonctionner.
+# Le serveur MCP vit dans le conteneur kotaemon : c'est le seul endroit où sont
+# chargés les index, les droits utilisateur et les modèles.
+
+services:
+  kotaemon:
+    # stage "full" explicite : sans target, Docker construirait le DERNIER
+    # stage du Dockerfile (ollama), qui embarque Ollama dans l'image.
+    #
+    # Les options ci-dessous allègent l'image pour cette pile (documents PDF +
+    # recherche web). Passez-les à true pour retrouver les capacités
+    # complètes de Kotaemon (conversions .doc/.docx/.xls, transcription audio,
+    # extraction figures/tableaux, index LightRAG) :
+    #   INSTALL_OFFICE=true INSTALL_AUDIO=true INSTALL_DOCLING=true \
+    #   INSTALL_LIGHTRAG=true docker compose build
+    build:
+      context: .
+      target: full
+      args:
+        INSTALL_OFFICE: ${INSTALL_OFFICE:-false}
+        INSTALL_AUDIO: ${INSTALL_AUDIO:-false}
+        INSTALL_DOCLING: ${INSTALL_DOCLING:-false}
+        INSTALL_LIGHTRAG: ${INSTALL_LIGHTRAG:-false}
+    environment:
+      SEARXNG_URL: http://searxng:8080
+      # 25 s : laisse à SearXNG le temps de rendre ses résultats partiels
+      # (outgoing.max_request_timeout: 20 dans searxng/settings.yml)
+      SEARXNG_TIMEOUT_S: "25"
+      JINA_API_KEY: ${JINA_API_KEY:-}
+      BRAINED_LLM1_NAME: ${BRAINED_LLM1_NAME:-}
+      BRAINED_LLM2_NAME: ${BRAINED_LLM2_NAME:-}
+      BRAINED_MCP_TOKEN: ${BRAINED_MCP_TOKEN:-}
+      # utilisateur dont les droits s'appliquent aux appels MCP (un endpoint
+      # = un utilisateur) ; vide = token absent, l'endpoint ne démarre pas
+      BRAINED_MCP_USER: ${BRAINED_MCP_USER:-default}
+      BRAINED_MCP_HOST: 0.0.0.0
+      BRAINED_MCP_PORT: "8765"
+      # exposition tailnet (`tailscale serve`) : à activer côté hôte, pas ici —
+      # le conteneur n'a pas de tailscaled. Publiez 127.0.0.1:8765:8765 et
+      # laissez l'app hôte proxifier ce port (voir README.fr.md).
+      # outils exposés (défaut : tous) : brained_search, deep_brained_search,
+      # fast_search, rag_search, list_collections, settings,
+      # get_source
+      BRAINED_MCP_TOOLS: ${BRAINED_MCP_TOOLS:-}
+      BRAINED_CACHE_URL: ${BRAINED_CACHE_URL:-redis://valkey:6379/1}
+      # scraping, SearXNG et délais : voir .env.example (préfixe BRAINED_)
+      # recherche web : moteurs interrogés par défaut quand la requête n'en
+      # nomme aucun (searxng/settings.yml charge tout le catalogue, un moteur
+      # nommé dans la requête l'emporte), filtrage adulte désactivé
+      BRAINED_SEARXNG_ENGINES: ${BRAINED_SEARXNG_ENGINES:-brave,duckduckgo,google,startpage}
+      BRAINED_SEARXNG_CATEGORIES: ${BRAINED_SEARXNG_CATEGORIES:-general}
+      BRAINED_SEARXNG_SAFESEARCH: ${BRAINED_SEARXNG_SAFESEARCH:-0}
+      BRAINED_SEARXNG_MAX_CONCURRENCY: ${BRAINED_SEARXNG_MAX_CONCURRENCY:-4}
+      # second fournisseur web : interrogation en parallèle de SearXNG, les
+      # résultats des deux sont fusionnés avant la présélection LLM2. Sans
+      # clé, la recherche LangSearch est simplement ignorée.
+      LANGSEARCH_API_KEY: ${LANGSEARCH_API_KEY:-}
+      BRAINED_LANGSEARCH_ENABLED: ${BRAINED_LANGSEARCH_ENABLED:-true}
+      BRAINED_LANGSEARCH_COUNT: ${BRAINED_LANGSEARCH_COUNT:-0}
+      BRAINED_LANGSEARCH_TIMEOUT_S: ${BRAINED_LANGSEARCH_TIMEOUT_S:-10}
+      BRAINED_LANGSEARCH_FRESHNESS: ${BRAINED_LANGSEARCH_FRESHNESS:-}
+      BRAINED_MAX_PAGE_BYTES: ${BRAINED_MAX_PAGE_BYTES:-2000000}
+      BRAINED_PAGE_TIMEOUT_S: ${BRAINED_PAGE_TIMEOUT_S:-10}
+      BRAINED_JINA_FALLBACK: ${BRAINED_JINA_FALLBACK:-true}
+      BRAINED_LLM1_TIMEOUT_S: ${BRAINED_LLM1_TIMEOUT_S:-60}
+      BRAINED_LLM2_TIMEOUT_S: ${BRAINED_LLM2_TIMEOUT_S:-15}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_API_BASE: ${DEEPSEEK_API_BASE:-https://api.deepseek.com/v1}
+      DEEPSEEK_CHAT_MODEL: ${DEEPSEEK_CHAT_MODEL:-deepseek-chat}
+      ZAI_API_KEY: ${ZAI_API_KEY:-}
+      ZAI_CHAT_MODEL: ${ZAI_CHAT_MODEL:-glm-4.6}
+      MOONSHOT_API_KEY: ${MOONSHOT_API_KEY:-}
+      KIMI_CHAT_MODEL: ${KIMI_CHAT_MODEL:-kimi-k2-0905-preview}
+      LLMGATEWAY_API_KEY: ${LLMGATEWAY_API_KEY:-}
+      LLMGATEWAY_API_BASE: ${LLMGATEWAY_API_BASE:-https://api.llmgateway.io/v1}
+      LLMGATEWAY_CHAT_MODEL: ${LLMGATEWAY_CHAT_MODEL:-deepseek-v4.1-flash}
+      LLMGATEWAY_EMBEDDINGS_MODEL: ${LLMGATEWAY_EMBEDDINGS_MODEL:-text-embedding-3-small}
+      # Ollama Cloud (https://ollama.com/v1) : modèles hébergés, distinct de
+      # l'Ollama local (KH_OLLAMA_URL / LOCAL_MODEL)
+      OLLAMA_API_KEY: ${OLLAMA_API_KEY:-}
+      OLLAMA_API_BASE: ${OLLAMA_API_BASE:-https://ollama.com/v1}
+      OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-gpt-oss:20b}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_API_BASE: ${OPENROUTER_API_BASE:-https://openrouter.ai/api/v1}
+      # avec OPENROUTER_API_KEY, Nemotron (OpenRouter) devient embedding et
+      # reranker par défaut ; le seul LLM OpenRouter exposé est ernie-5.5-flash
+      OPENROUTER_FLASH_MODEL: ${OPENROUTER_FLASH_MODEL:-baidu/ernie-5.5-flash-preview:free}
+      OPENROUTER_EMBEDDINGS_MODEL: ${OPENROUTER_EMBEDDINGS_MODEL:-nvidia/nemotron-3.5-embed-1b:free}
+      OPENROUTER_RERANK_MODEL: ${OPENROUTER_RERANK_MODEL:-nvidia/nemotron-3.5-rerank-8b:free}
+      GRADIO_SERVER_NAME: 0.0.0.0
+      # nom affiché dans l'interface (onglet, connexion, chat)
+      KH_APP_NAME: "${KH_APP_NAME:-Brained Search}"
+      # Port d'écoute de la GUI dans le conteneur : 7861 par défaut pour ne pas
+      # entrer en conflit avec un autre Kotaemon (image d'origine sur 7860).
+      GRADIO_SERVER_PORT: ${KOTAEMON_PORT:-7861}
+    ports:
+      # même port côté hôte et côté conteneur : un seul réglage à changer
+      - "${KOTAEMON_PORT:-7861}:${KOTAEMON_PORT:-7861}"
+    volumes:
+      # flowsettings.py place les données dans /app/ktem_app_data
+      # (KH_APP_DATA_DIR) : monter un autre chemin laissait la base SQLite, le
+      # docstore et le vectorstore hors du volume, donc perdus à chaque
+      # reconstruction de l'image.
+      - kotaemon_app_data:/app/ktem_app_data
+    # Le port MCP n'est PAS publié sur l'hôte : le serveur exige de toute
+    # façon un bearer token (BRAINED_MCP_TOKEN) et n'écoute que dans le
+    # réseau compose. Pour y accéder depuis l'hôte, publiez explicitement
+    # "127.0.0.1:8765:8765" en connaissance de cause.
+    expose:
+      - "8765"
+    depends_on:
+      searxng:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    restart: unless-stopped
+
+  searxng:
+    # Version figée : `latest` casse la pile sans prévenir (renommage de
+    # moteurs, de variables SEARXNG_*, catalogue reconstruit dans /config,
+    # format JSON d'un moteur qui change). Le tag est une version datée que
+    # SearXNG ne réécrit pas ; digest d'index correspondant (multi-arch
+    # amd64 / arm64 / armv7) :
+    #   sha256:c750ee1d859b26d3aeae51c07f6a48c3a0bfbaa9195d71a18b258862d88c4c3c
+    # c'est l'image que pointait `latest` au moment du figeage (2026-11-06).
+    # Sans Docker, install.sh télécharge l'archive source du même commit
+    # (ac11e14c5… : voir SEARXNG_COMMIT) : les deux chemins d'installation
+    # doivent rester sur la même version.
+    # Montée de version : changer le tag, puis vérifier le démarrage et le
+    # format JSON avant de garder la nouvelle version :
+    #   docker compose up -d searxng
+    #   scripts/init_stack.sh          # teste search?format=json dans le conteneur
+    # En cas de régression, revenir au tag précédent : le retour arrière est
+    # immédiat, seul /etc/searxng (volume ./searxng) est conservé.
+    image: searxng/searxng:2026.11.6-ac11e14c5
+    volumes:
+      - ./searxng:/etc/searxng:rw
+    # SearXNG n'est pas publié sur l'hôte (expose interne uniquement) :
+    # SEARXNG_BASE_URL est laissé non défini, SearXNG l'infère de la requête.
+    # Si vous publiez SearXNG, définissez ici son URL publique.
+    environment:
+      SEARXNG_BASE_URL: ${SEARXNG_PUBLIC_URL:-http://searxng:8080/}
+    depends_on:
+      valkey:
+        condition: service_healthy
+    restart: unless-stopped
+    # en prod, ne publiez pas 8080 publiquement : SearXNG reste interne
+    expose:
+      - "8080"
+    healthcheck:
+      # échoue si la clé secrète par défaut est encore présente (la pile ne
+      # doit pas démarrer avec CHANGE_ME_INIT_STACK) ; /healthz est indépendant
+      # des moteurs amont (pas de captcha) : un test sur /search bloquerait
+      # kotaemon sur un moteur muet.
+      test: ["CMD-SHELL", "grep -q CHANGE_ME_INIT_STACK /etc/searxng/settings.yml && exit 1; wget -qO /dev/null http://localhost:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    command: valkey-server --save 60 1 --loglevel warning
+    volumes:
+      - valkey_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  kotaemon_app_data:
+  valkey_data:

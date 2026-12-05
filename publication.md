@@ -1,0 +1,200 @@
+# publication.md — sauvegardes, jetons, publication GitHub
+
+Complément de [`1.md`](1.md) §8.7 : à lire avant toute publication, ou quand il
+faut retrouver où est un jeton. Les numéros de section sont ceux de `1.md`.
+
+| § | Sujet |
+|---|---|
+| §4.26 | nouveau dépôt GitHub : un commit racine, sans l'historique local |
+| §8.7 | où stocker les jetons (jamais dans le dépôt) |
+
+Retour : [`1.md`](1.md) · [`fournisseurs-web.md`](fournisseurs-web.md) ·
+[`mcp.md`](mcp.md) · [`diagnostics.md`](diagnostics.md)
+
+---
+
+## 4.26 Nouveau dépôt GitHub : un commit racine, sans l'historique local
+
+Le dépôt `github.com/Cernunnos235/brained-search` a été **supprimé puis
+recréé** par l'utilisateur, pour repartir d'un dépôt propre. La publication est
+donc préparée autrement que les fois précédentes : **l'historique local n'est
+pas publié du tout**.
+
+**Pourquoi.** L'historique local compte 44 commits et, depuis `ee115d7`,
+`AGENTS.md` y est suivi avec un jeton GitHub en clair (§8.7). Un dépôt neuf
+était l'occasion de ne pas traîner ce passé : la branche publiée est un commit
+**racine** (aucun parent), donc le jeton n'existe ni dans l'arbre publié ni dans
+un objet publié.
+
+**Ce qui est publié.** Branche locale `publication-github`, commit **`d454048`**
+(« Publication initiale de Brained Search ») :
+
+| Élément | Valeur |
+|---|---|
+| arbre source | `master` = `171fd5d` (494 fichiers) |
+| retiré | `AGENTS.md` (instructions locales + jeton) |
+| ajouté | bloc en fin de `.gitignore` : `AGENTS.md`, `github-token/`, `pannes.md`, `<MagicMock*` |
+| fichiers publiés | **493** |
+| `docs/images/` | **publié** (24 images, 13 Mo) — c'est un changement : les publications précédentes l'excluaient, or `README.md:14` et `README.fr.md:14` affichent `docs/images/preview.png` |
+| total arbre | 21 Mo |
+
+`git diff --stat master publication-github` ne rend donc que **deux lignes**
+(`.gitignore` +10, `AGENTS.md` −3) : le contenu publié est, au fichier près,
+celui de `master`.
+
+**Ce que contient le dépôt distant.** Un seul commit, `6f69978` « Initial
+commit », créé par GitHub à la création du dépôt (`LICENSE` seul, 21 lignes).
+Le push est donc une mise à jour **forcée** — la branche publiée n'a aucun
+parent commun avec lui. Vérifié en `--dry-run` :
+
+```
+ + 6f69978...d454048 publication-github -> main (forced update)
+```
+
+**Authentification.** Le jeton d'`AGENTS.md` (révoqué le 2026-12-02) est
+remplacé par celui de `github-token/github-token`, **valide** :
+`GET https://api.github.com/user` → `200`. Il n'est jamais mis sur une ligne de
+commande : le helper de credential est éphémère et lit le fichier (§8.7).
+
+Commande de publication (à exécuter depuis la racine du dépôt) :
+
+```bash
+git -c credential.helper='!f(){ echo username=Cernunnos235; echo "password=$(cat github-token/github-token)"; }; f' push --force-with-lease github publication-github:main
+```
+
+Sur une ligne, `credential.helper` éphémère : rien n'est écrit sur disque et le
+jeton n'apparaît pas dans la ligne de commande (elle lit le fichier). La même
+commande est recopiée dans `AGENTS.md` (section « Publication GitHub »), qui
+n'est jamais publié.
+
+Puis, pour ne pas republier le jeton par accident, `github-token/` et
+`AGENTS.md` restent hors de `git ls-files` côté branche publiée, et `master`
+continue de ne jamais être poussé tel quel.
+
+**État de `master`.** Seul `4.md` bouge, dans un commit posé sur `171fd5d` :
+l'arbre applicatif reste celui de `171fd5d` ; les six répertoires
+`<MagicMock name='create' …>/`, `github-token/` et `pannes.md` restent non
+suivis. **Aucune ligne de code applicatif n'a bougé dans cette passe**, donc
+aucune suite de tests n'a été relancée : les derniers chiffres mesurés restent
+**419 tests** `libs/brained_search` et **151/152** `libs/ktem` (§4.25).
+
+Cette section est commitée sur `master` **après** `d454048` : le `4.md` publié
+par ce commit est donc la révision précédente. Pour l'aligner, reconstruire la
+branche publiée depuis `master` (même procédé : `read-tree master`,
+`update-index --force-remove AGENTS.md`, bloc `.gitignore`, `commit-tree` sans
+parent).
+
+### Sauvegarde locale puis GitHub du 2026-12-04 (20ᵉ passe)
+
+| Étape | Résultat |
+|---|---|
+| sauvegarde locale | commit **`66d3601`** sur `master` — `mcp.md` §4.31 et sa ligne de renvoi dans `1.md` ; **aucun code applicatif touché**, suites non relancées (**436** `libs/brained_search`, **151/152** `libs/ktem`, chiffres de §4.29) |
+| branche publiée | `publication-github` reconstruite en commit **racine `259d2da`** depuis `master` `66d3601` : arbre de `master` moins `AGENTS.md` et `6.md`, plus le bloc d'exclusions de `.gitignore` — **499 fichiers**, 19,7 Mio de blobs |
+| push | `--force-with-lease github publication-github:main` → `+ 1c3d293...259d2da (forced update)` ; `refs/heads/main` distant vérifié à `259d2da` |
+
+`git diff --stat master publication-github` rend toujours **trois lignes**
+(`.gitignore` +12, `6.md` −259, `AGENTS.md` −3) : le contenu publié reste, au
+fichier près, celui de `master`.
+
+Deux constats de cette passe :
+
+- **Le push a pris ~45 min pour un pack de 12,9 Mio** (≈ 4-7 Kio/s, mesuré aussi hors de git :
+  `curl` sur `api.github.com` plafonne à 8 Kio/s). Un push coupé par un délai
+  d'attente n'est pas perdu mais n'aboutit pas : `git ls-remote github
+  refs/heads/main` reste l'ancien SHA tant que le `receive-pack` n'est pas
+  terminé. Relancer le push dans un processus de fond est donc la bonne façon de
+  faire ici, pas un appel borné à 2 minutes.
+- **`4.md` existe dans l'arbre de travail mais n'est suivi par personne** : c'est
+  la copie de l'archive `1+.md` restée après le découpage en cinq fichiers
+  (`abc6e61`), dont elle ne diffère que par 52 lignes d'en-tête (journal des
+  passes). Elle n'est ni commitée ni publiée ; `1+.md` reste l'archive de
+  référence.
+
+Ce paragraphe est commité sur `master` **après** `259d2da` : la révision publiée
+ne le contient pas, exactement comme le §4.26 ci-dessus. Pour l'aligner,
+reconstruire la branche publiée depuis `master` par le même procédé.
+
+### Sauvegarde locale puis GitHub du 2026-12-05 (21ᵉ passe)
+
+| Étape | Résultat |
+|---|---|
+| sauvegarde locale | commit **`1838a2e`** sur `master` — 24ᵉ passe : `fast_search` à 3 groupes (`max_keyword_sets` 2 → 3) et descriptions des trois outils de recherche réécrites, plus les tests et la doc qui vont avec ; suites relancées : **471** `libs/brained_search`, **180/181** `libs/ktem` (échec antérieur `test_optimizer_prompt_comes_from_the_repository`) |
+| branche publiée | `publication-github` reconstruite en commit **racine `c855ba6`** depuis `master` `1838a2e` : arbre de `master` moins `AGENTS.md`, `4.md`, `6.md` et `pannes.md`, plus le bloc d'exclusions de `.gitignore` — **511 fichiers**, 13,0 Mio de pack |
+| push | `--force-with-lease=refs/heads/main:259d2da… github publication-github:main` → `+ 259d2da...c855ba6 (forced update)` ; `refs/heads/main` distant vérifié à `c855ba6` |
+
+`git diff --stat master publication-github` rend **cinq lignes** (`.gitignore`
++12, `4.md` −3222, `6.md` −259, `AGENTS.md` −3, `pannes.md` −1) : le contenu
+publié reste, au fichier près, celui de `master`.
+
+Trois constats de cette passe :
+
+- **`4.md` est désormais suivi par `master`** (contrairement à ce qui est écrit
+  plus haut) : c'est la copie de travail de l'archive `1+.md`, enrichie du
+  journal des passes. Il reste **hors de la branche publiée**, comme `AGENTS.md`,
+  `6.md` et `pannes.md` : le retrait est explicite (`update-index
+  --force-remove`), pas une conséquence du `.gitignore`.
+- **Le push est passé en 67 Kio/s** (4 min 30 pour 13,0 Mio), contre 4-7 Kio/s
+  la veille : la lenteur du 2026-12-04 n'était pas une constante du réseau. Le
+  push est tout de même lancé en tâche de fond (`setsid nohup … >
+  /tmp/push_github.log`) puis surveillé par `git ls-remote`, seul juge de
+  l'arrivée du `receive-pack`.
+- **Le jeton n'est jamais sur la ligne de commande** : le helper éphémère lit
+  `github-token/github-token` (§8.7), et l'arbre publié a été vérifié sans
+  `AGENTS.md`, `github-token/`, `pannes.md`, `dsh-bundles/`, `4.md` ni `6.md`.
+
+Ce paragraphe est commité sur `master` **après** `c855ba6` : la révision publiée
+ne le contient pas. Pour l'aligner, reconstruire la branche publiée depuis
+`master` par le même procédé.
+
+## 8.7 Où stocker les jetons (jamais dans le dépôt)
+
+État constaté : le jeton GitHub est écrit en clair dans `AGENTS.md`, qui **est
+suivi par Git** (`git ls-files`), donc présent dans l'historique local depuis
+`ee115d7`. `.gitignore` ne protège que `.env` : il ne protège **pas** un fichier
+déjà suivi. Depuis la reconstruction du 2026-12-04 (§4.26), la branche
+`publication-github` n'embarque plus `AGENTS.md` du tout (ni jeton, ni
+instructions locales) : son arbre est celui de `master` moins `AGENTS.md`, plus
+les exclusions ajoutées à `.gitignore`, donc un push de cette branche ne publie
+pas le jeton — un push de `master` le publierait. Dans l'arbre de travail, la
+ligne de jeton n'est plus dans `AGENTS.md` : elle ne subsiste que dans les
+commits antérieurs (dont `171fd5d`).
+
+Emplacements corrects, tous **hors** de l'arbre de travail :
+
+| Mécanisme | Où le jeton atterrit | Remarque |
+|---|---|---|
+| `gh auth login` | `~/.config/gh/hosts.yml` (0600) | le plus simple, gère aussi `git push` |
+| `git config --global credential.helper store` | `~/.git-credentials` (0600) | écrit en clair, mais hors dépôt et hors historique |
+| `git credential-cache` | mémoire / socket temporaire | rien sur disque, expiration |
+| `~/.netrc` (`machine github.com login … password …`, 0600) | hors dépôt | lisible par `curl`, pas par `git` sans helper |
+| variable d'environnement au moment du push | nulle part | `GITHUB_TOKEN` + `credential.helper` éphémère |
+
+À l'inverse, ne jamais écrire un jeton dans : un fichier suivi (`AGENTS.md`,
+`README`, `PUBLIER-SUR-GITLAB.md` — supprimé pour cette raison), une ligne de
+commande shell (elle finit dans l'historique du shell et dans les transcriptions
+d'agent), ni dans `dsh-bundles/brained-search-mcp/cordis.patch.yml` s'il était un
+jour ajouté au dépôt (il contient le bearer MCP en clair et n'est aujourd'hui
+**pas** suivi : `git ls-files dsh-bundles` est vide).
+
+Pour publier malgré cela, deux voies : retirer le jeton d'`AGENTS.md` **et**
+réécrire l'historique (`ee115d7` en contient une copie), ou publier depuis une
+branche construite sans ce fichier, comme `publication-github`. Dans les deux cas,
+un jeton qui a circulé doit être **révoqué puis régénéré** sur GitHub
+(Settings → Developer settings → Personal access tokens).
+
+Constat du 2026-12-02 : le jeton d'`AGENTS.md` est **révoqué** — un push avec
+lui rend `remote: Invalid username or token. Password authentication is not
+supported for Git operations`. La publication GitHub est restée bloquée tant
+qu'aucun identifiant valide n'était installé.
+
+Constat du 2026-12-04 (dépôt recréé, §4.26) : le jeton de
+`github-token/github-token` **fonctionne** (`GET /repos/…` et `GET /user` →
+`200`) et le dépôt distant ne contient qu'un « Initial commit ». La branche
+locale `publication-github` est un **commit racine** (`d454048`, 493 fichiers),
+donc l'historique local — qui porte encore le jeton révoqué depuis `ee115d7` —
+n'est plus un obstacle : il n'est simplement pas publié. Attention : ce dépôt
+est **public**, donc le jeton d'`AGENTS.md` doit rester hors de `master` s'il
+est un jour poussé, et tout jeton qui a circulé doit être révoqué puis
+régénéré sur GitHub (Settings → Developer settings → Personal access tokens).
+
+---

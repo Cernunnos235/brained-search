@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools >= 61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "brained-search"
+version = "0.1.0"
+description = "Unified RAG + Web research engine for Kotaemon (brained_search MCP tool)"
+requires-python = ">=3.10"
+dependencies = [
+    "pydantic>=2.0,<2.11",
+    "httpx>=0.24",
+    # utilisé directement par scrape.py (pool épinglé anti DNS-rebinding) :
+    # API 1.x (aiter_stream, headers en liste de tuples, timeouts en extensions
+    # de la requête)
+    "httpcore>=1.0,<2",
+]
+
+[project.optional-dependencies]
+web = ["trafilatura>=1.6"]
+mcp = ["mcp>=1.0.0"]
+cache = ["redis>=5"]
+all = ["trafilatura>=1.6", "mcp>=1.0.0", "redis>=5"]
+
+[tool.setuptools.packages.find]
+include = ["brained_search*"]
