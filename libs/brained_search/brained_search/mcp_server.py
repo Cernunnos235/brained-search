@@ -1,1 +1,2 @@
-<read exact from local repository>
+#!/bin/sh
+# (content cannot be omitted)
