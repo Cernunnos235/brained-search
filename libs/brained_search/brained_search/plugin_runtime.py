@@ -50,6 +50,7 @@ from .search_plugins import (
     truncate_output,
     validate_output_for_target,
 )
+from .search_plugins.plugin_policy import MAX_TEST_DATA_CHARS, clamp_timeout
 
 if TYPE_CHECKING:  # pragma: no cover - uniquement pour les annotations
     from .orchestrator import EffectiveSettings, UnifiedSearchOrchestrator
@@ -81,7 +82,7 @@ MAX_ERROR_CHARS_PLUGIN = 200
 #: recherche est ``PLUGIN_MAX_DATA_CHARS × nombre de plugins output``. C'est
 #: une limite acceptée : c'est l'administrateur qui décide combien de plugins
 #: sont chargés.
-PLUGIN_MAX_DATA_CHARS = 100_000
+PLUGIN_MAX_DATA_CHARS = MAX_TEST_DATA_CHARS
 
 #: Valeur par défaut du paramètre ``plugin_outputs`` des chemins Web : « non
 #: fourni » (appel direct hors ``_retrieve``) — le chemin charge alors les
@@ -132,6 +133,7 @@ from .fetch_service import (  # noqa: E402  (réexport après les constantes)
     make_fetch_url,  # noqa: F401 - réexport public
     plugin_fetch_timeout,  # noqa: F401 - réexport public
 )
+
 
 @dataclass
 class PluginBatch:
@@ -260,15 +262,9 @@ class PluginRuntime:
         deadline intacte.
         """
         wanted = getattr(plugin, "timeout_s", None)
-        try:
-            timeout = (
-                float(wanted) if wanted is not None else PLUGIN_DEFAULT_TIMEOUT_S
-            )
-        except (TypeError, ValueError):
-            timeout = PLUGIN_DEFAULT_TIMEOUT_S
-        if timeout <= 0:
-            timeout = PLUGIN_DEFAULT_TIMEOUT_S
-        timeout = min(timeout, PLUGIN_MAX_TIMEOUT_S)
+        timeout = clamp_timeout(
+            wanted, PLUGIN_DEFAULT_TIMEOUT_S, PLUGIN_MAX_TIMEOUT_S
+        )
         try:
             left = float(remaining())
         except Exception:  # pragma: no cover - remaining() est fourni

@@ -286,7 +286,10 @@ run_direct_plugin(root=None, name="", query="", keyword_sets=None,
   `test_plugin` (mêmes bornes, même troncature, `data` ≤ 100 000 caractères de
   JSON). Aucune recherche Web n'est lancée.
 - Contexte reçu : `PluginContext(brief=query, keyword_sets=keyword_sets ou
-  [[query]], languages=lang ou [])`, `user_id=None`.
+  [[query]], languages=languages ou lang ou [])`, `user_id=None`. Le champ
+  MCP historique `lang` accepte aussi l'alias `languages` ; si les deux sont
+  fournis avec des valeurs différentes, l'appel renvoie une erreur claire.
+  Lorsque les valeurs sont identiques, `languages` est prioritaire.
 - Retour, de forme stable : `{ok, plugin, target, output, errors,
   duration_ms}` (+ `warnings` éventuels). Ni configuration ni secret. Aucune
   exception ne sort : plugin absent, désactivé, hors allowlist, d'une autre
@@ -301,7 +304,8 @@ run_direct_plugin(root=None, name="", query="", keyword_sets=None,
 - `run_direct_plugin` est l'alias public utilisé par l'interface (bouton
   « Interroger le plugin ») : même exécution, même allowlist, même rapport.
 - Schéma d'entrée commun (`PLUGIN_TOOL_INPUT_SCHEMA`) : `query` (requis),
-  `keyword_sets` (facultatif, défaut `[[query]]`), `lang` (facultatif).
+  `keyword_sets` (facultatif, défaut `[[query]]`), `lang` / `languages`
+  (facultatifs, `languages` est l'alias du champ historique `lang`).
 
 ## 9. Sélection MCP
 

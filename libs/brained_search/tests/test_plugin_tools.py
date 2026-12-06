@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from brained_search import plugin_tools as tools  # noqa: E402
 from brained_search import search_plugins as sp  # noqa: E402
 from brained_search.config import BrainedSearchConfig  # noqa: E402
+from brained_search.search_plugins.plugin_policy import clamp_timeout  # noqa: E402
 
 OUTPUT_PLUGIN = '''
 from brained_search.search_plugins import PluginOutput
@@ -177,6 +178,13 @@ class PluginToolsTestCase(unittest.TestCase):
 
 
 class ToolNameTests(PluginToolsTestCase):
+    def test_clamp_timeout_uses_default_and_caps_positive_values(self):
+        self.assertEqual(clamp_timeout("3", 5.0, 10.0), 3.0)
+        self.assertEqual(clamp_timeout(None, 5.0, 10.0), 5.0)
+        self.assertEqual(clamp_timeout("invalid", 5.0, 10.0), 5.0)
+        self.assertEqual(clamp_timeout(0, 5.0, 10.0), 5.0)
+        self.assertEqual(clamp_timeout(20, 5.0, 10.0), 10.0)
+
     def test_names_are_prefixed_and_parsed(self):
         self.assertEqual(tools.plugin_tool_name("demo"), "plugin_demo")
         self.assertEqual(tools.plugin_name_from_tool("plugin_demo"), "demo")
@@ -279,6 +287,7 @@ class ListingTests(PluginToolsTestCase):
         self.assertEqual(schema["required"], ["query"])
         self.assertIn("keyword_sets", schema["properties"])
         self.assertIn("lang", schema["properties"])
+        self.assertIn("languages", schema["properties"])
 
 
 class CallTests(PluginToolsTestCase):
@@ -603,6 +612,36 @@ class MCPServerTests(PluginToolsTestCase):
         self.assertTrue(payload["ok"], payload["errors"])
         self.assertEqual(payload["plugin"], "demo")
         self.assertEqual(payload["target"], "output")
+
+    def test_tool_call_accepts_languages_alias(self):
+        write_plugin(self.root, "demo")
+        self.allow(["demo"])
+        server = self._server()
+
+        result = asyncio.run(
+            server.call_tool("plugin_demo", {"query": "bonjour", "languages": ["fr"]})
+        )
+        payload = _payload_of(result)
+
+        self.assertTrue(payload["ok"], payload["errors"])
+        self.assertEqual(payload["output"]["data"]["langs"], ["fr"])
+
+    def test_tool_call_rejects_conflicting_language_aliases(self):
+        write_plugin(self.root, "demo")
+        self.allow(["demo"])
+        server = self._server()
+
+        result = asyncio.run(
+            server.call_tool(
+                "plugin_demo",
+                {"query": "bonjour", "lang": ["fr"], "languages": ["en"]},
+            )
+        )
+        payload = _payload_of(result)
+
+        self.assertFalse(payload["ok"])
+        self.assertIn("lang", payload["errors"][0])
+        self.assertIn("languages", payload["errors"][0])
 
     def test_tool_call_on_error_plugin_does_not_break_the_server(self):
         write_plugin(self.root, "casse", source=ERROR_PLUGIN.format(name="casse"))

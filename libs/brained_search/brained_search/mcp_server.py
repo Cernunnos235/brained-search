@@ -88,6 +88,7 @@ from typing import Callable, Iterable, Mapping, Optional
 
 from pydantic import Field
 
+from .cascade import DEFAULT_LLM_ATTEMPT_TIMEOUT_S, LLMCascade
 from .categories import (
     ANYSEARCH_CATEGORY_PARAMS,
     ANYSEARCH_CATEGORY_TAGS,
@@ -97,7 +98,6 @@ from .categories import (
     SEARCH_CATEGORIES,
     WebQuery,
 )
-from .cascade import DEFAULT_LLM_ATTEMPT_TIMEOUT_S, LLMCascade
 from .config import BrainedSearchConfig, normalize_quota_mode
 from .models import LLMFallback, SearchOptions, SearchRequest, SearchResult
 from .orchestrator import UnifiedSearchOrchestrator
@@ -107,7 +107,9 @@ from .provider_labels import normalize_provider, strip_provider_prefix
 from .providers.base import normalize_url
 from .providers.searxng import STANDARD_CATEGORIES, SearXNGProvider
 from .rag import RAGBackend, RAGHit
-from .scrape import is_safe_url, scrape_urls as scrape_pages
+from .scrape import is_safe_url
+from .scrape import scrape_urls as scrape_pages
+from .search_plugins.plugin_policy import PLUGIN_TOOL_PREFIX  # noqa: F401 - réexport public
 
 logger = logging.getLogger(__name__)
 
@@ -337,9 +339,7 @@ def parse_tools(value: str) -> Optional[set]:
     return names & set(ALL_TOOLS)
 
 
-#: Préfixe des outils MCP dynamiques (un par plugin de pipeline ``output``
-#: actif) : ``plugin_<name>``.
-PLUGIN_TOOL_PREFIX = "plugin_"
+#: ``PLUGIN_TOOL_PREFIX`` reste réexporté depuis ce module pour compatibilité.
 
 
 def plugin_tool_names(specs=None, root=None) -> list[str]:
@@ -376,18 +376,31 @@ def _register_plugin_tool(mcp, spec: dict, orchestrator, annotations) -> None:
         query: str,
         keyword_sets: Optional[list[list[str]]] = None,
         lang: Optional[list[str]] = None,
+        languages: Optional[list[str]] = None,
     ) -> dict:
         """Run the plugin once with the query and return its JSON output."""
+        if lang is not None and languages is not None and lang != languages:
+            return {
+                "ok": False,
+                "plugin": spec["plugin"],
+                "target": "output",
+                "output": None,
+                "errors": [
+                    "Fournissez `lang` ou `languages`, pas deux valeurs différentes."
+                ],
+                "duration_ms": 0.0,
+            }
+        effective_languages = languages if languages is not None else lang
         try:
             services = build_plugin_services(orchestrator)
-        except Exception as exc:  # pragma: no cover - orchestrateur minimal
-            logger.info("services de plugin indisponibles: %s", exc)
+        except Exception:  # pragma: no cover - orchestrateur minimal
+            logger.warning("services de plugin indisponibles", exc_info=True)
             services = None
         return await call_plugin_tool_async(
             spec["plugin"],
             query,
             keyword_sets=keyword_sets,
-            lang=lang,
+            lang=effective_languages,
             services=services,
             timeout_s=spec["timeout_s"],
         )
@@ -2269,11 +2282,10 @@ def build_orchestrator_from_env() -> UnifiedSearchOrchestrator:
     droits utilisateur), passez par l'app ktem, qui héberge ce même serveur via
     ``ktem.mcp.server``.
     """
-    from .local_rag import build_local_rag_from_env
-
     # les réglages (SearXNG, Jina, scraping, cache) viennent de l'environnement
     # via BrainedSearchConfig : un seul endroit à documenter
     from .categories import CategorySourceRegistry
+    from .local_rag import build_local_rag_from_env
 
     llm1_fallbacks = _fallback_specs(env_value("LLM1_FALLBACKS"))
     llm2_fallbacks = _fallback_specs(env_value("LLM2_FALLBACKS"))

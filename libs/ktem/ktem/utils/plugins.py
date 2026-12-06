@@ -54,6 +54,7 @@ from __future__ import annotations
 import html
 import importlib
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -76,6 +77,7 @@ from brained_search.search_plugins import (
 from brained_search.search_plugins import (
     plugins_root as _plugins_root,
 )
+
 try:  # constante publique du chargeur, avec repli si le module évolue
     from brained_search.search_plugins.loader import PLUGINS_ENV
 except Exception:  # pragma: no cover - dépend du socle
@@ -113,12 +115,20 @@ class PluginApiUnavailable(RuntimeError):
         self.name = name
 
 
+logger = logging.getLogger(__name__)
+
+
 def _find(name: str):
     """Fonction ``name`` dans le premier module du socle qui la fournit."""
     for module_name in _API_MODULES:
         try:
             module = importlib.import_module(module_name)
-        except Exception:  # module absent ou en cours d'écriture
+        except Exception:
+            logger.warning(
+                "Impossible de charger le module de plugins %s",
+                module_name,
+                exc_info=True,
+            )
             continue
         candidate = getattr(module, name, None)
         if callable(candidate):
@@ -712,6 +722,7 @@ def plugin_services(app) -> Any:
     """
     try:
         from brained_search.plugin_runtime import build_plugin_services
+
         from ktem.brained_search_bridge import get_orchestrator
 
         state = getattr(app, "user_id", None)
