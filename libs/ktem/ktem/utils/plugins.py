@@ -68,15 +68,9 @@ from brained_search.search_plugins import (
     TARGETS,
     USES,
 )
-from brained_search.search_plugins import (
-    create_snapshot as _create_snapshot,
-)
-from brained_search.search_plugins import (
-    describe_plugins as _describe_plugins,
-)
-from brained_search.search_plugins import (
-    plugins_root as _plugins_root,
-)
+from brained_search.search_plugins import create_snapshot as _create_snapshot
+from brained_search.search_plugins import describe_plugins as _describe_plugins
+from brained_search.search_plugins import plugins_root as _plugins_root
 
 try:  # constante publique du chargeur, avec repli si le module évolue
     from brained_search.search_plugins.loader import PLUGINS_ENV
@@ -412,7 +406,7 @@ def page_link_html(raw: Any) -> str:
         + "téléchargement : "
         + html.escape(url)
         + "</a></p>"
-        '<p><small>Aucun contenu distant n\'est intégré ; l\'archive se '
+        "<p><small>Aucun contenu distant n'est intégré ; l'archive se "
         "télécharge dans le navigateur puis s'importe avec "
         "« Importer une archive de plugin ».</small></p>"
     )
@@ -480,9 +474,7 @@ def read_plugin_file(root: str | Path, name: str, filename: str) -> str:
     return _require("read_plugin_file")(root, name, filename)
 
 
-def write_plugin_file(
-    root: str | Path, name: str, filename: str, content: str
-):
+def write_plugin_file(root: str | Path, name: str, filename: str, content: str):
     return _require("write_plugin_file")(root, name, filename, content)
 
 
@@ -518,7 +510,9 @@ def test_plugin(
 
 def create_snapshot(root: str | Path, name: str) -> Path:
     function = _find("create_snapshot")
-    return function(root, name) if function is not None else _create_snapshot(root, name)
+    return (
+        function(root, name) if function is not None else _create_snapshot(root, name)
+    )
 
 
 def activate_version(root: str | Path, name: str, version: Optional[str] = None):
@@ -722,7 +716,6 @@ def plugin_services(app) -> Any:
     """
     try:
         from brained_search.plugin_runtime import build_plugin_services
-
         from ktem.brained_search_bridge import get_orchestrator
 
         state = getattr(app, "user_id", None)

@@ -224,9 +224,7 @@ def list_plugin_tools(
     return specs_out, errors
 
 
-def _error_result(
-    name: str, errors: list[str], started: float
-) -> dict[str, Any]:
+def _error_result(name: str, errors: list[str], started: float) -> dict[str, Any]:
     """Compte rendu d'échec, sérialisable et de forme stable."""
     return {
         "ok": False,
@@ -290,7 +288,9 @@ def call_plugin_tool(
             name, root=root, services=services, include_disabled=False
         )
     except Exception as exc:  # pragma: no cover - load_plugin ne lève pas
-        return _error_result(name, [f"chargement impossible ({type(exc).__name__})"], started)
+        return _error_result(
+            name, [f"chargement impossible ({type(exc).__name__})"], started
+        )
     if plugin is None:
         return _error_result(
             name, load_errors or [f"plugin « {name} » : non chargé"], started
@@ -312,7 +312,9 @@ def call_plugin_tool(
             timeout_s=timeout_s,
         )
     except Exception as exc:  # pragma: no cover - test_plugin ne lève pas
-        return _error_result(name, [f"exécution impossible ({type(exc).__name__})"], started)
+        return _error_result(
+            name, [f"exécution impossible ({type(exc).__name__})"], started
+        )
     errors = list(report.get("errors") or [])
     result = {
         "ok": not errors,
@@ -320,7 +322,9 @@ def call_plugin_tool(
         "target": "output",
         "output": report.get("output"),
         "errors": errors[:10],
-        "duration_ms": report.get("duration_ms", round((time.monotonic() - started) * 1000.0, 1)),
+        "duration_ms": report.get(
+            "duration_ms", round((time.monotonic() - started) * 1000.0, 1)
+        ),
     }
     warnings = report.get("warnings")
     if warnings:
@@ -371,6 +375,7 @@ async def call_plugin_tool_async(
             return _error_result(
                 plugin_name, [f"appel impossible ({type(exc).__name__})"], started
             )
+
 
 def run_direct_plugin(
     root: Any = None,

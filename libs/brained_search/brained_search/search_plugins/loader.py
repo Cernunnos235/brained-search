@@ -617,7 +617,10 @@ def validate_plugin_specs(
     for entry in parse_plugin_specs(specs):
         if ":" in entry:
             module_name, _, attribute = entry.rpartition(":")
-            if not _MODULE_RE.match(module_name.strip()) or not attribute.strip().isidentifier():
+            if (
+                not _MODULE_RE.match(module_name.strip())
+                or not attribute.strip().isidentifier()
+            ):
                 errors.append(
                     f"{entry} : entrée invalide (module:Classe attendu, "
                     "identifiants Python uniquement)"
@@ -627,8 +630,7 @@ def validate_plugin_specs(
             continue
         if not _NAME_RE.match(entry):
             errors.append(
-                f"{entry} : nom invalide (^[a-z0-9_]+$ attendu) "
-                "ou module:Classe"
+                f"{entry} : nom invalide (^[a-z0-9_]+$ attendu) " "ou module:Classe"
             )
             continue
         if entry in RESERVED_NAMES:
@@ -713,7 +715,9 @@ def _normalize_keyword_sets(value: Any) -> list[list[str]]:
     return sets
 
 
-def _run_plugin_once(plugin: Any, ctx: PluginContext, timeout_s: float) -> tuple[Any, str]:
+def _run_plugin_once(
+    plugin: Any, ctx: PluginContext, timeout_s: float
+) -> tuple[Any, str]:
     """Exécute ``plugin.search(ctx)`` hors de la boucle, borné, sans lever.
 
     Le plugin tourne dans un fil dédié (avec sa propre boucle asyncio) : la
@@ -739,9 +743,7 @@ def _run_plugin_once(plugin: Any, ctx: PluginContext, timeout_s: float) -> tuple
         except Exception as exc:  # les erreurs du plugin sont rapportées
             outcome["error"] = exc
 
-    worker = threading.Thread(
-        target=_target, name="brained-plugin-test", daemon=True
-    )
+    worker = threading.Thread(target=_target, name="brained-plugin-test", daemon=True)
     worker.start()
     worker.join(timeout_s + 0.5)
     if worker.is_alive():
@@ -864,8 +866,7 @@ def test_plugin(
                 return result
         else:
             errors.append(
-                "sortie invalide : PluginOutput attendu "
-                f"({type(raw).__name__} reçu)"
+                "sortie invalide : PluginOutput attendu " f"({type(raw).__name__} reçu)"
             )
             return result
 
