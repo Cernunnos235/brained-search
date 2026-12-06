@@ -12,9 +12,19 @@ jobs:
     steps:
       - name: Clone the repo
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Setup python
         uses: actions/setup-python@v4
         with:
           python-version: "3.10"
-      - name: run pre-commit
+      - name: run pre-commit on changed files for pull requests
+        if: github.event_name == 'pull_request'
         uses: pre-commit/action@v3.0.0
+        with:
+          extra_args: --from-ref ${{ github.event.pull_request.base.sha }} --to-ref ${{ github.event.pull_request.head.sha }}
+      - name: run pre-commit on all files for pushes
+        if: github.event_name == 'push'
+        uses: pre-commit/action@v3.0.0
+        with:
+          extra_args: --all-files
