@@ -1,0 +1,31 @@
+name: apply-plugin-patch
+
+on:
+  push:
+    branches: [patch/plugins-policy]
+    paths:
+      - '.patches/lot1_plugins.patch'
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: patch/plugins-policy
+          fetch-depth: 0
+
+      - name: Appliquer le patch
+        run: |
+          git apply --index --whitespace=nowarn -v .patches/lot1_plugins.patch
+
+      - name: Committer et pousser
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'fix(plugins): centralize policy helpers and add MCP languages alias'
+          git push origin HEAD:patch/plugins-policy
