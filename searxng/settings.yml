@@ -59,13 +59,13 @@ server:
   # d'exemple ; scripts/init_stack.sh en génère une si la placehold
   # CHANGE_ME_INIT_STACK est encore présente.
   secret_key: "ebc8585d16fcf3bffae00dd2336c08c1ec0539f295f73c07d9a22b6af57c2386"
-  limiter: false          # usage interne derrière Kotaemon : pas de limiter
+  limiter: false # usage interne derrière Kotaemon : pas de limiter
   image_proxy: true
 
 search:
   formats:
     - html
-    - json                  # indispensable pour l'API brained_search
+    - json # indispensable pour l'API brained_search
   # Filtrage adulte : 0 (désactivé), 1 (modéré), 2 (strict). Le client envoie
   # son propre `safesearch=0` ; ce réglage couvre l'interface web de SearXNG.
   safe_search: 0
