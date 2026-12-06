@@ -43,6 +43,7 @@ from ktem.brained_search_tools import ChatToolbox, build_toolbox
 from ktem.llms.manager import llms
 from ktem.reasoning.base import BaseReasoning
 from ktem.utils import SUPPORTED_LANGUAGE_MAP
+from ktem.utils.plugin_results import plugin_results_html
 from ktem.utils.render import Render
 
 from kotaemon.base import (
@@ -402,13 +403,24 @@ def _trace_html(result: SearchResult) -> str:
 
 
 def result_html(result: SearchResult, *, detailed: bool) -> str:
-    """Panneau d'information d'un résultat : sources, puis détails."""
+    """Panneau d'information d'un résultat : sources, plugins, puis détails."""
     sources = _sources_html(result)
     blocks = [
         Render.collapsible(
             f"Sources consulted ({len(result.passages)} passage(s))", sources
         )
     ]
+    # résultats des plugins de cible « output » : un bloc replié par plugin,
+    # affiché même pour l'agent rapide (ils ne sont pas des métadonnées de
+    # fonctionnement), et jamais mêlés à la réponse du chat.
+    try:
+        plugin_blocks = plugin_results_html(getattr(result, "plugin_results", {}) or {})
+    except Exception:
+        # un bug de rendu ne doit pas faire perdre le panneau d'information
+        logger.warning("plugin results could not be rendered", exc_info=True)
+        plugin_blocks = ""
+    if plugin_blocks:
+        blocks.append(plugin_blocks)
     if detailed:
         blocks.append(
             Render.collapsible(f"Claims ({len(result.claims)})", _claims_html(result))

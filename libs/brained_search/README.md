@@ -211,6 +211,117 @@ MCP (port 8765) reçoit toujours des mots-clés explicites de ses clients.
 - Le contenu Web est traité comme une donnée non fiable (balises dans le
   prompt de sum_LLM).
 
+## Plugins de pipeline
+
+Un plugin de pipeline est une **étape optionnelle** ajoutée à une cible du
+pipeline. Il ne remplace aucun fournisseur Web : il s'ajoute à SearXNG, aux
+SERPs et à LangSearch. Un plugin est du **code Python de confiance**, exécuté
+sans bac à sable ; n'installez que du code que vous avez lu.
+
+**Contrat structurel** (aucune classe de base à hériter) : `name`, `target`,
+`uses`, `max_results`, `async search(ctx) -> PluginOutput`. Le contexte
+(`PluginContext`) porte `brief`, `keyword_sets`, `languages`, `user_id`,
+`timeout_s` et `search_id`. Une sortie ne mélange pas les familles.
+
+| Cible | Sortie attendue | Usage |
+|---|---|---|
+| `llm2` | `hits` | URL candidates ajoutées à la présélection / au plan |
+| `scraper` | `hits` | pages à lire directement (quota 5 par recherche) |
+| `llm1` | `passages` et/ou `documents` | texte déjà extrait (`kind="plugin"`, ids `x…`) |
+| `output` | `data` (dict) | résultat **direct** : bloc à part dans l'onglet, et outil MCP `plugin_<name>` |
+
+**Arborescence** (noms imposés) :
+
+```
+brained_plugins/<name>/manifest.json   # name, target, uses, max_results,
+                                       # entry_point, active_version, version,
+                                       # profiles, local, description
+                       plugin.py       # entry_point = plugin:Plugin
+                       config.toml     # enabled, max_results, timeout_s, weight,
+                                       # profiles, local, paramètres libres
+                       README.md       # facultatif
+                       versions/vNNNN/ # instantané figé (create_snapshot)
+```
+
+`config.toml` surcharge le manifeste et les attributs de classe ; les clés
+inconnues sont transmises au plugin dans `services.config` (jamais
+journalisées). `profiles` est une liste blanche (`fast`, `balanced`,
+`extended` ; alias `deep`/`long` et noms d'outils MCP). `local` est
+**déclaratif** et n'affaiblit jamais l'anti-SSRF du scraping. Les sorties sont
+tronquées à `max_results` (1–50), et un plugin en échec est signalé dans
+`partial_errors` sous `plugin:<nom>` sans interrompre la recherche. Les
+`data` d'un plugin `output` sont plafonnées à 100 000 caractères de JSON.
+
+**Installer, puis activer** — trois gestes distincts, jamais confondus :
+
+1. **installer** : copier le dossier sous `<root>/<name>`, ou importer une
+   archive ZIP, ou créer un squelette, ou créer un plugin **depuis une URL**
+   (`Resources → Plugins`) ; un plugin installé n'est **jamais** exécuté ;
+2. **`enabled = true`** dans `config.toml` (bouton « Activer sur disque
+   uniquement ») ;
+3. **autoriser** : entrée ajoutée à la liste d'autorisation ordonnée
+   (persistée dans `<KH_APP_DATA_DIR>/pipeline_plugins.json`, ou
+   `BRAINED_PIPELINE_PLUGINS`).
+
+Le bouton « Activer » de `Resources → Plugins` fait 2 **et** 3 après la case de
+confiance ; il redémarre aussi l'endpoint MCP hébergé pour que `tools/list`
+reflète les outils des plugins (le serveur autonome, autre processus, doit être
+relancé). Un plugin n'est exécuté que s'il est installé, `enabled` **et** dans
+l'allowlist.
+
+```bash
+export BRAINED_PIPELINE_PLUGINS=demo_echo               # liste ordonnée
+export BRAINED_PIPELINE_PLUGINS_DIR=./brained_plugins   # défaut
+# et enabled = true dans brained_plugins/demo_echo/config.toml
+```
+
+**Plugin créé depuis une URL.** Deux modes, décidés par l'adresse, sans aucun
+appel réseau à la création :
+
+- **page fixe** (URL sans `{query}`) : le plugin relit cette page à chaque
+  appel et rend ses extraits les plus proches de la requête ;
+- **modèle de recherche** (URL avec `{query}`) : `{query}` devient la requête
+  encodée, puis la page atteinte est lue et classée de la même façon.
+
+Le score par passage est le nombre de mots de la requête présents **comme
+mots** (pas par sous-chaîne) ; tri décroissant, stable à score égal. Le résultat
+est **la page consultée, pas une SERP analysée**. L'URL est validée (http(s),
+≤ 2 048 caractères, sans identifiants `user:pass@`, `{query}` interdit dans
+l'hôte) ; un paramètre dont le nom évoque un secret masque la query string dans
+la description de l'outil MCP.
+
+**Lecture de page : `services.fetch_url`.** Un plugin ne doit pas ouvrir sa
+propre connexion : il reçoit `fetch_url`, qui lit une page par le scraper du
+pipeline — schémas http(s), hôtes publics (anti-SSRF, DNS épinglé), `robots.txt`
+(cache partagé), plafond d'octets, délai (défaut 10 s, plafond 60 s), repli
+Jina configuré. Une page interdite par `robots.txt` est refusée **sans** repli
+Jina. Retour borné : texte ≤ 20 000 caractères, ≤ 20 passages.
+
+**Sortie directe et outils MCP.** Un plugin de cible `output` produit un
+résultat autonome :
+
+- dans l'onglet « Recherche unifiée », il apparaît dans son propre bloc
+  (`SearchResult.plugin_results`), jamais mélangé à `answer` ;
+- sur le serveur MCP, il devient l'outil **`plugin_<name>`** (entrée `query`
+  requise, `keyword_sets` et `lang` facultatifs), qui exécute le plugin **une
+  fois** et rend `{ok, plugin, target, output, errors, duration_ms}`. Aucune
+  recherche Web n'est lancée. Bornes : 30 s et 2 appels simultanés.
+- `run_direct_plugin(racine, nom, requête)` est l'alias public du même appel,
+  utilisé par le bouton « Interroger le plugin » de l'onglet.
+
+Le listing des outils ne charge aucun code (manifestes seulement) ; l'appel
+importe le plugin, revérifie l'allowlist et exige la cible `output`. La liste
+est figée à la construction du serveur MCP : activer un plugin ou changer
+l'allowlist exige un redémarrage de l'endpoint hébergé (ou du serveur
+autonome). La sélection d'outils (`mcp_tools.json`, sinon `BRAINED_MCP_TOOLS`)
+s'applique aussi aux `plugin_<name>` : une sélection explicite ne les expose
+que s'ils y figurent.
+
+Un exemple complet, **désactivé par défaut**, se trouve dans
+`examples/brained_plugins/demo_echo/` (à copier sous `./brained_plugins`) : il
+montre la cible `output` sans réseau ni secret. Le contrat détaillé (API,
+archives, empreinte, limites) est dans [`plugins-api.md`](../../plugins-api.md).
+
 ## Variables d'environnement
 
 Préfixe **`BRAINED_`**. L'ancien préfixe `BRAINDED_` (faute de frappe
@@ -322,6 +433,13 @@ automatique des moteurs signalés en échec.
   `robots.txt`, cache de pages et délai commun comme la recherche. Rend les
   pages dans l'ordre demandé (`url`, `title`, `date`, `chars`, `text`) et les
   échecs nommés à part (`errors`).
+- `plugin_<name>` : un outil **par plugin de pipeline de cible `output`**
+  installé, `enabled` et autorisé. Le listing ne charge aucun code ; l'appel
+  exécute le plugin une fois (`query`, `keyword_sets` et `lang` facultatifs) et
+  rend `{ok, plugin, target, output, errors, duration_ms}` — aucune recherche
+  Web, bornes 30 s / 2 appels simultanés. La liste est figée à la construction
+  du serveur : activer un plugin exige un redémarrage ; la sélection
+  `mcp_tools.json` (sinon `BRAINED_MCP_TOOLS`) s'applique aussi à ces noms.
 
 ## SearXNG
 

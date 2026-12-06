@@ -23,8 +23,8 @@ Outils exposés :
   suppression de l'outil ``searxng_engines`` : c'était la même source
   (``/config`` de SearXNG) que les catégories, pour un outil de plus à
   découvrir ;
-- ``get_source`` : passage complet d'une source (id p12 / w3 / r2) de la
-  dernière recherche ;
+- ``get_source`` : passage complet d'une source (id p12 / w3 / r2, ou x1 /
+  x2… pour un passage fourni par un plugin ``llm1``) de la dernière recherche ;
 - ``scrape_urls`` : lecture des pages Web **données** par l'appelant (1 à 10
   URL), sans recherche ni synthèse. Même cascade que le pipeline — scraper
   local (Trafilatura) puis repli Jina Reader quand la page locale ne rend rien
@@ -101,9 +101,11 @@ from .cascade import DEFAULT_LLM_ATTEMPT_TIMEOUT_S, LLMCascade
 from .config import BrainedSearchConfig, normalize_quota_mode
 from .models import LLMFallback, SearchOptions, SearchRequest, SearchResult
 from .orchestrator import UnifiedSearchOrchestrator
+from .plugin_runtime import build_plugin_services
+from .plugin_tools import call_plugin_tool_async, list_plugin_tools
 from .provider_labels import normalize_provider, strip_provider_prefix
 from .providers.base import normalize_url
-from .providers.searxng import STANDARD_CATEGORIES
+from .providers.searxng import STANDARD_CATEGORIES, SearXNGProvider
 from .rag import RAGBackend, RAGHit
 from .scrape import is_safe_url, scrape_urls as scrape_pages
 
@@ -333,6 +335,68 @@ def parse_tools(value: str) -> Optional[set]:
             ", ".join(ALL_TOOLS),
         )
     return names & set(ALL_TOOLS)
+
+
+#: Préfixe des outils MCP dynamiques (un par plugin de pipeline ``output``
+#: actif) : ``plugin_<name>``.
+PLUGIN_TOOL_PREFIX = "plugin_"
+
+
+def plugin_tool_names(specs=None, root=None) -> list[str]:
+    """Noms des outils MCP dynamiques disponibles, sans charger de plugin.
+
+    Dérivé des **manifestes** (``describe_plugins``) et de l'allowlist : un
+    outil ``plugin_<name>`` n'apparaît que pour un plugin installé, ``enabled``
+    et autorisé (cible ``output``). Les collisions avec les outils fixes sont
+    écartées. Sert aux tests, aux diagnostics et à l'app hôte ; ``create_server``
+    enregistre les outils correspondants à la construction.
+    """
+    entries, _errors = list_plugin_tools(
+        specs=specs,
+        root=root,
+        reserved=frozenset(ALL_TOOLS) | frozenset(TOOL_ALIASES),
+    )
+    return [entry["tool"] for entry in entries]
+
+
+def _register_plugin_tool(mcp, spec: dict, orchestrator, annotations) -> None:
+    """Enregistre **un** outil MCP dynamique ``plugin_<name>``.
+
+    L'outil exécute le plugin **une fois** (aucune recherche Web) avec un
+    contexte ``brief=query``, ``keyword_sets``/``lang`` facultatifs, et rend
+    ``{"ok", "plugin", "target", "output", "errors", "duration_ms"}``. Le code
+    du plugin n'est importé qu'à l'appel, avec les services du runtime
+    (SearXNG partagé, ``fetch_url``) ; durée et concurrence sont bornées et
+    aucune exception ne sort (un plugin en erreur rend ses erreurs).
+    """
+    tool_name = spec["tool"]
+    description = spec["description"]
+
+    async def _tool(
+        query: str,
+        keyword_sets: Optional[list[list[str]]] = None,
+        lang: Optional[list[str]] = None,
+    ) -> dict:
+        """Run the plugin once with the query and return its JSON output."""
+        try:
+            services = build_plugin_services(orchestrator)
+        except Exception as exc:  # pragma: no cover - orchestrateur minimal
+            logger.info("services de plugin indisponibles: %s", exc)
+            services = None
+        return await call_plugin_tool_async(
+            spec["plugin"],
+            query,
+            keyword_sets=keyword_sets,
+            lang=lang,
+            services=services,
+            timeout_s=spec["timeout_s"],
+        )
+
+    _tool.__name__ = tool_name
+    _tool.__doc__ = description
+    mcp.tool(name=tool_name, description=description, annotations=annotations)(
+        _tool
+    )
 
 
 async def search_rag(
@@ -643,6 +707,7 @@ def create_server(
     rag_backend: Optional[RAGBackend] = None,
     name: str = "brained_search",
     tools: Optional[Iterable[str]] = None,
+    plugin_tools: Optional[Iterable[str]] = None,
 ):
     """Crée le serveur MCP FastMCP.
 
@@ -656,6 +721,21 @@ def create_server(
     ``None`` les expose tous. Une liste vide n'en expose aucun, les noms
     inconnus sont signalés et ignorés. L'app hôte lit ``BRAINED_MCP_TOOLS``
     (liste séparée par des virgules).
+
+    ``plugin_tools`` sélectionne les **outils dynamiques** ``plugin_<name>``
+    (plugins de pipeline ``output`` installés, ``enabled`` et autorisés) :
+    ``None`` (défaut du serveur autonome) expose tous les plugins actifs ;
+    un itérable n'expose que les noms demandés — c'est ainsi que l'app hôte
+    applique la sélection ``mcp_tools.json`` sans jamais filtrer les outils
+    fixes par erreur. Ces outils ne passent pas par ``tools`` : la sélection
+    fixe ne les connaît pas (elle précède les plugins) et les mélanger
+    reviendrait à contourner l'allowlist des plugins.
+
+    La liste est figée à la construction (métadonnées de ``describe_plugins``,
+    aucun ``plugin.py`` importé) : activer un plugin, changer l'allowlist ou la
+    sélection exige de reconstruire le serveur (restart de l'endpoint hébergé,
+    relance du serveur autonome). :func:`plugin_tool_names` donne la liste
+    courante pour l'affichage ou la reconstruction.
     """
     try:
         from mcp.server.fastmcp import FastMCP
@@ -1430,11 +1510,18 @@ def create_server(
 
     @_maybe_tool("get_source", annotations=read_only)
     async def get_source(id: str, search_id: Optional[str] = None) -> dict:
-        """Retourne le passage complet d'une source (id p12 / w3 / r2).
+        """Retourne le passage complet d'une source (id p12 / w3 / r2 / x1).
+
+        Les identifiants suivent la provenance du passage : ``p…`` pour un
+        document interne (RAG), ``w…`` pour une page Web lue par la recherche,
+        ``r…`` pour un hit de ``rag_search``, ``x…`` pour un passage ou un
+        document fourni par un **plugin de pipeline** de cible ``llm1`` (il
+        reste consultable par son identifiant, comme les autres).
 
         Args:
             id: identifiant du passage, tel qu'il apparaît dans les passages
-                ou les preuves des affirmations.
+                ou les preuves des affirmations (``p1``, ``w3``, ``r2``,
+                ``x1``…).
             search_id: identifiant renvoyé par ``brained_search`` ; à préciser quand
                 plusieurs recherches se sont succédé (une instance peut servir
                 plusieurs utilisateurs). Il est alors strict : un identifiant
@@ -1460,6 +1547,39 @@ def create_server(
             if src is not None:
                 return src
         return {"error": f"source inconnue: {id}"}
+
+    # ------------------------------------------------------------------
+    # Outils dynamiques : un outil par plugin de pipeline actif (cible
+    # ``output``). Le listing ne lit que les manifestes (aucun plugin.py
+    # importé) ; un plugin désactivé, hors allowlist, d'une autre cible ou en
+    # collision de nom n'est pas exposé. Ces outils ne passent **pas** par la
+    # sélection fixe ``tools`` : l'allowlist et ``enabled`` sont la seule
+    # autorisation. Conséquence documentée : ajouter/activer un plugin ou
+    # changer l'allowlist exige de reconstruire le serveur MCP (restart de
+    # l'endpoint hébergé, relance du serveur autonome).
+    # ------------------------------------------------------------------
+    plugin_specs, plugin_errors = list_plugin_tools(
+        reserved=frozenset(ALL_TOOLS) | frozenset(TOOL_ALIASES)
+    )
+    for message in plugin_errors:
+        logger.warning("outil MCP de plugin ignoré : %s", message)
+    if plugin_tools is not None:
+        wanted = {str(item) for item in plugin_tools}
+        available = {spec["tool"] for spec in plugin_specs}
+        unknown = wanted - available
+        if unknown:
+            logger.info(
+                "sélection MCP : outils de plugin non disponibles ignorés : %s",
+                ", ".join(sorted(unknown)),
+            )
+        plugin_specs = [spec for spec in plugin_specs if spec["tool"] in wanted]
+    if plugin_specs:
+        logger.info(
+            "outils MCP de plugins exposés : %s",
+            ", ".join(spec["tool"] for spec in plugin_specs),
+        )
+    for plugin_spec in plugin_specs:
+        _register_plugin_tool(mcp, plugin_spec, orchestrator, read_only_web)
 
     return mcp
 
@@ -2167,6 +2287,23 @@ def build_orchestrator_from_env() -> UnifiedSearchOrchestrator:
         claim_verifier=llm2,
         rag_backend=build_local_rag_from_env(),
     )
+    # Un seul fournisseur SearXNG pour tout le serveur, construit une fois :
+    # sans lui, `base_web_provider()` en créait un par recherche (tampon de
+    # résultats partiels et moteurs suspendus perdus, cache de `/config`
+    # reconstruit) et `settings` n'avait aucun moyen d'interroger l'instance.
+    # Mêmes réglages que le pont ktem (`brained_search_bridge.build_orchestrator`).
+    if config.search_provider is None:
+        config.search_provider = SearXNGProvider(
+            config.searxng_url,
+            config.searxng_timeout_s,
+            cache_ttl_s=config.search_cache_ttl_s,
+            max_retries=config.searxng_max_retries,
+            engine_cooldown_s=config.searxng_engine_cooldown_s,
+            max_concurrency=config.searxng_max_concurrency,
+            engines=config.searxng_engines,
+            categories=config.searxng_categories,
+            safesearch=config.searxng_safesearch,
+        )
     return UnifiedSearchOrchestrator(config)
 
 

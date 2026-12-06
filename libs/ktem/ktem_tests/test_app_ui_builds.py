@@ -53,19 +53,60 @@ def test_the_full_ui_builds():
     # le fichier de réglages : enregistrer (pièce jointe cliquable),
     # charger (sélecteur de fichiers du système), appliquer à l'outil MCP
     page = app.brained_search_page
+    # les résultats des plugins « output » ont leur propre zone, à part de la
+    # réponse (un bloc replié par plugin)
+    assert page.plugin_results is not None
     assert page.settings_path is not None
     assert page.btn_settings_save is not None
     assert page.settings_file is not None
     assert page.btn_settings_load is not None
     assert page.btn_settings_apply_tool is not None
     assert page.chk_set_default_tool is not None
+    # les plugins de pipeline ont leur accordéon : allowlist ordonnée, racine,
+    # composants par plugin (aucun ici) et bouton Apply
+    assert page.plugins_root is not None
+    assert page.plugins_allowlist is not None
+    assert page.plugins_page_url is not None
+    assert page.btn_plugins_apply is not None
+    assert page.plugins_status is not None
+    # l'appel direct d'un plugin a ses contrôles et son bloc séparé
+    assert page.direct_plugin is not None
+    assert page.direct_plugin_query is not None
+    assert page.btn_direct_plugin is not None
+    assert page.direct_plugin_results is not None
     # les réglages des outils ont quitté Resources → MCP tools
     assert not hasattr(app.resources_page, "profile_fields")
     assert not hasattr(app.resources_page, "btn_profiles_apply")
     assert app.resources_page.btn_tool_files_save is not None
+    # Resources → Plugins, entre Categories et MCP Servers
+    order = app.resources_page.tab_order
+    index = order.index("Plugins")
+    assert order[index - 1] == "Categories"
+    assert order[index + 1] == "MCP Servers"
+    assert app.resources_page.plugin_select is not None
+    assert app.resources_page.btn_plugin_enable is not None
+    assert app.resources_page.btn_plugin_test is not None
+    assert app.resources_page.btn_plugin_export is not None
+    assert app.resources_page.plugin_import_archive is not None
+    # activation simplifiée + création depuis une URL
+    assert app.resources_page.btn_plugin_enable_disk is not None
+    assert app.resources_page.btn_plugin_unlist is not None
+    assert app.resources_page.url_plugin_name is not None
+    assert app.resources_page.url_plugin_url is not None
+    assert app.resources_page.url_plugin_title is not None
+    assert app.resources_page.btn_url_plugin_create is not None
+    assert app.resources_page.btn_url_plugin_test is not None
+    assert app.resources_page.btn_url_plugin_activate is not None
     # le radio de l'onglet ne parle qu'en noms d'outils
     assert app.brained_search_page.profile.value in (
         "fast_search",
         "brained_search",
         "deep_brained_search",
     )
+    # les 18 sorties de « Run search » n'ont pas changé
+    run_outputs = [
+        len(block_function.outputs or [])
+        for block_function in demo.fns.values()
+        if getattr(block_function.fn, "__name__", "") == "_run"
+    ]
+    assert run_outputs == [18]

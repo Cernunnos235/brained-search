@@ -20,6 +20,7 @@ Règles imposées au prompt :
 
 from __future__ import annotations
 
+import html
 import json
 import logging
 import re
@@ -159,6 +160,17 @@ def _parse_llm1_json(raw: str) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+def _xml_attr(value: object, default: str = "") -> str:
+    """Valeur d'attribut XML échappée (guillemets compris).
+
+    Utilisée pour les passages de plugin, dont le nom, l'URL et le titre
+    viennent d'un tiers : sans échappement, un ``"`` fermerait l'attribut et
+    permettrait d'injecter d'autres attributs ou balises dans le prompt.
+    """
+    text = default if value is None else str(value)
+    return html.escape(text, quote=True)
+
+
 def build_passages_block(passages: list[Passage]) -> str:
     """Mise en forme des passages pour le prompt de sum_LLM, avec balises de
     confinement pour le contenu Web.
@@ -167,10 +179,27 @@ def build_passages_block(passages: list[Passage]) -> str:
     ``type`` (official, press, forum, commercial, unknown), ``date`` de
     publication et ``selection_score`` (0-10). Ce sont des indices de
     fiabilité, pas des preuves.
+
+    Un passage ``plugin`` (contenu externe non fiable, fourni par un plugin de
+    pipeline) suit la même politique anti-injection que le Web : il est encadré
+    par ``<web_source … plugin="nom">`` — jamais par ``<rag_source>``, qui
+    désignerait à tort un document interne — et son texte complet est conservé
+    pour la vérification des citations. Ses attributs sont échappés
+    (``html.escape(quote=True)``) parce qu'ils viennent d'un tiers.
     """
     blocks = []
     for p in passages:
-        if p.kind == "web":
+        if p.kind == "plugin":
+            plugin = (p.metadata or {}).get("plugin")
+            plugin_attr = f' plugin="{_xml_attr(plugin)}"' if plugin else ""
+            url = p.url or p.source
+            blocks.append(
+                f'<web_source id="{_xml_attr(p.id)}"'
+                f' url="{_xml_attr(url)}"'
+                f' title="{_xml_attr(p.title)}"{plugin_attr}>\n'
+                f"{p.text}\n</web_source>"
+            )
+        elif p.kind == "web":
             selection = (p.metadata or {}).get("selection") or {}
             score = selection.get("score")
             blocks.append(

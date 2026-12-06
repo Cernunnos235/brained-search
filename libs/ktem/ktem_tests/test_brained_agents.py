@@ -283,6 +283,46 @@ def test_deep_agent_shows_claims_and_trace(monkeypatch):
     assert "abc123" in info
 
 
+def test_plugin_output_shows_beside_the_answer(monkeypatch):
+    """Une sortie de plugin « output » a son bloc replié, rien dans la réponse."""
+    result = SearchResult(
+        search_id="plugin1",
+        answer="Le délai par défaut est de 8 s.",
+        plugin_results={
+            "demo_echo": {
+                "title": "demo_echo — écho de la recherche",
+                "summary": "Note de démonstration",
+                "items": [{"title": "piste searxng", "snippet": "délai par défaut"}],
+            }
+        },
+    )
+    server = FakeServer({"fast_search": result.model_dump_json()})
+    llm = ScriptedLLM(
+        [
+            {"tool_calls": [tool_call("fast_search", {"brief": "délai SearXNG"})]},
+            {"text": "Le délai par défaut est de 8 s."},
+        ]
+    )
+    install(monkeypatch, server, llm)
+
+    pipeline = ba.AgentRapidePipeline.get_pipeline(SETTINGS, STATES)
+    chat, info, _ = collect(pipeline)
+
+    # un bloc replié par plugin, avec sa mention de provenance
+    assert info.count("<details") >= 2  # sources + plugin
+    assert "Résultats du plugin demo_echo" in info
+    assert "demo_echo — écho de la recherche" in info
+    assert "piste searxng" in info
+    assert "non intégrés à la synthèse" in info
+    # l'agent rapide reste concis : les détails de la synthèse restent cachés
+    assert "Claims" not in info
+    # jamais dans la réponse, ni dans le chat, ni dans le champ answer
+    assert "demo_echo" not in chat
+    assert "piste searxng" not in chat
+    assert "demo_echo" not in result.answer
+    assert "Note de démonstration" not in result.answer
+
+
 def test_agent_answers_without_calling_a_tool(monkeypatch):
     server = FakeServer()
     llm = ScriptedLLM([{"text": "Bonjour !"}])

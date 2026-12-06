@@ -24,6 +24,14 @@ from ktem.pages.brained_search import (
     SAVE_FIELD_COMPONENTS,
     BrainedSearchPage,
 )
+from ktem.utils import plugins as plugins_api
+
+
+class _Widget:
+    """Composant Gradio minimal (seul ``.value`` est lu par les callbacks)."""
+
+    def __init__(self, value):
+        self.value = value
 
 
 def _page_stub():
@@ -197,3 +205,407 @@ def test_apply_refuses_out_of_range_values_by_naming_them(tmp_path):
     assert PROFILES["fast"]["deadline_s"] == 29.0
     # le reste est appliqué quand même
     assert PROFILES["fast"]["synthesize"] is False
+
+
+def _plugin_page(tmp_path):
+    """Page minimale avec un plugin dans la section « Plugins »."""
+    import types
+
+    page = _page_stub()
+    page.plugins_root = _Widget(str(tmp_path / "plugins"))
+    page.plugins_allowlist = _Widget("alpha, beta")
+    page.plugins_page_url = _Widget("https://example.org/plugins")
+    page.plugin_setting_fields = {
+        "alpha": {
+            "max_results": _Widget(5),
+            "timeout_s": _Widget(2.5),
+            "weight": _Widget(0.8),
+            "profiles": _Widget("fast, balanced"),
+            "local": _Widget(True),
+            "free_keys": _Widget(
+                "api_url = https://example.org/search\napi_key = sk-secret"
+            ),
+        }
+    }
+    for name in (
+        "_plugin_settings_payload",
+        "_plugin_settings_updates",
+        "_plugin_setting_components",
+        "_restart_hosted_mcp",
+    ):
+        setattr(page, name, types.MethodType(getattr(BrainedSearchPage, name), page))
+    return page
+
+
+def test_plugins_section_is_saved_masked_with_the_settings(tmp_path):
+    page = _plugin_page(tmp_path)
+    path = tmp_path / "saves" / "unified_search.json"
+
+    BrainedSearchPage._save_settings_file(
+        page,
+        "default",
+        str(path),
+        *_form_values(
+            plugins_root=str(tmp_path / "plugins"),
+            plugins_allowlist="alpha, beta",
+            plugins_page_url="https://example.org/plugins",
+        ),
+    )
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    plugins = payload["data"]["plugins"]
+    assert plugins["root"] == str(tmp_path / "plugins")
+    assert plugins["allowlist"] == ["alpha", "beta"]
+    assert plugins["page_url"] == "https://example.org/plugins"
+    entry = plugins["plugins"]["alpha"]
+    assert entry["max_results"] == 5
+    assert entry["timeout_s"] == 2.5
+    assert entry["weight"] == 0.8
+    assert entry["profiles"] == ["fast", "balanced"]
+    assert entry["local"] is True
+    # une clé libre secrète est masquée dans le fichier
+    assert entry["free_keys"]["api_url"] == "https://example.org/search"
+    assert entry["free_keys"]["api_key"] == "***"
+
+
+def test_plugins_section_is_loaded_and_masked_secrets_are_not_restored(tmp_path):
+    page = _plugin_page(tmp_path)
+    path = tmp_path / "saves" / "unified_search.json"
+    BrainedSearchPage._save_settings_file(
+        page,
+        "default",
+        str(path),
+        *_form_values(
+            plugins_root=str(tmp_path / "plugins"),
+            plugins_allowlist="alpha, beta",
+            plugins_page_url="https://example.org/plugins",
+        ),
+    )
+
+    result = BrainedSearchPage._load_settings_file(_plugin_page(tmp_path), str(path))
+
+    message, base_updates = result[0], result[1 : 1 + len(SAVE_FIELD_COMPONENTS)]
+    plugin_updates = result[1 + len(SAVE_FIELD_COMPONENTS) :]
+    assert "Loaded" in message
+    assert len(base_updates) == len(SAVE_FIELD_COMPONENTS)
+    assert len(plugin_updates) == 6, "un composant par champ du plugin"
+    assert plugin_updates[0]["value"] == 5
+    assert plugin_updates[1]["value"] == 2.5
+    assert plugin_updates[2]["value"] == 0.8
+    assert plugin_updates[3]["value"] == "fast, balanced"
+    assert plugin_updates[4]["value"] is True
+    free_keys = plugin_updates[5]["value"]
+    assert "api_url = https://example.org/search" in free_keys
+    assert "sk-secret" not in free_keys
+    assert "***" not in free_keys, "un secret masqué ne remplace pas la valeur"
+
+
+def test_plugin_apply_calls_the_socle_and_notes_the_standalone_mcp(tmp_path, monkeypatch):
+    page = _plugin_page(tmp_path)
+    captured = {}
+
+    def fake_apply(payload):
+        captured.update(payload)
+        return {"ok": True, "errors": []}
+
+    monkeypatch.setattr(plugins_api, "apply_plugin_settings", fake_apply)
+    saved_urls = {}
+    monkeypatch.setattr(
+        plugins_api,
+        "save_download_page_url",
+        lambda url: saved_urls.update(url=url) or tmp_path / "plugins_page.json",
+    )
+
+    message = BrainedSearchPage._apply_plugin_settings(
+        page,
+        str(tmp_path / "plugins"),
+        "alpha, beta",
+        "https://example.org/plugins",
+        5,
+        2.5,
+        0.8,
+        "fast, balanced",
+        True,
+        "api_url = https://example.org/search",
+    )
+
+    assert "appliqués" in message or "appliquées" in message
+    assert "MCP hébergé" in message
+    assert "MCP autonome" in message
+    assert "Redémarrage" in message
+    assert captured["root"] == str(tmp_path / "plugins")
+    assert captured["allowlist"] == ["alpha", "beta"]
+    entry = captured["plugins"]["alpha"]
+    assert entry["max_results"] == 5
+    assert entry["profiles"] == ["fast", "balanced"]
+    assert entry["local"] is True
+    assert entry["free_keys"] == {"api_url": "https://example.org/search"}
+    assert captured["page_url"] == "https://example.org/plugins"
+    assert saved_urls["url"] == "https://example.org/plugins"
+
+
+def test_plugin_apply_reports_a_missing_socle_api(tmp_path, monkeypatch):
+    page = _plugin_page(tmp_path)
+
+    def unavailable(payload):
+        raise plugins_api.PluginApiUnavailable("apply_plugin_settings")
+
+    monkeypatch.setattr(plugins_api, "apply_plugin_settings", unavailable)
+
+    message = BrainedSearchPage._apply_plugin_settings(
+        page,
+        str(tmp_path / "plugins"),
+        "alpha",
+        "",
+        5,
+        2.5,
+        0.8,
+        "fast",
+        False,
+        "",
+    )
+
+    assert message.startswith("❌")
+    assert "n'est pas encore disponible" in message
+
+
+def _dynamic_values(**overrides):
+    """Valeurs des six champs du plugin ``alpha`` (ordre des composants)."""
+    values = {
+        "max_results": 6,
+        "timeout_s": 3.0,
+        "weight": 0.9,
+        "profiles": "extended",
+        "local": False,
+        "free_keys": "api_url = https://dynamic.example",
+    }
+    values.update(overrides)
+    return [
+        values["max_results"],
+        values["timeout_s"],
+        values["weight"],
+        values["profiles"],
+        values["local"],
+        values["free_keys"],
+    ]
+
+
+def test_save_uses_submitted_values_not_stale_widgets(tmp_path):
+    page = _plugin_page(tmp_path)
+    # les widgets Gardio n'ont pas encore été relus : valeurs périmées
+    page.plugins_root.value = "/stale"
+    page.plugins_allowlist.value = "stale"
+    page.plugins_page_url.value = "https://stale.example"
+    path = tmp_path / "saves" / "unified_search.json"
+
+    BrainedSearchPage._save_settings_file(
+        page,
+        "default",
+        str(path),
+        *_form_values(
+            plugins_root="/submitted",
+            plugins_allowlist="gamma, delta",
+            plugins_page_url="https://submitted.example",
+        ),
+        *_dynamic_values(),
+    )
+
+    plugins = json.loads(path.read_text(encoding="utf-8"))["data"]["plugins"]
+    assert plugins["root"] == "/submitted"
+    assert plugins["allowlist"] == ["gamma", "delta"]
+    assert plugins["page_url"] == "https://submitted.example"
+    entry = plugins["plugins"]["alpha"]
+    assert entry["max_results"] == 6, "la valeur soumise gagne sur le widget"
+    assert entry["profiles"] == ["extended"]
+    assert entry["local"] is False
+    assert entry["free_keys"] == {"api_url": "https://dynamic.example"}
+
+
+def test_apply_uses_submitted_root_allowlist_and_page_url(tmp_path, monkeypatch):
+    page = _plugin_page(tmp_path)
+    page.plugins_root.value = "/stale"
+    page.plugins_allowlist.value = "stale"
+    page.plugins_page_url.value = "https://stale.example"
+    captured = {}
+    saved_urls = {}
+
+    def fake_apply(payload):
+        captured.update(payload)
+        return {"message": "ok", "errors": []}
+
+    monkeypatch.setattr(plugins_api, "apply_plugin_settings", fake_apply)
+    monkeypatch.setattr(
+        plugins_api,
+        "save_download_page_url",
+        lambda url: saved_urls.update(url=url) or tmp_path / "plugins_page.json",
+    )
+
+    BrainedSearchPage._apply_plugin_settings(
+        page,
+        "/submitted",
+        "gamma, delta",
+        "https://submitted.example",
+        *_dynamic_values(max_results=7),
+    )
+
+    assert captured["root"] == "/submitted"
+    assert captured["allowlist"] == ["gamma", "delta"]
+    assert captured["page_url"] == "https://submitted.example"
+    assert captured["plugins"]["alpha"]["max_results"] == 7
+    assert saved_urls["url"] == "https://submitted.example"
+
+
+def test_load_restores_root_allowlist_and_page_url(tmp_path):
+    page = _plugin_page(tmp_path)
+    path = tmp_path / "saves" / "unified_search.json"
+    BrainedSearchPage._save_settings_file(
+        page,
+        "default",
+        str(path),
+        *_form_values(
+            plugins_root="/saved-root",
+            plugins_allowlist="alpha, beta",
+            plugins_page_url="https://saved.example",
+        ),
+        *_dynamic_values(),
+    )
+
+    result = BrainedSearchPage._load_settings_file(_plugin_page(tmp_path), str(path))
+    base_updates = result[1 : 1 + len(SAVE_FIELD_COMPONENTS)]
+    by_name = dict(zip(SAVE_FIELD_COMPONENTS, base_updates))
+
+    assert by_name["plugins_root"]["value"] == "/saved-root"
+    assert by_name["plugins_allowlist"]["value"] == "alpha, beta"
+    assert by_name["plugins_page_url"]["value"] == "https://saved.example"
+
+
+def test_dynamic_component_order_is_stable_between_save_and_load(tmp_path):
+    page = _plugin_page(tmp_path)
+    page.plugin_setting_fields["beta"] = {
+        "max_results": _Widget(2),
+        "timeout_s": _Widget(1.0),
+        "weight": _Widget(0.4),
+        "profiles": _Widget("fast"),
+        "local": _Widget(False),
+        "free_keys": _Widget(""),
+    }
+
+    first = page._plugin_setting_components()
+    second = page._plugin_setting_components()
+    assert first == second, "l'ordre des composants ne doit pas varier"
+    assert len(first) == 12
+
+    payload = page._plugin_settings_payload()
+    updates = page._plugin_settings_updates({"plugins": payload["plugins"]})
+    assert len(updates) == len(first)
+    # alpha (5, 2.5, …) puis beta (2, 1.0, …)
+    assert updates[0]["value"] == 5
+    assert updates[6]["value"] == 2
+
+
+def _direct_page():
+    import types
+
+    page = _page_stub()
+    page.direct_plugin = _Widget("demo")
+    page.direct_plugin_query = _Widget("")
+    page._run_direct_plugin = types.MethodType(
+        BrainedSearchPage._run_direct_plugin, page
+    )
+    page._refresh_direct_plugins = types.MethodType(
+        BrainedSearchPage._refresh_direct_plugins, page
+    )
+    page._plugin_services = types.MethodType(
+        BrainedSearchPage._plugin_services, page
+    )
+    return page
+
+
+def test_direct_plugin_runs_in_its_own_block(monkeypatch):
+    page = _direct_page()
+    seen = {}
+    monkeypatch.setattr(
+        plugins_api,
+        "run_direct_plugin",
+        lambda root, name, query, services=None: seen.update(
+            root=str(root), name=name, query=query, services=services
+        )
+        or {"ok": True, "output": {"hits": 3}},
+    )
+
+    rendered = BrainedSearchPage._run_direct_plugin(page, "demo", "python 3.14")
+
+    assert rendered["ok"] is True
+    assert rendered["plugin"] == "demo"
+    assert rendered["query"] == "python 3.14"
+    assert rendered["result"]["output"]["hits"] == 3
+    assert "indépendant du serveur MCP" in rendered["mcp"]
+    assert seen["name"] == "demo"
+    assert seen["query"] == "python 3.14"
+    assert seen["services"] is not None, "services du pipeline injectés"
+    assert getattr(seen["services"], "fetch_url", None) is not None
+
+
+def test_direct_plugin_reports_a_missing_socle_api(monkeypatch):
+    page = _direct_page()
+
+    def unavailable(*args, **kwargs):
+        raise plugins_api.PluginApiUnavailable("run_direct_plugin")
+
+    monkeypatch.setattr(plugins_api, "run_direct_plugin", unavailable)
+    rendered = BrainedSearchPage._run_direct_plugin(page, "demo", "requête")
+
+    assert rendered["ok"] is False
+    assert "run_direct_plugin" in rendered["error"]
+
+
+def test_direct_plugin_refresh_keeps_a_valid_selection(monkeypatch):
+    page = _direct_page()
+    monkeypatch.setattr(
+        plugins_api,
+        "safe_dashboard_state",
+        lambda: {"root": "/tmp", "allowlist": [], "plugins": [
+            {"name": "alpha"}, {"name": "beta"}
+        ], "errors": []},
+    )
+
+    page.direct_plugin.value = "beta"
+    update = BrainedSearchPage._refresh_direct_plugins(page)
+    assert update["choices"] == ["alpha", "beta"]
+    assert update["value"] == "beta"
+
+
+def test_run_direct_plugin_wrapper_adapts_socle_signatures(monkeypatch):
+    calls = {}
+
+    def fake_find(name):
+        if name == "run_direct_plugin":
+            return None
+        if name == "call_plugin_tool":
+            return lambda plugin_name, query, root=None: calls.update(
+                plugin_name=plugin_name, query=query, root=str(root)
+            ) or {"ok": True}
+        return None
+
+    monkeypatch.setattr(plugins_api, "_find", fake_find)
+    result = plugins_api.run_direct_plugin("/tmp/plugins", "demo", "requête")
+    assert result == {"ok": True}
+    assert calls == {
+        "plugin_name": "demo",
+        "query": "requête",
+        "root": "/tmp/plugins",
+    }
+
+
+def test_run_direct_plugin_wrapper_uses_name_query_signature(monkeypatch):
+    calls = {}
+
+    def fake_direct(name=None, query=None):
+        calls.update(name=name, query=query)
+        return {"ok": True}
+
+    monkeypatch.setattr(
+        plugins_api, "_find", lambda name: fake_direct if name == "run_direct_plugin" else None
+    )
+    assert plugins_api.run_direct_plugin("/tmp", "demo", "q") == {"ok": True}
+    assert calls == {"name": "demo", "query": "q"}

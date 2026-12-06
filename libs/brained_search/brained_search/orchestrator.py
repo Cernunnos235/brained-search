@@ -82,6 +82,7 @@ from .llm1 import (
 from .llm2 import (
     call_llm,
     expand_queries,
+    guess_page_type,
     queries_for_gaps,
     rule_based_select,
     select_urls,
@@ -96,6 +97,21 @@ from .models import (
     SearchResult,
     Trace,
 )
+from .plugin_runtime import (  # noqa: F401 - constantes réexportées (tests)
+    MAX_ERROR_CHARS_PLUGIN,
+    PLUGIN_DEFAULT_TIMEOUT_S,
+    PLUGIN_HIT_WEIGHT,
+    PLUGIN_LOAD_TIMEOUT_S,
+    PLUGIN_MAX_DATA_CHARS,
+    PLUGIN_MAX_TIMEOUT_S,
+    PLUGIN_SCRAPE_QUOTA,
+    PLUGIN_SOURCE_PREFIX,
+    PLUGINS_UNSET as _PLUGINS_UNSET,
+    PluginBatch as _PluginBatch,
+    PluginRuntime,
+    plugin_error_text as _plugin_error_text,
+)
+
 from .providers.base import SearchHit, SearchProvider, normalize_url
 from .providers.anysearch import AnySearchProvider
 from .providers.arxiv import ArxivProvider
@@ -120,6 +136,7 @@ from .providers.unpaywall import UnpaywallResolver, doi_of, retarget
 from .rag import RAGHit, build_rag_queries
 from .routing import serves_language
 from .scrape import scrape_urls
+from .search_plugins import SearchPlugin
 
 logger = logging.getLogger(__name__)
 
@@ -401,7 +418,20 @@ class UnifiedSearchOrchestrator:
         # étape par étape : une exception laisse ainsi une trace partielle
         # exploitable par l'appelant
         self.last_trace: Optional[Trace] = None
+        # fournisseur Web construit à la demande quand `config.search_provider`
+        # est absent : il est mémorisé ici pour que toutes les recherches de
+        # cet orchestrateur partagent la même instance (cooldown des moteurs,
+        # cache de `/config`, clients HTTP) au lieu d'en créer une par appel
+        self._default_web_provider: Optional[SearchProvider] = None
         self._searches: "OrderedDict[str, dict[str, Passage]]" = OrderedDict()
+        # Plugins de pipeline : leur runtime (chargement, exécution, conversion)
+        # vit dans ``plugin_runtime.PluginRuntime``. Le chargement se fait
+        # **par recherche**, jamais à la construction, parce qu'il lit
+        # l'environnement et le disque ; l'état par recherche (dernières
+        # sorties ``output``, compteur des passages ``x…``, drapeau du second
+        # tour) est tenu par le runtime, donc deux recherches simultanées sur
+        # la même instance ne le mélangent pas.
+        self.plugin_runtime = PluginRuntime(self)
         if self.config.provider_plugins is None:
             from .provider_plugins import SearchPluginRegistry
 
@@ -553,6 +583,168 @@ class UnifiedSearchOrchestrator:
             return self._searches.get(search_id)
         return self.last_passages or {}
 
+    # ------------------------------------------------------- plugins de pipeline
+    # Tout le runtime des plugins (chargement, sélection, exécution, conversion)
+    # vit dans :mod:`brained_search.plugin_runtime`. Ne restent ici que ces
+    # délégations — noms et signatures conservés pour les tests et les
+    # intégrateurs — et, plus bas, les appels de pipeline qui les utilisent.
+    @property
+    def plugin_loader(self) -> Optional[Callable[..., Any]]:
+        """Chargeur de plugins injectable (``None`` = chargeur par défaut).
+
+        Point d'injection des tests : un appelable ``loader(services=…) ->
+        (plugins, erreurs)``.
+        """
+        return self.plugin_runtime.loader
+
+    @plugin_loader.setter
+    def plugin_loader(self, loader: Optional[Callable[..., Any]]) -> None:
+        self.plugin_runtime.loader = loader
+
+    def _call_plugin_loader(self, loader):
+        return self.plugin_runtime.call_loader(loader)
+
+    async def _load_runtime_plugins(
+        self, remaining: Callable[[], float]
+    ) -> tuple[list[SearchPlugin], list[str]]:
+        return await self.plugin_runtime.load_runtime_plugins(remaining)
+
+    @staticmethod
+    def _plugin_timeout(plugin: Any, remaining: Callable[[], float]) -> float:
+        return PluginRuntime.plugin_timeout(plugin, remaining)
+
+    @staticmethod
+    def _run_blocking_plugin(plugin: Any, ctx: Any):
+        return PluginRuntime.run_blocking_plugin(plugin, ctx)
+
+    @staticmethod
+    def _profile_key(value: Any) -> str:
+        return PluginRuntime.profile_key(value)
+
+    def _selected_plugins(
+        self, plugins: list[SearchPlugin], request: SearchRequest
+    ) -> list[SearchPlugin]:
+        return self.plugin_runtime.selected_plugins(plugins, request)
+
+    def _coerce_plugin_output(
+        self,
+        raw: Any,
+        plugin: Any,
+        stage: str,
+        errors: list[PartialError],
+    ) -> Optional[Any]:
+        return self.plugin_runtime.coerce_output(raw, plugin, stage, errors)
+
+    async def _run_plugins(
+        self,
+        plugins: list[SearchPlugin],
+        request: SearchRequest,
+        settings: EffectiveSettings,
+        remaining: Callable[[], float],
+        search_id: str = "",
+        errors: Optional[list[PartialError]] = None,
+    ) -> dict[str, Any]:
+        return await self.plugin_runtime.run_plugins(
+            plugins, request, settings, remaining, search_id, errors
+        )
+
+    @staticmethod
+    def _plugin_batch_for(
+        plugins: list[SearchPlugin], outputs: dict[str, Any]
+    ) -> _PluginBatch:
+        return PluginRuntime.batch_for(plugins, outputs)
+
+    async def _runtime_plugin_batch(
+        self,
+        targets: tuple[str, ...],
+        request: SearchRequest,
+        settings: EffectiveSettings,
+        remaining: Callable[[], float],
+        errors: list[PartialError],
+    ) -> _PluginBatch:
+        return await self.plugin_runtime.runtime_batch(
+            targets, request, settings, remaining, errors
+        )
+
+    async def _resolve_plugin_outputs(self, plugin_outputs: Any) -> _PluginBatch:
+        return await self.plugin_runtime.resolve_outputs(plugin_outputs)
+
+    @staticmethod
+    def _plugin_hits_for_rrf(name: str, output: Any) -> list[SearchHit]:
+        return PluginRuntime.hits_for_rrf(name, output)
+
+    def _plugin_inputs_for_web(
+        self, batch: _PluginBatch, trace: Trace
+    ) -> tuple[
+        list[tuple[str, list[SearchHit], float]], list[SearchHit], dict[str, str]
+    ]:
+        return self.plugin_runtime.inputs_for_web(batch, trace)
+
+    def _plugin_passages(
+        self, batch: _PluginBatch, settings: EffectiveSettings
+    ) -> list[Passage]:
+        return self.plugin_runtime.passages(batch, settings)
+
+    def _plugin_results_for(self, search_id: str) -> dict[str, dict]:
+        return self.plugin_runtime.results_for(search_id)
+
+    @staticmethod
+    def _output_results(batch: _PluginBatch) -> dict[str, dict]:
+        return PluginRuntime.output_results(batch)
+
+    def _plugin_scrape_urls(
+        self,
+        hits: Optional[list[SearchHit]],
+        names: Optional[dict[str, str]],
+        web_urls: list[str],
+        trace: Trace,
+    ) -> tuple[list[str], dict[str, str], dict[str, str]]:
+        return self.plugin_runtime.scrape_urls(hits, names, web_urls, trace)
+
+    # -------------------------------------------------- fusion des classements
+    @staticmethod
+    def _ranked_lists(
+        entries: list[tuple[list[SearchHit], float]],
+    ) -> tuple[list[list[SearchHit]], list[float]]:
+        """Classements RRF d'une suite de ``(hits, poids de base)``.
+
+        Les hits d'une recherche **coupée** par le quota partent à part, pondérés
+        bas (§4.16) : une liste incomplète ne peut pas déloger un hit d'une
+        recherche menée à son terme. Les variantes sel_LLM portent leur propre
+        poids de base (``VARIANT_WEIGHT``).
+        """
+        ranked_lists: list[list[SearchHit]] = []
+        weights: list[float] = []
+        for hits, base_weight in entries:
+            full = [h for h in hits if not getattr(h, "partial", False)]
+            cut = [h for h in hits if getattr(h, "partial", False)]
+            for part, factor in ((full, 1.0), (cut, PARTIAL_HIT_WEIGHT)):
+                if part:
+                    ranked_lists.append(part)
+                    weights.append(base_weight * factor)
+        return ranked_lists, weights
+
+    def _merge_web_hits(
+        self, ranked_lists: list[list[SearchHit]], weights: list[float]
+    ) -> list[SearchHit]:
+        """Fusion RRF des classements, puis déduplication par URL normalisée."""
+        if not ranked_lists:
+            return []
+        fused = rrf(
+            ranked_lists,
+            k=self.config.rrf_k,
+            id_of=lambda h: h.url,
+            weights=weights,
+        )
+        all_hits: list[SearchHit] = []
+        seen_urls: set[str] = set()
+        for hit, _score in fused:
+            url = normalize_url(hit.url)
+            if url and url not in seen_urls:
+                seen_urls.add(url)
+                all_hits.append(hit)
+        return all_hits
+
     # ------------------------------------------------------------------ RAG
     async def _run_rag(
         self, request: SearchRequest, settings: EffectiveSettings, trace: Trace
@@ -602,20 +794,41 @@ class UnifiedSearchOrchestrator:
 
     # -------------------------------------------------------- fournisseurs Web
     def base_web_provider(self) -> SearchProvider:
-        """Fournisseur principal de la recherche Web (SearXNG par défaut)."""
+        """Fournisseur principal de la recherche Web (SearXNG par défaut).
+
+        L'instance est **unique par orchestrateur** : le pont ktem l'injecte
+        (``config.search_provider``) ; sinon elle est construite une fois puis
+        mémorisée, pour que deux recherches ne repartent pas avec un tampon
+        ``last_partial_hits`` neuf et des moteurs suspendus oubliés.
+        """
         if self.config.search_provider is not None:
             return self.config.search_provider
-        return SearXNGProvider(
-            self.config.searxng_url,
-            self.config.searxng_timeout_s,
-            cache_ttl_s=self.config.search_cache_ttl_s,
-            max_retries=self.config.searxng_max_retries,
-            engine_cooldown_s=self.config.searxng_engine_cooldown_s,
-            max_concurrency=self.config.searxng_max_concurrency,
-            engines=self.config.searxng_engines,
-            categories=self.config.searxng_categories,
-            safesearch=self.config.searxng_safesearch,
-        )
+        if self._default_web_provider is None:
+            self._default_web_provider = SearXNGProvider(
+                self.config.searxng_url,
+                self.config.searxng_timeout_s,
+                cache_ttl_s=self.config.search_cache_ttl_s,
+                max_retries=self.config.searxng_max_retries,
+                engine_cooldown_s=self.config.searxng_engine_cooldown_s,
+                max_concurrency=self.config.searxng_max_concurrency,
+                engines=self.config.searxng_engines,
+                categories=self.config.searxng_categories,
+                safesearch=self.config.searxng_safesearch,
+            )
+        return self._default_web_provider
+
+    @property
+    def shared_searxng(self) -> Optional[SearXNGProvider]:
+        """Instance SearXNG partagée par l'orchestrateur (lecture seule).
+
+        Destinée aux plugins : elle porte le cache, la suspension des moteurs
+        et le tampon de résultats partiels, donc un plugin doit la recevoir
+        plutôt que d'en construire une autre. ``None`` quand le fournisseur
+        injecté n'est pas un ``SearXNGProvider`` (fournisseur factice ou
+        plugin).
+        """
+        provider = self.base_web_provider()
+        return provider if isinstance(provider, SearXNGProvider) else None
 
     def langsearch_provider(self, opts: SearchOptions) -> Optional[LangSearchProvider]:
         """Fournisseur LangSearch de la requête, ou ``None``.
@@ -1435,6 +1648,8 @@ class UnifiedSearchOrchestrator:
         settings: EffectiveSettings,
         trace: Trace,
         remaining: Callable[[], float],
+        *,
+        plugin_outputs: Any = _PLUGINS_UNSET,
     ) -> tuple[list[Passage], list[PartialError]]:
         """Web retrieval with independent controls for each keyword set.
 
@@ -1971,17 +2186,30 @@ class UnifiedSearchOrchestrator:
         # un hit récupéré sur une recherche coupée ne peut pas déloger un hit
         # d'une recherche menée à son terme : il part dans un classement à
         # part, pondéré bas (§4.16)
-        ranked_lists, weights = [], []
-        for index, hits in enumerate(results):
-            base_weight = (
-                VARIANT_WEIGHT if index >= len(queries) else 1.0
-            )
-            full = [h for h in hits if not getattr(h, "partial", False)]
-            cut = [h for h in hits if getattr(h, "partial", False)]
-            for part, factor in ((full, 1.0), (cut, PARTIAL_HIT_WEIGHT)):
-                if part:
-                    ranked_lists.append(part)
-                    weights.append(base_weight * factor)
+        ranked_lists, weights = self._ranked_lists(
+            [
+                (hits, VARIANT_WEIGHT if index >= len(queries) else 1.0)
+                for index, hits in enumerate(results)
+            ]
+        )
+        # Plugins ``llm2`` : leurs hits sont des résultats bruts comme les
+        # autres, donc ils concourent au RRF avec leur poids déclaré. Leur
+        # provenance est nommée dans la trace dès qu'ils fournissent un hit.
+        # Le runtime résout les trois formes de ``plugin_outputs`` : absent
+        # (appel direct du chemin Web : il charge et exécute les plugins),
+        # ``None`` (aucun plugin) ou la tâche des plugins lancée par
+        # ``_retrieve``, jointe ici avant la fusion RRF. Le second tour de
+        # ``research`` n'exécute aucun plugin.
+        plugin_batch = await self.plugin_runtime.web_batch(
+            plugin_outputs, request, settings, remaining, errors
+        )
+        plugin_llm2_hits, plugin_scraper_hits, plugin_scraper_names = (
+            self._plugin_inputs_for_web(plugin_batch, trace)
+        )
+        for name, hits, weight in plugin_llm2_hits:
+            if hits:
+                ranked_lists.append(hits)
+                weights.append(weight)
         if not ranked_lists and lang_provider is not None and not lang_used:
             # Dernier recours (§4.23) : SearXNG muet **et** API facturées en
             # panne. LangSearch répond alors pour le premier ensemble — sans
@@ -2001,11 +2229,13 @@ class UnifiedSearchOrchestrator:
                 trace.queries.append(
                     f"web last resort: {request.web_queries[0].query} [langsearch]"
                 )
-        if not ranked_lists:
+        if not ranked_lists and not plugin_scraper_hits:
             # Un vide silencieux est indétectable par l'appelant : sans cette
             # ligne, un SearXNG muet et un SERP non configuré rendaient
             # ``passages: []`` sans aucun ``partial_error``. Une étape déjà
-            # interrompue a nommé sa cause : on ne la répète pas.
+            # interrompue a nommé sa cause : on ne la répète pas. Des pages
+            # fournies par un plugin ``scraper`` comptent comme une source :
+            # il n'y a alors rien à signaler.
             if not any(error.stage == "web_search" for error in errors):
                 errors.append(
                     PartialError(
@@ -2018,16 +2248,16 @@ class UnifiedSearchOrchestrator:
                     )
                 )
             return [], errors
-        fused = rrf(ranked_lists, k=self.config.rrf_k, id_of=lambda h: h.url, weights=weights)
-        all_hits: list[SearchHit] = []
-        seen_urls: set[str] = set()
-        for hit, _score in fused:
-            url = normalize_url(hit.url)
-            if url and url not in seen_urls:
-                seen_urls.add(url)
-                all_hits.append(hit)
+        all_hits = self._merge_web_hits(ranked_lists, weights)
         return await self._scrape_web_hits(
-            request, settings, trace, errors, remaining, all_hits
+            request,
+            settings,
+            trace,
+            errors,
+            remaining,
+            all_hits,
+            plugin_scraper_hits=plugin_scraper_hits,
+            plugin_scraper_names=plugin_scraper_names,
         )
 
     async def _run_web(
@@ -2036,6 +2266,8 @@ class UnifiedSearchOrchestrator:
         settings: EffectiveSettings,
         trace: Trace,
         remaining: Callable[[], float],
+        *,
+        plugin_outputs: Any = _PLUGINS_UNSET,
     ) -> tuple[list[Passage], list[PartialError]]:
         errors: list[PartialError] = []
         if "web" not in request.sources:
@@ -2331,18 +2563,27 @@ class UnifiedSearchOrchestrator:
         # bout à bout donnait presque toute la place à la première requête.
         # même règle qu'au chemin groupé : les hits récupérés sur une
         # recherche coupée sont classés à part et pondérés bas (§4.16)
-        ranked_lists, weights = [], []
-        for results, base_weight in (
-            (base_results, 1.0),
-            (variant_results, VARIANT_WEIGHT),
-        ):
-            for hits in results:
-                full = [h for h in hits if not getattr(h, "partial", False)]
-                cut = [h for h in hits if getattr(h, "partial", False)]
-                for part, factor in ((full, 1.0), (cut, PARTIAL_HIT_WEIGHT)):
-                    if part:
-                        ranked_lists.append(part)
-                        weights.append(base_weight * factor)
+        ranked_lists, weights = self._ranked_lists(
+            [(hits, 1.0) for hits in base_results]
+            + [(hits, VARIANT_WEIGHT) for hits in variant_results]
+        )
+        # Plugins ``llm2`` : hits bruts versés dans le RRF avec leur poids ;
+        # ``scraper`` : pages déjà filtrées, lues sans passer par sel_LLM.
+        # Le runtime résout les trois formes de ``plugin_outputs`` : absent
+        # (appel direct du chemin Web : il charge et exécute les plugins),
+        # ``None`` (aucun plugin) ou la tâche des plugins lancée par
+        # ``_retrieve``, jointe ici avant la fusion RRF. Le second tour de
+        # ``research`` n'exécute aucun plugin.
+        plugin_batch = await self.plugin_runtime.web_batch(
+            plugin_outputs, request, settings, remaining, errors
+        )
+        plugin_llm2_hits, plugin_scraper_hits, plugin_scraper_names = (
+            self._plugin_inputs_for_web(plugin_batch, trace)
+        )
+        for name, hits, weight in plugin_llm2_hits:
+            if hits:
+                ranked_lists.append(hits)
+                weights.append(weight)
         if not ranked_lists and lang_provider is not None:
             # même dernier recours qu'en voie groupée (§4.23), sur la première
             # requête : elle n'a jamais été envoyée à LangSearch
@@ -2361,9 +2602,10 @@ class UnifiedSearchOrchestrator:
                 trace.queries.append(
                     f"web last resort: {queries[0] if queries else request.brief} [langsearch]"
                 )
-        if not ranked_lists:
+        if not ranked_lists and not plugin_scraper_hits:
             # même règle qu'en voie groupée : un vide doit être nommé, sans
-            # répéter une interruption déjà rapportée
+            # répéter une interruption déjà rapportée. Des pages de plugin
+            # ``scraper`` sont une source : rien à signaler alors.
             if not any(error.stage == "web_search" for error in errors):
                 errors.append(
                     PartialError(
@@ -2376,16 +2618,16 @@ class UnifiedSearchOrchestrator:
                     )
                 )
             return [], errors
-        fused = rrf(ranked_lists, k=self.config.rrf_k, id_of=lambda h: h.url, weights=weights)
-        all_hits: list[SearchHit] = []
-        seen_urls: set[str] = set()
-        for hit, _score in fused:
-            url = normalize_url(hit.url)
-            if url and url not in seen_urls:
-                seen_urls.add(url)
-                all_hits.append(hit)
+        all_hits = self._merge_web_hits(ranked_lists, weights)
         return await self._scrape_web_hits(
-            request, settings, trace, errors, remaining, all_hits
+            request,
+            settings,
+            trace,
+            errors,
+            remaining,
+            all_hits,
+            plugin_scraper_hits=plugin_scraper_hits,
+            plugin_scraper_names=plugin_scraper_names,
         )
 
     def _speculative_urls(
@@ -2427,8 +2669,21 @@ class UnifiedSearchOrchestrator:
         errors: list[PartialError],
         remaining: Callable[[], float],
         all_hits: list[SearchHit],
+        *,
+        plugin_scraper_hits: Optional[list[SearchHit]] = None,
+        plugin_scraper_names: Optional[dict[str, str]] = None,
     ) -> tuple[list[Passage], list[PartialError]]:
-        """Select, scrape and normalize candidates for either Web input form."""
+        """Select, scrape and normalize candidates for either Web input form.
+
+        ``plugin_scraper_hits`` sont des pages qu'un plugin de cible
+        ``scraper`` a **déjà choisies** : elles ne passent ni par sel_LLM ni par
+        la réserve, ne comptent ni dans ``max_urls`` ni dans le quota de
+        remplacement, et sont lues par un appel ``scrape_urls`` séparé (même
+        budget d'étape, mêmes garde-fous) limité à
+        :data:`PLUGIN_SCRAPE_QUOTA` URL uniques. Une URL déjà sélectionnée par
+        le Web n'est pas relue. ``plugin_scraper_names`` nomme le plugin à
+        créditer, par URL normalisée.
+        """
         opts = request.options
         # Unpaywall (4.md §4.38) : l'URL d'un DOI devient le lien **libre** du
         # même article, avant le scraping — une page de péage ne rend aucun
@@ -2526,7 +2781,34 @@ class UnifiedSearchOrchestrator:
         urls = candidates[: settings.max_urls]
         reserve = candidates[settings.max_urls :]
 
-        if not urls:
+        # Pages d'un plugin ``scraper`` : le plugin a déjà filtré, elles ne
+        # passent donc ni par sel_LLM ni par la réserve. Quota et dédup d'URL
+        # avant tout scraping, pour ne pas lire deux fois la même page : une
+        # URL de plugin déjà **sélectionnée** (``urls``) ou présente dans la
+        # **réserve** (``reserve``) est écartée ici, sinon la réserve la
+        # relirait au moment de remplacer une page en échec.
+        # ``None`` = appel direct de cette méthode, hors pipeline : les plugins
+        # ``scraper`` sont alors chargés et exécutés ici (un appel via
+        # ``_run_web`` passe toujours une liste, éventuellement vide).
+        if plugin_scraper_hits is None:
+            batch = await self._runtime_plugin_batch(
+                ("scraper",), request, settings, remaining, errors
+            )
+            _, plugin_scraper_hits, plugin_scraper_names = self._plugin_inputs_for_web(
+                batch, trace
+            )
+        plugin_urls, plugin_owners, plugin_titles = self._plugin_scrape_urls(
+            plugin_scraper_hits, plugin_scraper_names, urls + reserve, trace
+        )
+        plugin_task = (
+            asyncio.create_task(
+                scrape_urls(plugin_urls, budget_s=scrape_budget, **scrape_kwargs)
+            )
+            if plugin_urls
+            else None
+        )
+
+        if not urls and plugin_task is None:
             if speculative_task is not None:
                 speculative_task.cancel()
                 await asyncio.gather(speculative_task, return_exceptions=True)
@@ -2594,6 +2876,13 @@ class UnifiedSearchOrchestrator:
                     raw_passages.append(page)
             scrape_errors.extend(reserve_errors)
             trace.urls_reserve = sorted(kept_reserve)
+        # Pages des plugins ``scraper`` : lues en parallèle des pages Web, avec
+        # le même budget d'étape ; elles n'entrent ni dans ``max_urls`` ni dans
+        # le déficit de la réserve (calculé plus haut sur les seules pages Web).
+        plugin_pages: list[dict] = []
+        if plugin_task is not None:
+            plugin_pages, plugin_errors = await plugin_task
+            scrape_errors.extend(plugin_errors)
         for e in scrape_errors:
             errors.append(PartialError(stage="scrape", target=e["url"], error=e["error"]))
             trace.pages_failed.append(e)
@@ -2617,6 +2906,39 @@ class UnifiedSearchOrchestrator:
                             "date": info.get("date"),
                             "reason": info.get("reason", ""),
                             "used_fallback": selection.used_fallback,
+                        }
+                    },
+                )
+            )
+        # Les pages de plugin continuent la numérotation ``w…`` (ce sont des
+        # pages Web) : aucun identifiant ``x…`` ici, ceux-là sont réservés aux
+        # passages fournis par la cible ``llm1``.
+        web_urls = {p["url"] for p in raw_passages}
+        for p in plugin_pages:
+            url = p["url"]
+            if url in web_urls:
+                # URL déjà lue comme page Web : une seule entrée, provenance Web
+                continue
+            web_urls.add(url)
+            owner = plugin_owners.get(normalize_url(url), "")
+            passages.append(
+                Passage(
+                    id=f"w{len(passages) + 1}",
+                    kind="web",
+                    text=p["text"],
+                    quote=p["text"][:300],
+                    source=url,
+                    url=url,
+                    title=p.get("title") or plugin_titles.get(normalize_url(url), ""),
+                    date=p.get("date"),
+                    metadata={
+                        "selection": {
+                            "plugin": owner,
+                            "reason": "plugin scraper",
+                            "used_fallback": False,
+                            "score": None,
+                            "page_type": guess_page_type(url),
+                            "date": p.get("date"),
                         }
                     },
                 )
@@ -2859,12 +3181,28 @@ class UnifiedSearchOrchestrator:
         trace: Trace,
         errors: list[PartialError],
         remaining: Callable[[], float],
+        *,
+        search_id: str = "",
     ) -> list[Passage]:
-        """Branches RAG + Web en parallèle, puis fusion/reranking.
+        """Branches RAG + Web + plugins en parallèle, puis fusion/reranking.
 
         Phase commune à :meth:`research` (qui poursuit par la synthèse sum_LLM)
         et :meth:`research_raw` (qui s'arrête là et renvoie les passages).
+
+        Les plugins de pipeline sont chargés **à chaque recherche** (aucun
+        cache : l'environnement et les dossiers sont relus) puis exécutés dans
+        une troisième branche, en parallèle du RAG et du Web. Les plugins
+        ``llm2``/``scraper`` sont liés au chemin Web : la branche Web attend
+        leur sortie juste avant la fusion RRF (elle court donc pendant les
+        appels aux fournisseurs), tandis que ``llm1``/``output`` n'attendent
+        personne. Une branche qui échoue ou est interrompue ne fait perdre ni
+        les autres ni la recherche.
         """
+        # sorties de plugins de la dernière recherche : réinitialisées ici,
+        # comme ``last_trace``, pour qu'une recherche sans plugin n'hérite pas
+        # des données de la précédente
+        self.plugin_runtime.reset_search_state()
+
         # Pas d'ensemble chinois automatique : un groupe non demandé coûte
         # un appel sel_LLM, un crédit Baidu et du temps. Le canal chinois ne
         # sert que les groupes explicitement fournis par l'appelant.
@@ -2875,20 +3213,69 @@ class UnifiedSearchOrchestrator:
             finally:
                 trace.stages[stage] = round(time.monotonic() - t0, 2)
 
+        # Le chargement des plugins part **avec** le RAG et le Web, pas avant :
+        # il lit l'environnement et le disque (jusqu'à PLUGIN_LOAD_TIMEOUT_S)
+        # et ne doit pas prélever ce temps sur le début de la recherche. Une
+        # seule lecture par recherche : les deux groupes attendent cette tâche,
+        # et le chemin Web ne charge jamais les plugins lui-même.
+        load_task: asyncio.Task = asyncio.create_task(
+            self.plugin_runtime.active_plugins(request, remaining, errors)
+        )
+
+        # Deux groupes de plugins : ceux qui alimentent le chemin Web
+        # (``llm2``/``scraper``, dont les hits sont joints avant le RRF) et les
+        # autres (``llm1``/``output``), qui n'attendent personne. Les séparer
+        # évite qu'un plugin ``llm1`` lent retarde le scraping Web.
+        async def _run_plugin_group(targets: tuple[str, ...]) -> _PluginBatch:
+            plugins = [
+                plugin
+                for plugin in await load_task
+                if getattr(plugin, "target", "") in targets
+            ]
+            if not plugins:
+                return _PluginBatch()
+            outputs = await self._run_plugins(
+                plugins, request, settings, remaining, search_id, errors
+            )
+            return self._plugin_batch_for(plugins, outputs)
+
+        web_plugin_task = asyncio.create_task(
+            _run_plugin_group(("llm2", "scraper"))
+        )
+        plugin_task = asyncio.create_task(_run_plugin_group(("llm1", "output")))
+
         rag_task = asyncio.create_task(
             _branch("rag", self._run_rag(request, settings, trace))
         )
+        # le chemin Web reçoit la **tâche** des plugins ``llm2``/``scraper``
+        # (pas leur résultat) : ils courent pendant les appels aux
+        # fournisseurs, et leurs hits sont joints juste avant la fusion RRF.
+        # Elle est transmise **toujours**, même vide : hors ``_retrieve``, seul
+        # un appel direct explicite fait charger les plugins par le chemin Web.
         web_task = asyncio.create_task(
             _branch(
                 "web",
                 (
-                    self._run_grouped_web(request, settings, trace, remaining)
+                    self._run_grouped_web(
+                        request,
+                        settings,
+                        trace,
+                        remaining,
+                        plugin_outputs=web_plugin_task,
+                    )
                     if request.web_queries
-                    else self._run_web(request, settings, trace, remaining)
+                    else self._run_web(
+                        request,
+                        settings,
+                        trace,
+                        remaining,
+                        plugin_outputs=web_plugin_task,
+                    )
                 ),
             )
         )
-        done, pending = await asyncio.wait({rag_task, web_task}, timeout=remaining())
+        tasks = {rag_task, web_task, plugin_task}
+        done, pending = await asyncio.wait(tasks, timeout=remaining())
 
         # une branche interrompue ne doit pas faire perdre l'autre : ce qui est
         # terminé est conservé (avant, l'échéance rendait 0 passage des deux
@@ -2920,20 +3307,65 @@ class UnifiedSearchOrchestrator:
                         ),
                     )
                 )
+        plugin_batch = _PluginBatch()
+        if plugin_task in done and not plugin_task.cancelled():
+            try:
+                plugin_batch = plugin_task.result()
+            except Exception as e:
+                errors.append(
+                    PartialError(
+                        stage="plugin",
+                        target="plugins",
+                        error=_plugin_error_text(e),
+                    )
+                )
+        else:
+            errors.append(
+                PartialError(
+                    stage="retrieval",
+                    target="plugins",
+                    error=(
+                        "branche de plugins interrompue à l'échéance "
+                        f"({settings.deadline_s:g} s)"
+                    ),
+                )
+            )
         if pending:
             for task in pending:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
+        for subtask in (web_plugin_task, plugin_task):
+            # une branche annulée laisse ses groupes de plugins sans lecteur :
+            # ils ne doivent pas rester en vol
+            if not subtask.done():
+                subtask.cancel()
+                await asyncio.gather(subtask, return_exceptions=True)
+        if not load_task.done():
+            # les deux groupes annulés n'attendent plus le chargement
+            load_task.cancel()
+            await asyncio.gather(load_task, return_exceptions=True)
 
         (rag_p, rag_e) = collected.get("rag", ([], []))
         (web_p, web_e) = collected.get("web", ([], []))
         errors.extend(rag_e)
         errors.extend(web_e)
 
+        # passages ``llm1`` : joints aux passages Web **avant** la fusion, qui
+        # déduplique déjà le texte entre sources
+        plugin_p = self.plugin_runtime.passages(plugin_batch, settings)
+        # indexé par recherche : deux recherches simultanées sur la même
+        # instance ne mélangent pas leurs données de plugins ``output``
+        self.plugin_runtime.store_outputs(search_id, plugin_batch, MAX_TRACKED_SEARCHES)
+
         # le reranking a son propre budget : il ne doit pas manger la synthèse
         try:
             return await self._run_bounded(
-                self._fuse_and_rerank, remaining(), request, settings, rag_p, web_p
+                self._fuse_and_rerank,
+                remaining(),
+                request,
+                settings,
+                rag_p,
+                web_p + plugin_p,
             )
         except asyncio.TimeoutError:
             errors.append(
@@ -2963,7 +3395,9 @@ class UnifiedSearchOrchestrator:
         def _remaining() -> float:
             return max(1.0, settings.deadline_s - (time.monotonic() - start))
 
-        passages = await self._retrieve(request, settings, trace, errors, _remaining)
+        passages = await self._retrieve(
+            request, settings, trace, errors, _remaining, search_id=search_id
+        )
         trace.duration_s = round(time.monotonic() - start, 2)
         trace.tokens = {"synthesis": "skipped (raw)"}
         self.register_passages(search_id, passages)
@@ -2972,6 +3406,7 @@ class UnifiedSearchOrchestrator:
             answer=_format_raw_answer(request.brief, passages),
             passages=passages,
             partial_errors=errors,
+            plugin_results=self._plugin_results_for(search_id),
             trace=trace,
             request={
                 "profile": request.profile,
@@ -3096,7 +3531,9 @@ class UnifiedSearchOrchestrator:
         def _remaining() -> float:
             return max(1.0, deadline - (time.monotonic() - start))
 
-        passages = await self._retrieve(request, settings, trace, errors, _remaining)
+        passages = await self._retrieve(
+            request, settings, trace, errors, _remaining, search_id=search_id
+        )
 
         # la synthèse est bornée par le temps restant (asynchrone natif :
         # annulable, contrairement à un thread bloqué) ; en cas de
@@ -3155,13 +3592,31 @@ class UnifiedSearchOrchestrator:
                 # langue × catégorie (un moteur SearXNG et une API par ensemble)
                 runner = self._run_grouped_web if web_queries else self._run_web
                 t0_second = time.monotonic()
+                # le second tour réaffecte ``trace.providers`` dans les deux
+                # chemins Web : les fournisseurs du premier tour (dont
+                # ``plugin:<nom>``) sont mémorisés pour être rétablis ensuite
+                providers_first_pass = list(trace.providers)
                 try:
-                    web_p2, web_e2 = await asyncio.wait_for(
-                        runner(followup, followup_settings, trace, _remaining),
-                        timeout=_remaining(),
-                    )
+                    # second tour **sans plugin** : le contexte empêche le
+                    # chemin Web de recharger les plugins quand il est appelé
+                    # sans ``plugin_outputs`` (premier tour uniquement)
+                    with self.plugin_runtime.suppress_direct_load():
+                        web_p2, web_e2 = await asyncio.wait_for(
+                            runner(
+                                followup, followup_settings, trace, _remaining
+                            ),
+                            timeout=_remaining(),
+                        )
                 except asyncio.TimeoutError:
                     web_p2, web_e2 = [], []
+                # union sans doublon, dans l'ordre : premier tour, puis ce que
+                # le second a ajouté — un plugin ``llm2`` du premier tour
+                # reste donc nommé dans la trace finale
+                trace.providers = providers_first_pass + [
+                    provider
+                    for provider in trace.providers
+                    if provider not in providers_first_pass
+                ]
                 errors.extend(web_e2)
                 # la trace est écrite à la fin : la seconde synthèse réinitialise
                 # ``trace.tokens``, ce qui effacerait cette ligne
@@ -3212,6 +3667,7 @@ class UnifiedSearchOrchestrator:
             contradictions=contradictions,
             missing=missing,
             partial_errors=errors,
+            plugin_results=self._plugin_results_for(search_id),
             trace=trace,
             request={
                 "profile": request.profile,

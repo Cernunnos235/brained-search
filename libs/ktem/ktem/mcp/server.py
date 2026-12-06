@@ -96,6 +96,61 @@ def selected_tools() -> Optional[set]:
     return parse_tools(env_value("MCP_TOOLS"))
 
 
+#: Préfixe des outils MCP dynamiques (un par plugin de pipeline ``output``).
+PLUGIN_TOOL_PREFIX = "plugin_"
+
+#: Sentinelle « sélection non fournie » (``None`` veut dire « tous les outils »).
+_SELECTION_UNSET: object = object()
+
+
+def selected_plugin_tools(selection=_SELECTION_UNSET) -> Optional[set]:
+    """Sous-sélection d'outils ``plugin_<name>`` déduite de la sélection GUI.
+
+    ``None`` (aucune sélection : tous les outils) reste ``None`` — les plugins
+    actifs sont alors tous exposés. Une sélection explicite ne laisse passer que
+    ses entrées ``plugin_…`` : un outil de plugin n'est donc **jamais** exposé
+    en contournant ``mcp_tools.json``. L'interface doit lister les outils de
+    plugins (:func:`available_plugin_tools`) pour qu'ils puissent y être cochés.
+
+    ``selection`` vaut par défaut le résultat de :func:`selected_tools`.
+    """
+    if selection is _SELECTION_UNSET:
+        selection = selected_tools()
+    if selection is None:
+        return None
+    return {
+        str(name) for name in selection if str(name).startswith(PLUGIN_TOOL_PREFIX)
+    }
+
+
+def selected_fixed_tools(selection) -> Optional[set]:
+    """Part de la sélection qui désigne des outils **fixes**.
+
+    Les noms ``plugin_…`` sont retirés : ils sont exposés par ``plugin_tools``
+    et non par ``tools`` (sinon ``create_server`` les signalerait comme
+    inconnus). ``None`` reste ``None`` (tous les outils fixes).
+    """
+    if selection is None:
+        return None
+    return {
+        str(name)
+        for name in selection
+        if not str(name).startswith(PLUGIN_TOOL_PREFIX)
+    }
+
+
+def available_plugin_tools() -> list[str]:
+    """Outils MCP dynamiques des plugins actifs (à intégrer à la sélection).
+
+    Dérivé des manifestes (``enabled`` + allowlist ``BRAINED_PIPELINE_PLUGINS``,
+    cible ``output``) : aucun ``plugin.py`` n'est importé. La liste ne change
+    qu'après reconstruction du serveur MCP (restart de l'endpoint).
+    """
+    from brained_search.mcp_server import plugin_tool_names
+
+    return plugin_tool_names()
+
+
 def build_mcp_server(app, user_id: str = DEFAULT_MCP_USER):
     """Serveur MCP complet (index ktem + web) pour cet utilisateur.
 
@@ -105,12 +160,22 @@ def build_mcp_server(app, user_id: str = DEFAULT_MCP_USER):
     (``rag_search`` / ``list_collections``) via ``config.rag_backend``, et
     n'expose que les outils sélectionnés (GUI, sinon ``BRAINED_MCP_TOOLS``,
     sinon tous).
+
+    Les outils de plugins (``plugin_<name>``) suivent la **même** sélection :
+    ``plugin_tools=None`` (sélection « tous ») expose tous les plugins actifs,
+    une sélection explicite n'expose que les entrées ``plugin_…`` qu'elle
+    contient. Les outils fixes ne sont pas affectés.
     """
     from brained_search.mcp_server import create_server
 
     from ktem.brained_search_bridge import get_orchestrator
 
-    return create_server(get_orchestrator(app, user_id), tools=selected_tools())
+    selection = selected_tools()
+    return create_server(
+        get_orchestrator(app, user_id),
+        tools=selected_fixed_tools(selection),
+        plugin_tools=selected_plugin_tools(selection),
+    )
 
 
 def _serve(app, settings, user_id: str) -> None:

@@ -23,6 +23,25 @@ from brained_search.providers import gdelt, semanticscholar, stackexchange
 
 
 @pytest.fixture(autouse=True)
+def _no_pipeline_plugins_from_env():
+    """Aucun plugin de pipeline de l'environnement ne fuit d'un test à l'autre.
+
+    Le chargeur lit ``BRAINED_PIPELINE_PLUGINS`` et
+    ``BRAINED_PIPELINE_PLUGINS_DIR`` : une variable posée par le shell, un
+    ``.env`` ou un test précédent ferait charger de vrais plugins dans des tests
+    qui n'en veulent pas. Les deux sont donc vidées pour chaque test ; un test
+    qui veut des plugins les déclare lui-même (``mock.patch.dict``), et son
+    patch — posé **après** cette fixture — l'emporte, puis est défait avant le
+    rétablissement final.
+    """
+    with mock.patch.dict(
+        os.environ,
+        {"BRAINED_PIPELINE_PLUGINS": "", "BRAINED_PIPELINE_PLUGINS_DIR": ""},
+    ):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _no_external_apis():
     """Aucun test ne part vers une API externe par défaut."""
     with mock.patch.dict(

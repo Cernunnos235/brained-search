@@ -179,6 +179,47 @@ Ce paragraphe est commité sur `master` **après** `33f2b42` : la révision publ
 ne le contient pas. Pour l'aligner, reconstruire la branche publiée depuis
 `master` par le même procédé.
 
+### Sauvegarde locale puis GitHub du 2026-12-06 (37ᵉ passe — passes 32 à 34)
+
+| Étape | Résultat |
+|---|---|
+| sauvegarde locale | commit **`52f6d21`** sur `master` — 48 fichiers : affirmations vérifiées phrase par phrase (32ᵉ), socle `providers/api_base.py` et onze fournisseurs avec leurs tests (33ᵉ), outil MCP `scrape_urls` (34ᵉ) ; suites relancées : **661** `libs/brained_search` (24,8 s), **181/182** `libs/ktem` (l'échec antérieur `test_optimizer_prompt_comes_from_the_repository`) |
+| branche publiée | `publication-github` = **`781bfa6`** : arbre de `master` `52f6d21` moins `AGENTS.md`, `4.md`, `6.md` et `pannes.md`, plus le bloc d'exclusions de `.gitignore` (blob `abe6efc` réutilisé) — **533 fichiers** |
+| push | `--force-with-lease=refs/heads/main:33f2b42… github publication-github:main` → `33f2b42..781bfa6` ; `refs/heads/main` distant vérifié à **`781bfa6`** |
+
+`git diff --stat master publication-github` rend **cinq lignes** (`.gitignore`
++12, `4.md` −4213, `6.md` −259, `AGENTS.md` −3, `pannes.md` −1) : le contenu
+publié reste, au fichier près, celui de `master`.
+
+Trois constats de cette passe :
+
+- **Le commit publié n'est plus un commit racine** (écart assumé avec §4.26
+  ci-dessus). Un commit racine fait ré-envoyer tout l'arbre : **13 Mio**,
+  mesurés à **27 Kio/s** (`Écriture des objets: 8% (49/610), 1.91 Mio |
+  27.00 Kio/s`), soit ~8 min, alors qu'une commande lancée par l'agent est
+  coupée à 295 s — deux tentatives se sont terminées en `send-pack: unexpected
+  disconnect while reading sideband packet`, une troisième n'a pas été
+  approuvée. Le commit publié garde donc pour **parent** le commit publié
+  précédent (`33f2b42`) : seuls **53 blobs**, **1,3 Mio**, manquaient au dépôt
+  distant, et le push est passé en quelques secondes. L'arbre publié est celui
+  qu'aurait donné un commit racine, et l'historique local (qui porte le jeton
+  révoqué depuis `ee115d7`) n'est toujours pas publié. Pour revenir à un commit
+  racine, le procédé de §4.26 marche toujours — il faut simplement disposer de
+  ~8 min de réseau.
+- **Un test de la 33ᵉ passe ne s'exécutait pas** :
+  `test_the_bot_wall_is_named_instead_of_a_json_error` était un `async def`
+  dans une classe `unittest.TestCase`, donc compté « passé » sans être attendu
+  (`RuntimeWarning: coroutine … was never awaited`). Déplacé dans
+  `DblpBotWallTests(IsolatedAsyncioTestCase)`, il passe réellement.
+- **Une autre session travaille dans le même arbre** : les passes 35 (`RRF`) et
+  36 (`SearXNGProvider`) sont apparues **après** `52f6d21` ; elles ne sont ni
+  commitées ni publiées par cette passe. Le bloc de `4.md` ajouté ici a donc été
+  indexé seul (`hash-object` + `update-index --cacheinfo`), pour ne pas commiter
+  leur documentation sans leur code.
+
+Ce paragraphe est commité sur `master` **après** `781bfa6` : la révision publiée
+ne le contient pas.
+
 ## 8.7 Où stocker les jetons (jamais dans le dépôt)
 
 État constaté : le jeton GitHub est écrit en clair dans `AGENTS.md`, qui **est

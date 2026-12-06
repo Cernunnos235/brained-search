@@ -21,6 +21,24 @@ def text_fingerprint(text: str) -> str:
     return hashlib.sha1(norm.encode("utf-8")).hexdigest()
 
 
+def ranking_key(identifier) -> str:
+    """Clé de tri texte d'un identifiant (départage déterministe du RRF).
+
+    Une URL reste elle-même — le tri est donc alphabétique —, un tuple
+    ``(doc_id, extrait)`` devient son texte, et tout autre type passe par
+    ``str()``. Comme on ne compare ensuite que ces textes, un mélange
+    d'identifiants de types différents (donc non comparables) ne lève pas ;
+    deux identifiants identiques partagent la même clé et ont déjà cumulé
+    leurs scores.
+    """
+    if isinstance(identifier, str):
+        return identifier
+    try:
+        return str(identifier)
+    except Exception:  # un objet sans __str__ exploitable : nom du type suffit
+        return f"<{type(identifier).__name__}>"
+
+
 def rrf(
     ranked_lists: Iterable[list],
     k: int = 60,
@@ -36,6 +54,11 @@ def rrf(
     plus fiable pèse davantage. Un item présent dans plusieurs listes cumule
     donc les contributions, ce qui fait remonter les URL trouvées par
     plusieurs requêtes ou moteurs.
+
+    À score égal, le départage ne dépend pas de l'ordre d'arrivée des listes :
+    le tri est ``(-score, ranking_key(id_of(item)))``. Deux exécutions sur les
+    mêmes classements rendent donc le même ordre, quel que soit l'ordre des
+    sources (et l'ordre des plugins ajoutés).
     """
     scores: dict = {}
     items: dict = {}
@@ -50,7 +73,7 @@ def rrf(
             scores[key] = scores.get(key, 0.0) + weight / (k + rank)
             # le premier classement rencontré fait foi pour l'objet renvoyé
             items.setdefault(key, item)
-    ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+    ranked = sorted(scores.items(), key=lambda kv: (-kv[1], ranking_key(kv[0])))
     return [(items[key], score) for key, score in ranked]
 
 

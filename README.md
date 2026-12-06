@@ -34,6 +34,7 @@ not establish.
   - [4. In the GUI](#4-in-the-gui)
 - [Using the application](#using-the-application)
 - [Exposing the search to AI agents (MCP)](#exposing-the-search-to-ai-agents-mcp)
+- [Pipeline plugins](#pipeline-plugins)
 - [Service modes](#service-modes)
 - [Development](#development)
 - [Troubleshooting](#troubleshooting)
@@ -651,6 +652,51 @@ attribute in the tailnet ACLs. The token and OAuth remain the only barrier.
 - If `tailscale serve` fails, the reason is logged, and shown in the GUI status
   line: most often HTTPS certificates are not enabled for the tailnet, or the
   user lacks rights on the daemon.
+
+## Pipeline plugins
+
+Plugins add optional **steps** to the search pipeline (target `llm2`,
+`scraper`, `llm1` or `output`). They never replace a Web provider, and they run
+as **trusted Python code**: there is no sandbox and no signature — only enable
+code you have read.
+
+A plugin lives in the plugins folder (`BRAINED_PIPELINE_PLUGINS_DIR`, default
+`./brained_plugins`): `manifest.json`, `plugin.py`, `config.toml`, optional
+`README.md` and `versions/vNNNN` snapshots. Three states are kept separate:
+
+1. **installed** — the folder exists (copy, ZIP import, skeleton, or created
+   from a URL); an installed plugin never runs;
+2. **active** — `enabled = true` in its `config.toml`;
+3. **allowed** — listed in the ordered allowlist (`BRAINED_PIPELINE_PLUGINS`,
+   or the persisted `<KH_APP_DATA_DIR>/pipeline_plugins.json`).
+
+`Resources → Plugins` shows the overview and does the gestures: **Activate**
+(writes `enabled` **and** adds to the allowlist after a trust checkbox),
+*Enable on disk only*, *Remove from the list*, configuration, file editing with
+confirmation, a test that runs the plugin once **without activating it**,
+snapshots/versions/restore, ZIP import/export (secrets stripped from
+`config.toml`), and an optional link to a plugin download page (a clickable
+link only, never embedded or fetched content).
+
+**Create from a URL**: a fixed page (no `{query}`) is re-read on each call; a
+search template (`{query}` in the URL) substitutes the encoded query first. The
+plugin reads pages through the pipeline scraper (`services.fetch_url`: SSRF
+guard, `robots.txt`, byte limit, timeout, Jina fallback) and returns the **page
+consulted, not a parsed SERP**, with passages scored by word overlap.
+
+An `output` plugin produces a direct result: its own block next to the answer
+in *Unified search*, and an MCP tool **`plugin_<name>`** (`query` required,
+`keyword_sets`/`lang` optional) that runs it once and returns
+`{ok, plugin, target, output, errors, duration_ms}` — no Web search, bounded to
+30 s and 2 concurrent calls. `run_direct_plugin()` is the same call from Python,
+used by the *Interroger un plugin directement* accordion. The tool list is frozen when the MCP server
+is built: activating a plugin, changing the allowlist or the MCP selection
+(`mcp_tools.json`) requires restarting the hosted endpoint (the Activate button
+does it) or the standalone server.
+
+Contract, management API, archive security and limits:
+[`plugins-api.md`](plugins-api.md). A ready-to-copy example, disabled by
+default: [`examples/brained_plugins/demo_echo/`](examples/brained_plugins/demo_echo/README.md).
 
 ## Service modes
 

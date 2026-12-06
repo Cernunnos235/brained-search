@@ -37,6 +37,7 @@ from brained_search.fusion import (  # noqa: E402
     freshness_bonus,
     jaccard_estimate,
     minhash_signature,
+    ranking_key,
     rrf,
 )
 from brained_search.llm1 import build_passages_block, synthesize  # noqa: E402
@@ -394,6 +395,77 @@ class FusionTests(unittest.TestCase):
             weights=[1.0, 0.5],
         )
         self.assertEqual(fused[0][0].url, hits[0].url)
+
+    def test_rrf_tie_order_does_not_depend_on_list_order(self):
+        """À scores égaux, l'ordre des sources ne doit pas changer la sortie :
+        c'est ce qui rend le RRF reproductible quand un plugin s'ajoute."""
+        for permutation in ([0, 1, 2], [2, 0, 1], [1, 2, 0]):
+            hits = _hits()
+            lists = [[hits[i]] for i in permutation]
+            fused = rrf(lists, id_of=lambda h: h.url)
+            self.assertEqual(
+                [hit.url for hit, _score in fused],
+                [hits[0].url, hits[1].url, hits[2].url],
+            )
+            self.assertEqual({hit.url for hit, _ in fused}, {hits[i].url for i in permutation})
+
+    def test_rrf_tie_breaks_on_alphabetical_url(self):
+        hits = _hits()
+        fused = rrf([[hits[5]], [hits[3]]], id_of=lambda h: h.url)
+        self.assertEqual(
+            [hit.url for hit, _score in fused],
+            ["https://delta.example/f", "https://www.alpha.example/d"],
+        )
+
+    def test_rrf_tie_breaks_on_tuple_identifier(self):
+        """L'identifiant tuple ``(doc_id, extrait)`` de l'orchestrateur est
+        aussi départagé par sa représentation texte."""
+        a = ("doc-b", "texte commun")
+        b = ("doc-a", "texte commun")
+        fused = rrf([[a], [b]], id_of=lambda x: x)
+        self.assertEqual([item for item, _score in fused], [b, a])
+
+    def test_rrf_accumulation_still_beats_the_tie_break(self):
+        hits = _hits()
+        # gamma cumule deux listes : son score passe devant, même si son URL
+        # est la dernière alphabétiquement parmi les ex æquo.
+        fused = rrf(
+            [[hits[2]], [hits[2]], [hits[0]], [hits[3]], [hits[5]]],
+            id_of=lambda h: h.url,
+        )
+        self.assertEqual(fused[0][0].url, hits[2].url)
+        self.assertGreater(fused[0][1], fused[1][1])
+        self.assertEqual(
+            [hit.url for hit, _score in fused[1:]],
+            sorted([hits[i].url for i in (0, 3, 5)]),
+        )
+
+    def test_rrf_zero_weight_list_is_ignored(self):
+        hits = _hits()
+        fused = rrf([[hits[0]], [hits[1]]], id_of=lambda h: h.url, weights=[1.0, 0.0])
+        self.assertEqual([hit.url for hit, _score in fused], [hits[0].url])
+
+    def test_rrf_keeps_the_first_object_and_its_attributes(self):
+        hits = _hits()
+        first = hits[0]
+        same_url = SearchHit(
+            title="autre", url=first.url, snippet="doublon", engine="autre"
+        )
+        fused = rrf([[first], [same_url]], id_of=lambda h: h.url)
+        self.assertEqual(len(fused), 1)
+        item, score = fused[0]
+        self.assertIs(item, first)
+        self.assertIs(item, fused[0][0])
+        self.assertEqual((item.title, item.snippet, item.engine), ("A", "rag hybride", "bing"))
+        self.assertAlmostEqual(score, 1 / 61 + 1 / 61)
+
+    def test_rrf_mixed_identifiers_do_not_raise(self):
+        """Des identifiants de types différents (non comparables) passent par
+        leur texte : le tri ne lève pas."""
+        fused = rrf([["b"], [3]], id_of=lambda x: x)
+        self.assertEqual([item for item, _score in fused], [3, "b"])
+        self.assertEqual(ranking_key(("doc", "x")), "('doc', 'x')")
+        self.assertEqual(ranking_key("https://a.example/a"), "https://a.example/a")
 
     def test_near_duplicates_are_dropped(self):
         base = "le rag hybride combine bm25 et recherche vectorielle pour classer les passages"

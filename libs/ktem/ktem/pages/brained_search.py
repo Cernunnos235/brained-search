@@ -73,6 +73,8 @@ from ktem.saves import (
     resolve_save_path,
     write_save,
 )
+from ktem.utils import plugins as plugins_api
+from ktem.utils.plugin_results import plugin_results_html
 from theflow.settings import settings as flowsettings
 
 logger = logging.getLogger(__name__)
@@ -209,6 +211,12 @@ SAVE_FIELD_COMPONENTS = (
     "llm2_timeout",
     "use_reranker",
     "reranker",
+    # Réglages des plugins de pipeline : la racine et l'allowlist sont des
+    # champs fixes ; les paramètres de chaque plugin sont lus à part
+    # (``plugin_setting_fields``) car leur nombre dépend de la racine.
+    "plugins_root",
+    "plugins_allowlist",
+    "plugins_page_url",
 )
 
 
@@ -1070,6 +1078,155 @@ class BrainedSearchPage(BasePage):
                     self.strict = gr.Checkbox(
                         value=False, label="Strict mode (drops unsupported claims)"
                     )
+                # Réglages des plugins de pipeline : allowlist, racine et
+                # surcharges par plugin. La section est construite à partir des
+                # manifestes (aucun code de plugin n'est importé pour
+                # l'afficher) ; un plugin créé ensuite apparaît après
+                # reconstruction de la page (ou se règle dans Resources).
+                with gr.Accordion("Plugins", open=False):
+                    gr.Markdown(
+                        "Plugins de pipeline déclarés dans le dossier des "
+                        "plugins. La liste d'autorisation est **ordonnée** : "
+                        "les plugins s'exécutent dans cet ordre, et seuls ceux "
+                        "qui y figurent (vide = la variable "
+                        "`BRAINED_PIPELINE_PLUGINS` de l'environnement). Les "
+                        "valeurs par plugin ci-dessous remplacent ses propres "
+                        "réglages ; une valeur vide conserve la valeur actuelle."
+                    )
+                    plugin_state = plugins_api.safe_dashboard_state()
+                    self.plugins_root = gr.Textbox(
+                        label="Dossier des plugins",
+                        value=plugin_state["root"],
+                        info=(
+                            "Chemin absolu, ou relatif au répertoire de travail "
+                            "(`BRAINED_PIPELINE_PLUGINS_DIR`)."
+                        ),
+                    )
+                    self.plugins_allowlist = gr.Textbox(
+                        label="Liste d'autorisation des plugins (ordonnée, séparée par des virgules)",
+                        value=", ".join(plugin_state["allowlist"]),
+                        placeholder="brave_news, mon_plugin",
+                        info=(
+                            "Vide = aucun plugin sélectionné. Le bouton "
+                            "« Activer » de Resources → Plugins ajoute le "
+                            "plugin à cette liste persistée."
+                        ),
+                    )
+                    self.plugins_page_url = gr.Textbox(
+                        label="URL de la page de téléchargement des plugins (facultative)",
+                        value=plugins_api.download_page_url(),
+                        placeholder="https://exemple.org/plugins",
+                        info=(
+                            "Enregistrée avec ces réglages ; « Apply » la "
+                            "persiste aussi pour Resources → Plugins. Seul un "
+                            "lien cliquable est affiché, jamais le contenu "
+                            "distant."
+                        ),
+                    )
+                    self.plugin_setting_fields: dict[str, dict] = {}
+                    if not plugin_state["plugins"]:
+                        gr.Markdown(
+                            f"Aucun plugin dans `{plugin_state['root']}`. Créez-en "
+                            "un dans Resources → Plugins ; il apparaîtra ici "
+                            "après reconstruction de la page."
+                        )
+                    for plugin in plugin_state["plugins"]:
+                        plugin_name = str(plugin.get("name", ""))
+                        with gr.Accordion(f"`{plugin_name}`", open=False):
+                            fields: dict = {}
+                            with gr.Row():
+                                fields["max_results"] = gr.Number(
+                                    label="max_results",
+                                    value=plugin.get("max_results"),
+                                    precision=0,
+                                    minimum=1,
+                                    maximum=50,
+                                )
+                                fields["timeout_s"] = gr.Number(
+                                    label="timeout_s (vide = aucune)",
+                                    value=plugin.get("timeout_s"),
+                                    minimum=0,
+                                )
+                                fields["weight"] = gr.Number(
+                                    label="weight (0 à 10)",
+                                    value=plugin.get("weight"),
+                                    minimum=0,
+                                    maximum=10,
+                                )
+                            with gr.Row():
+                                fields["profiles"] = gr.Textbox(
+                                    label="profils (séparés par des virgules)",
+                                    value=", ".join(
+                                        plugin.get("profiles")
+                                        or plugins_api.PIPELINE_PROFILES
+                                    ),
+                                )
+                                fields["local"] = gr.Checkbox(
+                                    label="local", value=bool(plugin.get("local"))
+                                )
+                            fields["free_keys"] = gr.Textbox(
+                                label="Clés libres (une `clé = valeur` par ligne)",
+                                lines=2,
+                                info=(
+                                    "Transmises au plugin via "
+                                    "`PluginServices.config` ; les secrets sont "
+                                    "masqués à l'enregistrement du fichier de "
+                                    "réglages."
+                                ),
+                            )
+                        self.plugin_setting_fields[plugin_name] = fields
+                    self.btn_plugins_apply = gr.Button(
+                        "Appliquer les réglages des plugins",
+                        variant="primary",
+                        size="sm",
+                    )
+                    gr.Markdown(
+                        "*La section « Save & load the settings » ci-dessous "
+                        "enregistre et restaure aussi ce bloc (dossier, liste "
+                        "ordonnée, surcharges par plugin et URL de la page) ; "
+                        "le chemin par défaut est `saves/unified_search.json`.*"
+                    )
+                    gr.Markdown(
+                        "*« Apply » rend la liste d'autorisation et les "
+                        "surcharges effectives pour le pipeline, puis "
+                        "reconstruit le serveur MCP hébergé pour que "
+                        "`tools/list` reflète les outils des plugins. Le "
+                        "serveur MCP **autonome** (autre processus) n'est pas "
+                        "modifié à chaud : redémarrez-le. Les résultats des "
+                        "plugins restent dans leur bloc, jamais mélangés à la "
+                        "réponse.*"
+                    )
+                    self.plugins_status = gr.Markdown()
+                with gr.Accordion("Interroger un plugin directement", open=False):
+                    gr.Markdown(
+                        "Exécute un plugin pour une requête précise, sans "
+                        "lancer une recherche unifiée. Le résultat s'affiche "
+                        "dans son propre bloc, à côté de la réponse. Cela ne "
+                        "change ni l'activation ni la liste d'autorisation ; "
+                        "un plugin actif et autorisé continue aussi à produire "
+                        "son bloc pendant une recherche normale. Seuls les "
+                        "plugins de cible `output` s'exécutent directement ; "
+                        "les autres renvoient une erreur explicite."
+                    )
+                    direct_names = plugins_api.plugin_names(plugin_state)
+                    self.direct_plugin = gr.Dropdown(
+                        label="Plugin direct",
+                        choices=direct_names,
+                        value=(direct_names or [None])[0],
+                        interactive=True,
+                    )
+                    self.direct_plugin_query = gr.Textbox(
+                        label="Requête",
+                        placeholder="mots à rechercher ou question",
+                    )
+                    with gr.Row():
+                        self.btn_direct_plugin = gr.Button(
+                            "Interroger le plugin", size="sm", variant="primary"
+                        )
+                        self.btn_direct_plugins_refresh = gr.Button(
+                            "Rafraîchir la liste", size="sm"
+                        )
+                    self.direct_plugin_status = gr.Markdown("")
                 with gr.Accordion("Export", open=False):
                     self.export_md = gr.File(
                         label="Full result (Markdown)", interactive=False
@@ -1136,6 +1293,13 @@ class BrainedSearchPage(BasePage):
                 self.status = gr.Markdown("")
             with gr.Column(scale=2):
                 self.answer = gr.Markdown(label="Answer")
+                # résultats des plugins de cible « output » : à part de la
+                # synthèse, un bloc replié par plugin
+                self.plugin_results = gr.HTML("", elem_id="plugin-results")
+                with gr.Accordion("Résultat du plugin direct", open=True):
+                    self.direct_plugin_results = gr.JSON(
+                        label="Résultat du plugin direct", value=None
+                    )
                 with gr.Accordion("Claims and sources", open=True):
                     self.claims = gr.Dataframe(
                         headers=[
@@ -1235,6 +1399,155 @@ class BrainedSearchPage(BasePage):
         gr.Warning(warning)
         return gr.update(value=kept)
 
+    def _plugin_setting_components(self) -> list:
+        """Composants des paramètres de plugin, dans un ordre stable.
+
+        Leur nombre dépend de la racine (un bloc par plugin présent au
+        moment où la page est construite) : ils sont ajoutés à la fin des
+        entrées/sorties de « Save » et « Load », après ``SAVE_FIELD_COMPONENTS``.
+        """
+        return [
+            component
+            for fields in getattr(self, "plugin_setting_fields", {}).values()
+            for component in fields.values()
+        ]
+
+    def _plugin_settings_payload(
+        self,
+        values=None,
+        *,
+        root=None,
+        allowlist=None,
+        page_url=None,
+        dynamic_only=False,
+    ) -> dict:
+        """Section ``plugins`` du fichier de réglages (secrets masqués).
+
+        ``values`` est la liste réellement soumise par Gradio. Deux appelants
+        la fournissent dans deux ordres différents :
+
+        - « Save » (:meth:`_settings_payload`) : ``SAVE_FIELD_COMPONENTS``
+          d'abord — donc ``plugins_root``, ``plugins_allowlist`` et
+          ``plugins_page_url`` — puis les composants dynamiques par plugin ;
+        - « Apply » (:meth:`_apply_plugin_settings`) : les valeurs dynamiques
+          seulement, avec ``root``/``allowlist``/``page_url`` passés
+          explicitement (``dynamic_only=True``).
+
+        Les valeurs soumises priment toujours sur ``widget.value`` : une
+        modification de la racine ou de l'allowlist est donc bien appliquée,
+        même si Gradio n'a pas encore relu le composant. Un champ vide n'est
+        pas écrit : le plugin garde sa valeur courante.
+        """
+        if (
+            not getattr(self, "plugin_setting_fields", None)
+            and getattr(self, "plugins_root", None) is None
+        ):
+            return {}
+        values = list(values) if values is not None else None
+        base_values: dict = {}
+        dynamic_values = None
+        if values is not None:
+            if dynamic_only:
+                dynamic_values = values
+            else:
+                base_values = dict(zip(SAVE_FIELD_COMPONENTS, values))
+                dynamic_values = values[len(SAVE_FIELD_COMPONENTS) :]
+        provided = (
+            dict(zip(self._plugin_setting_components(), dynamic_values))
+            if dynamic_values is not None
+            else {}
+        )
+
+        def submitted(name: str, explicit, widget_name: str):
+            if explicit is not None:
+                return explicit
+            if name in base_values:
+                return base_values[name]
+            return getattr(getattr(self, widget_name, None), "value", "")
+
+        root_value = str(
+            submitted("plugins_root", root, "plugins_root") or ""
+        ).strip()
+        allowlist_value = submitted(
+            "plugins_allowlist", allowlist, "plugins_allowlist"
+        )
+        page_url_value = str(
+            submitted("plugins_page_url", page_url, "plugins_page_url") or ""
+        ).strip()
+        plugins: dict[str, dict] = {}
+        for name, fields in getattr(self, "plugin_setting_fields", {}).items():
+            entry: dict = {}
+            for key, component in fields.items():
+                value = provided.get(
+                    component, getattr(component, "value", None)
+                )
+                if key == "free_keys":
+                    extra, _errors = plugins_api.parse_key_values(value)
+                    if extra:
+                        entry["free_keys"] = extra
+                    continue
+                if key == "local":
+                    entry["local"] = bool(value)
+                    continue
+                if key == "profiles":
+                    profiles = plugins_api.parse_csv(value)
+                    if profiles:
+                        entry["profiles"] = profiles
+                    continue
+                if value in (None, ""):
+                    continue
+                try:
+                    if key == "max_results":
+                        entry[key] = int(value)
+                    elif key in ("timeout_s", "weight"):
+                        entry[key] = float(value)
+                    else:
+                        entry[key] = value
+                except (TypeError, ValueError):
+                    continue
+            plugins[str(name)] = entry
+        return mask_secrets(
+            {
+                "root": root_value,
+                "allowlist": plugins_api.parse_csv(allowlist_value),
+                "page_url": page_url_value,
+                "plugins": plugins,
+            }
+        )
+
+    def _plugin_settings_updates(self, settings) -> list:
+        """Mises à jour Gradio des champs de plugin depuis la section sauvée."""
+        plugin_settings = {}
+        if isinstance(settings, dict) and isinstance(
+            settings.get("plugins"), dict
+        ):
+            plugin_settings = settings["plugins"]
+        updates = []
+        for name, fields in getattr(self, "plugin_setting_fields", {}).items():
+            entry = plugin_settings.get(name)
+            if not isinstance(entry, dict):
+                entry = {}
+            for key, _component in fields.items():
+                value = entry.get(key)
+                if key == "free_keys" and isinstance(value, dict):
+                    visible = {
+                        name: item
+                        for name, item in value.items()
+                        if item != MASK
+                    }
+                    updates.append(
+                        gr.update(value=plugins_api.format_key_values(visible))
+                        if visible
+                        else gr.update()
+                    )
+                elif key == "profiles" and isinstance(value, list):
+                    updates.append(gr.update(value=", ".join(value)))
+                elif value is not None and key in entry:
+                    updates.append(gr.update(value=value))
+                else:
+                    updates.append(gr.update())
+        return updates
+
     def _settings_payload(self, user_id, values) -> dict:
         """Réglages courants (clés masquées) + passages de la dernière recherche."""
         from ktem.brained_search_bridge import get_orchestrator
@@ -1243,6 +1556,13 @@ class BrainedSearchPage(BasePage):
             {name: value for name, value in zip(SAVE_FIELD_COMPONENTS, values)}
         )
         data: dict = {"settings": settings}
+        plugin_payload = (
+            self._plugin_settings_payload(values)
+            if hasattr(self, "_plugin_settings_payload")
+            else {}
+        )
+        if plugin_payload:
+            data["plugins"] = plugin_payload
         passages: list = []
         try:
             orchestrator = get_orchestrator(self._app, user_id)
@@ -1280,17 +1600,24 @@ class BrainedSearchPage(BasePage):
         quitte pas la machine. En cas de fichier introuvable ou illisible,
         le formulaire est laissé tel quel et le message dit pourquoi.
         """
+        plugin_count = (
+            len(self._plugin_setting_components())
+            if hasattr(self, "_plugin_setting_components")
+            else 0
+        )
         try:
             data = read_save(path)
         except ValueError as e:
             gr.Warning(str(e))
-            return (f"❌ {e}", *[gr.update()] * len(SAVE_FIELD_COMPONENTS))
+            missing = len(SAVE_FIELD_COMPONENTS) + plugin_count
+            return (f"❌ {e}", *[gr.update()] * missing)
 
         settings = data.get("settings")
         if not isinstance(settings, dict):
             message = "No “settings” object in the file."
             gr.Warning(message)
-            return (f"❌ {message}", *[gr.update()] * len(SAVE_FIELD_COMPONENTS))
+            missing = len(SAVE_FIELD_COMPONENTS) + plugin_count
+            return (f"❌ {message}", *[gr.update()] * missing)
         updates = [
             gr.update(value=settings[name])
             if name in settings
@@ -1299,10 +1626,19 @@ class BrainedSearchPage(BasePage):
             else gr.update()
             for name in SAVE_FIELD_COMPONENTS
         ]
-        loaded = sum(1 for update in updates if "value" in update)
+        plugin_updates = (
+            self._plugin_settings_updates(data.get("plugins") or {})
+            if hasattr(self, "_plugin_settings_updates")
+            and getattr(self, "plugin_setting_fields", None)
+            else []
+        )
+        loaded = sum(
+            1 for update in updates + plugin_updates if "value" in update
+        )
         return (
             f"Loaded {loaded} setting(s) from `{resolve_save_path(path)}`.",
             *updates,
+            *plugin_updates,
         )
 
     def _apply_settings_to_tool(
@@ -1358,6 +1694,138 @@ class BrainedSearchPage(BasePage):
                 + ", ".join(f"`{item}`" for item in rejected)
             )
         return message
+
+    def _plugin_services(self):
+        """Services du pipeline (dont ``fetch_url``) pour l'appel direct."""
+        return plugins_api.plugin_services(self._app)
+
+    def _restart_hosted_mcp(self) -> str:
+        """Reconstruit l'endpoint MCP hébergé (statut en français)."""
+        return plugins_api.restart_hosted_mcp(self._app)
+
+    def _apply_plugin_settings(self, root, allowlist, page_url, *values):
+        """Rend les réglages de plugins effectifs (pipeline + MCP hébergé).
+
+        ``apply_plugin_settings`` (pont ktem) applique la racine, la liste
+        d'autorisation ordonnée, les surcharges par plugin (dont ``free_keys``)
+        et vide le cache d'orchestrateurs. L'endpoint MCP hébergé est ensuite
+        reconstruit pour que ``tools/list`` reflète les outils des plugins ; le
+        serveur MCP **autonome** tourne dans un autre processus et n'est jamais
+        modifié à chaud.
+
+        ``root``, ``allowlist`` et ``page_url`` sont les **valeurs soumises**
+        par Gradio (entrées de l'événement), pas ``widget.value`` : une racine
+        saisie puis appliquée dans le même clic doit gagner. ``values`` ne
+        contient que les composants dynamiques des plugins.
+        """
+        payload = self._plugin_settings_payload(
+            values,
+            root=root,
+            allowlist=allowlist,
+            page_url=page_url,
+            dynamic_only=True,
+        )
+        # Redondance volontaire : ces trois champs sont la clé du contrat
+        # (racine et ordre de la liste), ils ne peuvent pas rester périmés.
+        payload["root"] = str(root or "").strip()
+        payload["allowlist"] = plugins_api.parse_csv(allowlist)
+        if page_url is None:
+            page_url = getattr(
+                getattr(self, "plugins_page_url", None), "value", ""
+            )
+        payload["page_url"] = str(page_url or "").strip()
+        try:
+            result = plugins_api.apply_plugin_settings(payload)
+        except plugins_api.PluginApiUnavailable as exc:
+            return f"❌ {exc}"
+        except Exception as exc:  # noqa: BLE001 - message affiché dans l'UI
+            return (
+                "❌ Réglages des plugins non appliqués : "
+                f"{type(exc).__name__}: {exc}"
+            )
+
+        message = (
+            "✅ Réglages des plugins appliqués : la liste ordonnée et le "
+            "dossier des plugins sont utilisés par les recherches."
+        )
+        errors: list[str] = []
+        if isinstance(result, dict):
+            if result.get("message"):
+                message = "✅ " + str(result["message"])
+            raw_errors = result.get("errors") or []
+            if isinstance(raw_errors, (list, tuple)):
+                errors.extend(str(item) for item in raw_errors)
+            elif raw_errors:
+                errors.append(str(raw_errors))
+        elif result not in (None, "", {}, []):
+            message += "\n\n```text\n" + plugins_api.bounded_text(result) + "\n```"
+
+        try:
+            plugins_api.save_download_page_url(payload["page_url"])
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"URL de la page de téléchargement : {exc}")
+        if errors:
+            message += "\n\n⚠️ " + "; ".join(errors)
+        restart = getattr(self, "_restart_hosted_mcp", None)
+        if restart is not None:
+            message += "\n\n" + restart()
+        message += (
+            "\n\n*Le serveur MCP autonome (autre processus) n'est pas "
+            "modifié à chaud : redémarrez-le pour charger ces réglages. Les "
+            "résultats des plugins restent dans leur bloc, jamais mélangés à la "
+            "réponse.*"
+        )
+        return message
+
+    def _run_direct_plugin(self, name, query):
+        """Exécute un plugin pour une requête directe, dans un bloc JSON sûr."""
+        if not name:
+            return {"ok": False, "error": "Sélectionnez d'abord un plugin."}
+        query = str(query or "").strip()
+        if not query:
+            return {"ok": False, "error": "Saisissez une requête."}
+        state = plugins_api.safe_dashboard_state()
+        root = str(state.get("root") or plugins_api.plugins_root())
+        services = self._plugin_services()
+        try:
+            if services is None:
+                result = plugins_api.run_direct_plugin(root, name, query)
+            else:
+                result = plugins_api.run_direct_plugin(
+                    root, name, query, services=services
+                )
+        except plugins_api.PluginApiUnavailable as exc:
+            return {"ok": False, "plugin": name, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False,
+                "plugin": name,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        payload = {
+            "ok": True,
+            "plugin": name,
+            "query": query,
+            "result": result,
+            "mcp": (
+                "L'appel direct est indépendant du serveur MCP hébergé : il "
+                "utilise les services du pipeline et ne nécessite aucun "
+                "redémarrage MCP."
+            ),
+        }
+        try:
+            return json.loads(json.dumps(payload, ensure_ascii=False, default=str))
+        except Exception:
+            return {"ok": False, "error": "Résultat non sérialisable."}
+
+    def _refresh_direct_plugins(self):
+        """Réaligne la liste des plugins proposés à l'appel direct."""
+        state = plugins_api.safe_dashboard_state()
+        names = plugins_api.plugin_names(state)
+        current = str(getattr(self.direct_plugin, "value", "") or "")
+        if current not in names:
+            current = names[0] if names else None
+        return gr.update(choices=names, value=current)
 
     @staticmethod
     def _profile_limits(profile: str):
@@ -1559,12 +2027,14 @@ class BrainedSearchPage(BasePage):
                 self.lang,
                 self.freshness,
                 self.categories,
+                self.plugin_results,
             ],
         )
         self.btn_settings_save.click(
             self._save_settings_file,
             inputs=[self._app.user_id, self.settings_path]
-            + [getattr(self, name) for name in SAVE_FIELD_COMPONENTS],
+            + [getattr(self, name) for name in SAVE_FIELD_COMPONENTS]
+            + self._plugin_setting_components(),
             outputs=[self.settings_status, self.settings_file],
             show_progress="hidden",
         ).then(None, js=auto_download_js("settings-save-file"))
@@ -1574,7 +2044,8 @@ class BrainedSearchPage(BasePage):
             self._load_settings_file,
             inputs=[self.btn_settings_load],
             outputs=[self.settings_status]
-            + [getattr(self, name) for name in SAVE_FIELD_COMPONENTS],
+            + [getattr(self, name) for name in SAVE_FIELD_COMPONENTS]
+            + self._plugin_setting_components(),
             show_progress="hidden",
         )
         self.btn_settings_apply_tool.click(
@@ -1595,6 +2066,34 @@ class BrainedSearchPage(BasePage):
                 self.output,
             ],
             outputs=[self.settings_status],
+            show_progress="hidden",
+        )
+        self.btn_plugins_apply.click(
+            self._apply_plugin_settings,
+            inputs=[
+                self.plugins_root,
+                self.plugins_allowlist,
+                self.plugins_page_url,
+            ]
+            + self._plugin_setting_components(),
+            outputs=[self.plugins_status],
+            show_progress="hidden",
+        ).then(
+            self._refresh_direct_plugins,
+            inputs=[],
+            outputs=[self.direct_plugin],
+            show_progress="hidden",
+        )
+        self.btn_direct_plugin.click(
+            self._run_direct_plugin,
+            inputs=[self.direct_plugin, self.direct_plugin_query],
+            outputs=[self.direct_plugin_results],
+            show_progress="hidden",
+        )
+        self.btn_direct_plugins_refresh.click(
+            self._refresh_direct_plugins,
+            inputs=[],
+            outputs=[self.direct_plugin],
             show_progress="hidden",
         )
 
@@ -1903,8 +2402,13 @@ class BrainedSearchPage(BasePage):
         progress=gr.Progress(),
     ):
         empty = (
-            "", [], [], "", [], [], None, None, "", None, None, None, None,
+            # ``""`` et non ``[]`` pour l'answer (gr.Markdown) : Gradio appelle
+            # ``expandtabs`` sur la valeur, donc une liste levait AttributeError
+            # et la mise à jour d'erreur — y compris la purge du bloc plugin —
+            # n'arrivait jamais jusqu'au composant.
+            "", "", [], "", [], [], None, None, "", None, None, None, None,
             gr.update(), gr.update(), gr.update(), gr.update(),
+            "",
         )
 
         # validation précoce : remonte les problèmes avant l'appel au modèle
@@ -2201,6 +2705,18 @@ class BrainedSearchPage(BasePage):
         except Exception as e:  # pragma: no cover - écriture disque
             logger.warning("export indisponible: %s", e)
             export_md = export_json = None
+        # résultats des plugins de cible « output » : un bloc replié par plugin,
+        # ajouté à part de la réponse et de la trace (métadonnées de
+        # fonctionnement). Fonction de module, pour que les pages factices des
+        # tests n'aient pas à porter la méthode.
+        try:
+            plugin_block = plugin_results_html(
+                getattr(result, "plugin_results", {}) or {}
+            )
+        except Exception:
+            # un bug de rendu ne doit jamais faire perdre la réponse
+            logger.warning("plugin results could not be rendered", exc_info=True)
+            plugin_block = ""
         return (
             status,
             result.answer or "(no answer)",
@@ -2216,4 +2732,5 @@ class BrainedSearchPage(BasePage):
             export_md,
             export_json,
             *plan_updates,
+            plugin_block,
         )

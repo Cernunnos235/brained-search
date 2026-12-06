@@ -564,10 +564,25 @@ class Claim(BaseModel):
 
 
 class Passage(BaseModel):
-    """Un extrait source (RAG ou Web)."""
+    """Un extrait source (RAG, Web, ou contenu fourni par un plugin de pipeline).
+
+    Un passage ``plugin`` est du **contenu externe non fiable** : il vient d'un
+    plugin de pipeline (cible ``llm1``), n'a pas été sélectionné par sel_LLM ni
+    scrapé par le pipeline, et son ``text`` est conservé en entier parce que la
+    vérification des citations le relit. Il est confiné comme une source Web
+    (balise ``<web_source plugin="…">``) et n'est jamais traité comme un
+    document interne (``rag_source``).
+    """
 
     id: str
-    kind: Literal["rag", "web"]
+    kind: Literal["rag", "web", "plugin"] = Field(
+        description=(
+            "origine du passage : ``rag`` (document interne), ``web`` (page "
+            "publique scrapée) ou ``plugin`` (contenu externe non fiable fourni "
+            "par un plugin de pipeline, gardé en texte complet pour la "
+            "vérification des citations)"
+        ),
+    )
     text: str = Field(description="texte du passage (citation possible)")
     quote: str = Field(default="", description="extrait exact retenu pour citation")
     source: str = Field(description="fichier/page (RAG) ou URL (Web)")
@@ -640,5 +655,15 @@ class SearchResult(BaseModel):
         description="informations manquantes, incertaines ou non confirmées",
     )
     partial_errors: list[PartialError] = Field(default_factory=list)
+    plugin_results: dict[str, dict] = Field(
+        default_factory=dict,
+        description=(
+            "sortie brute des plugins de pipeline de cible ``output``, indexée "
+            "par nom de plugin : données du plugin, **non synthétisées** et "
+            "**sans citation vérifiée**. ``answer`` et ``claims`` ne les "
+            "incorporent jamais ; c'est à l'appelant de les présenter comme "
+            "telles"
+        ),
+    )
     trace: Trace = Field(default_factory=Trace)
     request: Optional[dict] = Field(None, description="écho de la demande (sans le brief complet)")

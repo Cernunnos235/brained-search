@@ -11,6 +11,7 @@ import inspect
 import time
 from pathlib import Path
 
+import gradio as gr
 import pytest
 
 from brained_search.models import SearchRequest, SearchOptions, SearchResult, Trace
@@ -159,3 +160,71 @@ def test_run_shows_the_error_and_the_partial_trace(failing_orchestrator):
     assert status.startswith("❌ Search failed")
     assert "RuntimeError: boom" in status
     assert "web : 0.5s" in status
+
+
+def test_error_paths_clear_the_answer_and_the_plugin_block(failing_orchestrator):
+    """Un chemin d'erreur remet la réponse à ``""`` et purge le bloc plugin."""
+    page_obj = object.__new__(page.BrainedSearchPage)
+    page_obj._app = object()
+
+    # brief trop court : retour immédiat, sans orchestrateur
+    short = asyncio.run(
+        page.BrainedSearchPage._run(page_obj, **_run_kwargs(brief="court"))
+    )
+    failed = asyncio.run(page.BrainedSearchPage._run(page_obj, **_run_kwargs()))
+
+    for outputs in (short, failed):
+        # une sortie de plus que de champs affichés : le bloc plugin est dernier
+        assert len(outputs) == 18
+        # l'answer est un texte vide, pas une liste : Gradio applique
+        # ``expandtabs`` à la valeur d'un gr.Markdown et une liste lève
+        # AttributeError, donc la mise à jour (et la purge) n'arrivait jamais
+        assert outputs[1] == ""
+        assert gr.Markdown().postprocess(outputs[1]) == ""
+        # le bloc des plugins de la recherche précédente est purgé
+        assert outputs[-1] == ""
+
+
+def test_run_appends_the_plugin_block(monkeypatch, tmp_path):
+    """La sortie d'un plugin « output » arrive dans sa propre zone, en dernier."""
+    monkeypatch.setenv("GRADIO_TEMP_DIR", str(tmp_path))
+    result = SearchResult(
+        search_id="plugin1",
+        answer="ok",
+        plugin_results={
+            "demo_echo": {
+                "title": "demo_echo — écho de la recherche",
+                "summary": "Note de démonstration",
+                "items": [{"title": "piste", "snippet": "searxng délai"}],
+            }
+        },
+        trace=Trace(duration_s=0.5),
+    )
+
+    class _Orchestrator:
+        config = type(
+            "_Config", (), {"langsearch_api_key": None, "anysearch_api_key": None}
+        )()
+        last_trace = Trace()
+
+        async def research(self, request):
+            return result
+
+    monkeypatch.setattr(
+        "ktem.brained_search_bridge.get_orchestrator",
+        lambda *_args, **_kwargs: _Orchestrator(),
+    )
+
+    page_obj = object.__new__(page.BrainedSearchPage)
+    page_obj._app = object()
+    outputs = asyncio.run(page.BrainedSearchPage._run(page_obj, **_run_kwargs()))
+
+    # une sortie de plus par recherche : les index des champs du plan ne bougent
+    assert len(outputs) == 18
+    assert outputs[0].startswith("✅")
+    assert outputs[1] == "ok"
+    assert "Résultats du plugin demo_echo" in outputs[-1]
+    assert "piste" in outputs[-1]
+    # rien dans le statut ni dans la réponse : trace et erreurs restent à part
+    assert "demo_echo" not in outputs[0]
+    assert "demo_echo" not in outputs[1]

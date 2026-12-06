@@ -473,7 +473,9 @@ class NoAutomaticChineseGroupTests(unittest.IsolatedAsyncioTestCase):
         )
         captured = {}
 
-        async def _capture(req, _settings, _trace, _remaining):
+        async def _capture(req, _settings, _trace, _remaining, **_kwargs):
+            # ``plugin_outputs`` (4.md §4.41) est toujours transmis par
+            # ``_retrieve`` : le double l'ignore
             captured["request"] = req
             return [], []
 
