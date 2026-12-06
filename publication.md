@@ -220,6 +220,35 @@ Trois constats de cette passe :
 Ce paragraphe est commité sur `master` **après** `781bfa6` : la révision publiée
 ne le contient pas.
 
+### Sauvegarde locale puis GitHub du 2026-12-06 (39ᵉ passe — passes 35, 36 et 38)
+
+| Étape | Résultat |
+|---|---|
+| sauvegarde locale | commit **`4b6ed50`** sur `master` — 49 fichiers : départage déterministe du RRF (35ᵉ), `SearXNGProvider` unique par orchestrateur (36ᵉ), plugins de pipeline (38ᵉ : `search_plugins/`, `plugin_runtime.py`, `plugin_tools.py`, `fetch_service.py`, `ktem/utils/{plugins,plugin_results}.py`, `plugins-api.md`, `examples/brained_plugins/demo_echo/`) et `.gitignore` (+3, `github-token/`) ; suites relancées : **976** `libs/brained_search` (32,5 s), **291/292** `libs/ktem` (l'échec antérieur `test_optimizer_prompt_comes_from_the_repository`) |
+| branche publiée | `publication-github` = **`120faea`** (parent `781bfa6`) : arbre de `master` `4b6ed50` moins `AGENTS.md`, `4.md`, `6.md` et `pannes.md`, plus le bloc d'exclusions de `.gitignore` (blob `abe6efc` réutilisé) — **560 fichiers** |
+| push | `--force-with-lease=refs/heads/main:781bfa6… github publication-github:main` → `781bfa6..120faea` en quelques secondes ; `refs/heads/main` distant vérifié à **`120faea`** |
+
+`git diff --stat master publication-github` rend **cinq lignes** (`.gitignore`
++10/−1, `4.md` −4601, `6.md` −259, `AGENTS.md` −3, `pannes.md` −1) : le contenu
+publié reste, au fichier près, celui de `master`.
+
+Deux constats de cette passe :
+
+- **L'arbre publié se construit désormais dans un worktree temporaire** :
+  `git worktree add --detach /tmp/pubtree master`, retrait des fichiers privés
+  **dans cette copie**, `.gitignore` remplacé par le blob publié, `git
+  write-tree`, puis `git worktree remove`. L'index réel n'est plus modifié par
+  des `update-index --force-remove` : une erreur de manipulation ne peut plus
+  toucher l'arbre de travail.
+- **L'échec ktem n'est plus une omission de `git add`** :
+  `optimization-agent-system-prompt.md` **n'existe plus** dans l'arbre (absent
+  de `git ls-files` *et* du disque), donc `optimizer_system_prompt()` sert le
+  repli interne, qui ne contient pas « MCP tools ». Le prompt est à retrouver ;
+  le test reste le seul rouge de `libs/ktem`.
+
+Ce paragraphe est commité sur `master` **après** `120faea` : la branche publiée
+est reconstruite depuis ce commit (même procédé) pour l'inclure.
+
 ## 8.7 Où stocker les jetons (jamais dans le dépôt)
 
 État constaté : le jeton GitHub est écrit en clair dans `AGENTS.md`, qui **est
