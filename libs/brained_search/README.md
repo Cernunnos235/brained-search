@@ -316,6 +316,12 @@ automatique des moteurs signalés en échec.
   Avec un `search_id`, la recherche est **strictement** celle-là : un identifiant
   inconnu renvoie `{"error": "unknown search_id: …"}` au lieu de retomber sur
   les passages d'une autre recherche.
+- `scrape_urls(urls, ...)` : lecture des pages **données** (1 à 10 URL), sans
+  recherche ni synthèse. Scraper local (Trafilatura) d'abord, **un** essai chez
+  Jina Reader quand la lecture locale échoue ou rend trop peu ; refus SSRF,
+  `robots.txt`, cache de pages et délai commun comme la recherche. Rend les
+  pages dans l'ordre demandé (`url`, `title`, `date`, `chars`, `text`) et les
+  échecs nommés à part (`errors`).
 
 ## SearXNG
 

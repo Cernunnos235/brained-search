@@ -94,43 +94,53 @@ n'interroge que `wikipedia`, pas `github`.
 noms sont servis par leurs **API** (4.md §4.35 et §4.36), plus par un moteur
 SearXNG. Les
 catégories scientifiques affichent donc le moteur suivant de leur liste
-(`academic` → `google scholar`), et une catégorie qui n'avait que `openalex`
-pour cette langue (`ai` en français : `arxiv` et `semantic scholar` sont
-anglophones) retombe sur les moteurs généraux de la langue, comme la règle 3.
+(`academic` → `google scholar`), et une catégorie dont la liste ne contient plus
+que des sources servies par une API pour cette langue (`ai` et `physics` en
+anglais : `arxiv`, `semantic scholar`, `openalex`, `crossref` ; `chimie` en
+français) retombe sur les moteurs généraux de la langue, comme la règle 3 — les
+index scientifiques, eux, sont bien interrogés.
 Si l'API échoue ou ne rend rien, l'instance SearXNG reprend la main sur le seul
-moteur `openalex` (option C, trace `searxng:openalex`).
+moteur de ce nom (option C, trace `searxng:<moteur>`) ; `hal` et `dblp` n'ayant
+pas de moteur d'instance, leur échec est nommé tel quel, sans relais.
 
 <!-- table:engines -->
 | Catégorie | en | zh | fr | de | ru | ko | cs |
 |---|---|---|---|---|---|---|---|
 | `general` | brave | brave | brave | brave | brave | brave | brave |
 | `news` | brave.news | brave.news | brave.news | brave.news | brave.news | brave.news | brave.news |
-| `it` | github | baidu | wikipedia | wikipedia | wikipedia | wikipedia | wikipedia |
+| `it` | wikipedia | baidu | wikipedia | wikipedia | wikipedia | wikipedia | wikipedia |
+| `legal` | google scholar | google scholar | google scholar | google scholar | google scholar | google scholar | google scholar |
+| `cybersecurity` | → brave | → baidu | → qwant | → gmx | → yandex | → naver | → seznam |
 | `medical` | europepmc | → baidu | → qwant | → gmx | → yandex | → naver | → seznam |
 | `academic` | google scholar | baidu | google scholar | google scholar | google scholar | google scholar | google scholar |
-| `ai` | arxiv | baidu | → qwant | → gmx | → yandex | → naver | → seznam |
-| `astronomy` | arxiv | baidu | crossref | crossref | crossref | crossref | crossref |
-| `chemistry` | pubmed | baidu | crossref | crossref | crossref | crossref | crossref |
-| `coding` | stackoverflow | baidu | → qwant | → gmx | → yandex | → naver | → seznam |
+| `ai` | → brave | baidu | → qwant | → gmx | → yandex | → naver | → seznam |
+| `astronomy` | → brave | baidu | → qwant | → gmx | → yandex | → naver | → seznam |
+| `chemistry` | pubmed | baidu | → qwant | → gmx | → yandex | → naver | → seznam |
+| `coding` | → brave | baidu | → qwant | → gmx | → yandex | → naver | → seznam |
+| `finance` | google news | google news | google news | google news | google news | google news | google news |
 | `economy` | google scholar | google scholar | google scholar | google scholar | google scholar | google scholar | google scholar |
 | `geopolitics` | brave.news | brave.news | brave.news | brave.news | brave.news | brave.news | brave.news |
 | `history` | wikipedia | wikipedia | wikipedia | wikipedia | wikipedia | wikipedia | wikipedia |
 | `mythology` | wikipedia | wikipedia | wikipedia | wikipedia | wikipedia | wikipedia | wikipedia |
-| `physics` | arxiv | baidu | crossref | crossref | crossref | crossref | crossref |
-| `psychology` | pubmed | crossref | crossref | crossref | crossref | crossref | crossref |
-| `mathematics` | arxiv | baidu | crossref | crossref | crossref | crossref | crossref |
-| `science_other` | crossref | baidu | crossref | crossref | crossref | crossref | crossref |
+| `physics` | → brave | baidu | → qwant | → gmx | → yandex | → naver | → seznam |
+| `psychology` | pubmed | → baidu | → qwant | → gmx | → yandex | → naver | → seznam |
+| `mathematics` | → brave | baidu | → qwant | → gmx | → yandex | → naver | → seznam |
+| `science_other` | → brave | baidu | → qwant | → gmx | → yandex | → naver | → seznam |
 | `social_media` | reddit | mastodon | mastodon | mastodon | mastodon | mastodon | mastodon |
 <!-- /table:engines -->
 
-Deux conséquences à connaître :
+Trois conséquences à connaître :
 
-- **`medical` et `coding` n'ont que des moteurs anglophones** (Europe PMC,
-  PubMed / Stack Overflow, GitHub, arXiv) : en français elles tombent sur le
-  repli. C'est le bon compromis — un ensemble français sur Europe PMC rend des
-  titres anglais que la synthèse ne peut pas citer en français — mais cela veut
-  dire qu'une recherche médicale francophone s'appuie sur le Web général plus
-  que sur les bases biomédicales ;
+- **`medical`, `coding` et `cybersecurity` n'ont que des moteurs anglophones**
+  (Europe PMC, PubMed / Stack Overflow, GitHub, arXiv) : en français elles
+  tombent sur le repli. C'est le bon compromis — un ensemble français sur Europe
+  PMC rend des titres anglais que la synthèse ne peut pas citer en français —
+  mais cela veut dire qu'une recherche médicale francophone s'appuie sur le Web
+  général plus que sur les bases biomédicales ;
+- **`legal`** ne cite que des sources multilingues (`openalex`, `crossref`,
+  `hal`, `google scholar`, `wikipedia`) : il garde le même premier moteur dans
+  toutes les langues, et trois de ses sources lui sont servies par une API
+  (`openalex`, `crossref`, `hal`) ;
 - **`social_media`** en chinois passe par `mastodon` : ni `reddit` ni `lemmy`
   ne servent le chinois, et Baidu n'indexe pas ces réseaux.
 
@@ -144,6 +154,11 @@ de l'ensemble (`providers/decodo.py`, `routing.serp_scope`). Une région
 explicite l'emporte (`fr-CA` → `CA`), une langue inconnue garde le pays réglé
 par la configuration.
 
+Les six APIs bibliographiques suivent la même règle, par leur **index** :
+`semantic scholar`, `arxiv` et `dblp` sont anglophones (comme les moteurs
+qu'ils remplacent), `hal` couvre le français et l'anglais, `openalex` et
+`crossref` toutes les langues. Aucune ne consomme de quota.
+
 <!-- table:apis -->
 | API | en | zh | fr | de | ru | ko | cs |
 |---|---|---|---|---|---|---|---|
@@ -151,6 +166,16 @@ par la configuration.
 | langue du SERP (`hl`) | `en` | `zh` | `fr` | `de` | `ru` | `ko` | `cs` |
 | SERP à quota | Google | Baidu | Google | Google | Google | Google | Google |
 | LangSearch | oui | — | oui | oui | oui | oui | oui |
+| `openalex` | oui (`searxng:openalex`) | oui (`searxng:openalex`) | oui (`searxng:openalex`) | oui (`searxng:openalex`) | oui (`searxng:openalex`) | oui (`searxng:openalex`) | oui (`searxng:openalex`) |
+| `semantic scholar` | oui (`searxng:semantic scholar`) | — | — | — | — | — | — |
+| `arxiv` | oui (`searxng:arxiv`) | — | — | — | — | — | — |
+| `crossref` | oui (`searxng:crossref`) | oui (`searxng:crossref`) | oui (`searxng:crossref`) | oui (`searxng:crossref`) | oui (`searxng:crossref`) | oui (`searxng:crossref`) | oui (`searxng:crossref`) |
+| `hal` | oui | — | oui | — | — | — | — |
+| `dblp` | oui | — | — | — | — | — | — |
+| `stackoverflow` | oui (`searxng:stackoverflow`) | — | — | — | — | — | — |
+| `github` | oui (`searxng:github`) | — | — | — | — | — | — |
+| `hackernews` | oui | — | — | — | — | — | — |
+| `gdelt` | oui | oui | oui | oui | oui | oui | oui |
 <!-- /table:apis -->
 
 **Quatre décisions de routage** (`categories.route_category`) :

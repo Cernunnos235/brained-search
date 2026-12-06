@@ -138,18 +138,19 @@ class OptionsTests(unittest.TestCase):
 
 
 class PresetAndToggleTests(unittest.TestCase):
-    """Réglages par défaut : reranking désactivé, vérifications décochées.
+    """Réglages par défaut : reranking désactivé, vérification lexicale active.
 
     Les valeurs sont celles des trois outils de recherche (``PROFILE_TOOLS``) :
-    délais globaux 25/75/135 s, aucune variante de requête hors
-    ``deep_brained_search``, et ``max_passages_per_url`` vaut 7 pour les trois
-    profils.
+    délais globaux 29/75/135 s, aucune variante de requête hors
+    ``deep_brained_search``, et ``max_passages_per_url`` de 4 / 6 / 7 pour
+    ``fast`` / ``balanced`` / ``extended``. ``semantic_verify`` et
+    ``strict_citations`` restent opt-in.
     """
 
-    def test_reranker_and_citation_checks_are_off_by_default(self):
+    def test_lexical_check_is_free_and_on_semantic_and_strict_stay_opt_in(self):
         options = SearchOptions()
         self.assertFalse(options.use_reranker)
-        self.assertFalse(options.verify_citations)
+        self.assertTrue(options.verify_citations)
         self.assertFalse(options.semantic_verify)
         self.assertFalse(options.strict_citations)
 
@@ -185,28 +186,53 @@ class PresetAndToggleTests(unittest.TestCase):
 
     def test_fast_profile_limits(self):
         fast = bs_config.PROFILES["fast"]
-        self.assertEqual(fast["results_per_query"], 25)  # 10 × 2,5
+        self.assertEqual(fast["results_per_query"], 24)
         self.assertEqual(fast["rag_top_k"], 15)  # 10 × 1,5
-        self.assertEqual(fast["max_passages"], 28)
-        self.assertEqual(fast["max_tokens"], 45_000)
+        self.assertEqual(fast["max_passages"], 26)
+        self.assertEqual(fast["max_tokens"], 42_000)
         # le profil alimente bien les réglages effectifs
         settings = bs_orch.effective_settings(
             _request(), fast, bs_config.BrainedSearchConfig()
         )
-        self.assertEqual(settings.results_per_query, 25)
+        self.assertEqual(settings.results_per_query, 24)
         self.assertEqual(settings.rag_top_k, 15)
-        self.assertEqual(settings.max_passages, 28)
-        self.assertEqual(settings.max_tokens, 45_000)
+        self.assertEqual(settings.max_passages, 26)
+        self.assertEqual(settings.max_tokens, 42_000)
 
-    def test_max_passages_per_url_is_seven_for_every_profile(self):
-        for profile in ("fast", "balanced", "extended"):
+    def test_reading_target_and_reserve_follow_the_profile(self):
+        """Pages lues et réserve par profil : le modèle classe k × 1,5 URL."""
+        expected = {"fast": (8, 4), "balanced": (8, 4), "extended": (10, 6)}
+        for profile, (read, reserve) in expected.items():
+            settings = bs_orch.effective_settings(
+                _request(), bs_config.PROFILES[profile], bs_config.BrainedSearchConfig()
+            )
+            self.assertEqual(settings.max_urls, read, f"profil {profile}")
+            self.assertEqual(settings.reserve_urls, reserve, f"profil {profile}")
+            # la sélection en demande une fois et demie les pages lues : de
+            # quoi remplacer une page refusée sans relancer sel_LLM
+            self.assertGreaterEqual(
+                read + reserve,
+                int(read * 1.5),
+                f"profil {profile} : réserve trop courte pour un remplacement",
+            )
+
+    def test_the_fast_stage_caps_fit_in_its_deadline(self):
+        """Les trois plafonds de ``fast`` laissent 1 s à la fusion."""
+        fast = bs_config.PROFILES["fast"]
+        caps = fast["stage_caps"]
+        self.assertEqual(caps, {"search": 9.5, "select": 5.5, "scrape": 13.0})
+        self.assertLessEqual(sum(caps.values()), fast["deadline_s"])
+
+    def test_max_passages_per_url_follows_the_profile(self):
+        expected = {"fast": 4, "balanced": 6, "extended": 7}
+        for profile, per_url in expected.items():
             settings = bs_orch.effective_settings(
                 _request(), bs_config.PROFILES[profile], bs_config.BrainedSearchConfig()
             )
             self.assertEqual(
                 settings.max_passages_per_url,
-                7,
-                f"profil {profile} : 7 passages max par URL",
+                per_url,
+                f"profil {profile} : {per_url} passages max par URL",
             )
 
     def test_explicit_max_passages_per_url_wins(self):
@@ -524,7 +550,8 @@ class LLM2Tests(unittest.TestCase):
         from brained_search.llm2 import QUERY_VARIANTS_PROMPT
 
         self.assertIn("after:", QUERY_VARIANTS_PROMPT)  # mentionné comme interdit
-        self.assertIn("N'utilise AUCUN autre opérateur", QUERY_VARIANTS_PROMPT)
+        # le prompt est passé en anglais ; la consigne, elle, doit y rester
+        self.assertIn("other operator", QUERY_VARIANTS_PROMPT)
 
     def test_gap_queries_are_cleaned_deduped_and_bounded(self):
         """Les manques deviennent des requêtes ciblées, nettoyées et bornées."""
@@ -579,8 +606,11 @@ class TodayDateTests(unittest.IsolatedAsyncioTestCase):
             seen.append(prompt)
             return json.dumps({"selected": [], "rejected": []})
 
-        await select_urls(llm2, "rag hybride", _hits(), 2)
-        self.assertIn(f"Date du jour : {date.today().isoformat()}", seen[0])
+        await select_urls(llm2, "rag hybride", _hits(), 2, read_count=1)
+        self.assertIn(date.today().isoformat(), seen[0])
+        # deux nombres : les URL classées et celles qui seront lues
+        self.assertIn("Rank 2 URL", seen[0], seen[0])
+        self.assertIn("first 1 will be read", seen[0], seen[0])
 
     async def test_llm1_synthesis_prompt_carries_today(self):
         seen: list[str] = []
@@ -1120,13 +1150,20 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         pages = {p.url for p in result.passages}
         self.assertEqual(len(pages), 4)
         self.assertTrue(failing.isdisjoint(pages))
-        # la sélection vise k + RESERVE_URLS, et seules les réserves utiles
-        # sont scrapées
-        self.assertEqual(len(result.trace.urls_selected), 7)
+        # la sélection vise k + reserve_urls du profil, et seules les réserves
+        # utiles sont scrapées
+        self.assertEqual(
+            len(result.trace.urls_selected), 4 + bs_config.PROFILES["fast"]["reserve_urls"]
+        )
         self.assertEqual(len(result.trace.urls_reserve), 2)
 
-    async def test_reserve_failures_do_not_trigger_another_wave(self):
-        """Une seule vague de réserve : pas de relance en cascade sur les échecs."""
+    async def test_reserve_replaces_every_failure_until_it_is_exhausted(self):
+        """La réserve repart à chaque place perdue, pas une seule fois.
+
+        Rien ne réussit ici : le déficit de pages reste entier, donc la réserve
+        est consommée vague après vague, du nombre de places manquantes à
+        chaque fois, jusqu'à épuisement (4.md §8.2).
+        """
         urls = [f"https://site{i}.example/page" for i in range(1, 12)]
 
         class _ManyProvider:
@@ -1152,13 +1189,18 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(bs_orch, "scrape_urls", fake_scrape):
             result = await orchestrator.research(request)
 
-        # une vague spéculative peut précéder, mais **une seule** vague de
-        # réserve : autant de réserves que d'échecs, et rien après elle
+        # une vague spéculative peut précéder ; ensuite la réserve part par
+        # paquets du nombre de places manquantes (2 ici), jusqu'à épuisement
         reserve = set(urls[2:])
         reserve_waves = [w for w in waves if reserve & set(w)]
-        self.assertEqual(len(reserve_waves), 1, waves)
-        self.assertEqual(len(reserve_waves[0]), 2, waves)
-        self.assertIs(waves[-1], reserve_waves[0], waves)
+        self.assertGreater(len(reserve_waves), 1, waves)
+        self.assertTrue(all(len(w) <= 2 for w in reserve_waves), waves)
+        # la réserve entière y passe, personne n'ayant réussi
+        self.assertEqual(
+            sum(len(w) for w in reserve_waves),
+            bs_config.PROFILES["fast"]["reserve_urls"],
+            waves,
+        )
         self.assertEqual(result.passages, [])
         self.assertTrue(
             any("HTTP 500" in e.error for e in result.partial_errors),
@@ -1297,7 +1339,9 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         variant_prompts: list[str] = []
 
         def llm2(prompt: str) -> str:
-            if "générateur de variantes" in prompt:
+            # repère de forme et non de langue : le prompt des variantes est le
+            # seul qui demande des ``variants``
+            if '"variants"' in prompt:
                 variant_prompts.append(prompt)
                 return json.dumps({"variants": ["variante ciblée"]})
             return json.dumps({"selected": [], "rejected": []})
@@ -1334,7 +1378,9 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         gap_prompts: list[str] = []
 
         def llm2(prompt: str) -> str:
-            if "Informations manquantes" in prompt:
+            # repère de forme et non de langue : seul le prompt des manques
+            # demande des ``queries``
+            if '"queries"' in prompt:
                 gap_prompts.append(prompt)
                 return json.dumps({"queries": ["coût budget RRF 2024", "benchmark RRF"]})
             return json.dumps({"selected": [], "rejected": []})
@@ -1364,10 +1410,16 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         # plus de requête fabriquée en coupant la phrase du manque
         self.assertNotIn("il manque le coût réel du RRF en", provider.calls, provider.calls)
 
-    async def test_jina_fallback_is_disabled_when_documents_are_searched(self):
-        """Une recherche qui inclut les documents internes n'envoie rien à Jina."""
+    async def test_jina_fallback_applies_to_web_pages_of_a_mixed_search(self):
+        """Le repli Jina suit les **pages Web**, y compris en recherche mixte.
+
+        Il ne peut rien envoyer des documents internes : les passages RAG
+        viennent du backend RAG, et le scraping n'est appelé que pour les hits
+        Web. Le drapeau reste donc vrai, et les URL reçues par le scraping sont
+        exactement celles du moteur Web.
+        """
         provider = self._provider()
-        captured: list[dict] = []
+        calls: list[tuple[list[str], bool]] = []
 
         def llm2(prompt: str) -> str:
             return json.dumps({"selected": [], "rejected": []})
@@ -1377,26 +1429,31 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         )
 
         async def fake_scrape(urls, **kwargs):
-            captured.append(kwargs["use_jina_fallback"])
+            calls.append((list(urls), kwargs["use_jina_fallback"]))
             return ([], [])
 
         with mock.patch.object(bs_orch, "scrape_urls", fake_scrape):
-            web_only = _request(max_urls=1, use_jina_fallback=True)
+            web_only = _request(max_urls=1, use_jina_fallback=True, use_llm2=False)
             await bs_orch.UnifiedSearchOrchestrator(config).research(web_only)
-            web_only_flags = list(captured)
-            captured.clear()
-            mixed = _request(max_urls=1, use_jina_fallback=True).model_copy(
-                update={"sources": ["rag", "web"]}
-            )
+            web_only_flags = [flag for _, flag in calls]
+            calls.clear()
+            mixed = _request(
+                max_urls=1, use_jina_fallback=True, use_llm2=False
+            ).model_copy(update={"sources": ["rag", "web"]})
             await bs_orch.UnifiedSearchOrchestrator(config).research(mixed)
 
         self.assertTrue(web_only_flags and all(web_only_flags), "recherche purement Web")
-        self.assertEqual(
-            captured,
-            [False] * len(captured),
-            "recherche mixte : les URL ne doivent pas partir chez un tiers",
+        self.assertTrue(calls, "la recherche mixte scrape ses pages Web")
+        self.assertTrue(
+            all(flag for _, flag in calls),
+            "le repli reste actif sur les pages Web d'une recherche mixte",
         )
-        self.assertTrue(captured, "mixed search must still scrape its URLs")
+        web_urls = {hit.url for hit in _hits()}
+        for urls, _ in calls:
+            self.assertTrue(
+                set(urls) <= web_urls,
+                f"le scraping ne reçoit que des URL Web : {urls}",
+            )
 
     async def test_request_fallbacks_reach_the_llm_resolver(self):
         """Les replis (fournisseur + modèle) de la requête arrivent au résolveur."""
@@ -1564,6 +1621,192 @@ class StrictModeTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("[w1]", result.answer)
         self.assertNotIn("[w2]", result.answer)
+
+class CitationUnitTests(unittest.TestCase):
+    """Vérification lexicale des affirmations (gratuite, sans LLM)."""
+
+    def test_negation_is_symmetric(self):
+        from brained_search.citations import verify_quote
+
+        source = "Le protocole ne chiffre pas les échanges."
+        self.assertFalse(
+            verify_quote("Le protocole chiffre les échanges.", source, 0.6)
+        )
+        self.assertFalse(
+            verify_quote("Le protocole ne chiffre pas les échanges.", source, 0.6)
+            is False
+        )
+
+    def test_an_unrelated_negation_does_not_invalidate_support(self):
+        from brained_search.citations import verify_quote
+
+        source = (
+            "Le protocole chiffre les échanges. "
+            "Ce composant ne gère pas les journaux."
+        )
+        self.assertTrue(
+            verify_quote("Le protocole chiffre les échanges.", source, 0.6)
+        )
+
+    def test_numbers_must_match(self):
+        from brained_search.citations import verify_quote
+
+        self.assertFalse(
+            verify_quote(
+                "Le taux est de 12 pour cent en 2024.",
+                "Le taux est de 13 pour cent en 2024.",
+                0.6,
+            )
+        )
+        self.assertTrue(
+            verify_quote(
+                "Le taux est de 12,5 pour cent en 2024.",
+                "En 2024, le taux atteint 12.50 pour cent.",
+                0.6,
+            )
+        )
+
+    def test_every_probative_sentence_must_be_supported(self):
+        from brained_search.citations import verify_claim
+
+        claim = "Le RAG combine BM25 et une recherche dense. Il utilise aussi un reranker."
+        sources = [
+            "Le RAG combine BM25 et une recherche dense.",
+            "Il utilise aussi un reranker.",
+        ]
+        self.assertTrue(verify_claim(claim, sources))
+        self.assertFalse(verify_claim(claim, sources[:1]))
+
+    def test_the_end_of_a_claim_is_not_ignored(self):
+        from brained_search.citations import verify_claim
+
+        claim = (
+            "Le produit est conforme au cahier des charges fonctionnel. "
+            "En 2024, le taux mesuré est de 12 pour cent."
+        )
+        self.assertTrue(verify_claim(claim, [claim]))
+        self.assertFalse(
+            verify_claim(claim, ["Le produit est conforme au cahier des charges fonctionnel."])
+        )
+
+
+class ClaimVerificationTests(unittest.IsolatedAsyncioTestCase):
+    """Affirmations : preuves réelles, statut lisible, juge sémantique."""
+
+    async def _run(self, *, claims, passage_text, verifier=None, **option_overrides):
+        hits = [
+            SearchHit(
+                title="A",
+                url="https://a.example/x",
+                snippet="x",
+                engine="bing",
+            ),
+            SearchHit(
+                title="B",
+                url="https://b.example/y",
+                snippet="y",
+                engine="bing",
+            ),
+        ]
+
+        class _Provider:
+            name = "fake"
+
+            async def search(self, query, *, max_results=20, **kwargs):
+                return list(hits)
+
+        llm1 = lambda p: json.dumps({"answer": "réponse", "claims": claims})
+        config = bs_config.BrainedSearchConfig(
+            search_provider=_Provider(), llm1=llm1, claim_verifier=verifier
+        )
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
+        options = {"max_urls": 2, "use_llm2": False, **option_overrides}
+        request = _request(**options)
+
+        async def fake_scrape(urls, **kwargs):
+            return (
+                [
+                    {
+                        "text": passage_text if index == 0 else "page sans rapport",
+                        "url": url,
+                        "title": url,
+                        "date": None,
+                    }
+                    for index, url in enumerate(urls)
+                ],
+                [],
+            )
+
+        with mock.patch.object(bs_orch, "scrape_urls", fake_scrape):
+            return await orchestrator.research(request)
+
+    async def test_only_real_supporting_evidence_is_kept(self):
+        result = await self._run(
+            claims=[
+                {
+                    "text": "le RAG hybride combine BM25",
+                    "evidence": ["w1", "w2"],
+                }
+            ],
+            passage_text="le RAG hybride combine BM25",
+        )
+        claim = result.claims[0]
+        self.assertTrue(claim.verified)
+        self.assertEqual(claim.verification, "verified")
+        self.assertEqual(claim.evidence, ["w1"])
+        self.assertTrue(result.passages[0].verified)
+        self.assertFalse(result.passages[1].verified)
+
+    async def test_no_evidence_is_uncheckable_not_false(self):
+        result = await self._run(
+            claims=[{"text": "le RAG hybride combine BM25", "evidence": []}],
+            passage_text="le RAG hybride combine BM25",
+        )
+        claim = result.claims[0]
+        self.assertFalse(claim.verified)
+        self.assertEqual(claim.verification, "uncheckable")
+
+    async def test_lexical_verification_is_on_by_default(self):
+        # « le » + « combine » (et non une simple copie de la source) : le test
+        # porte sur le défaut de l'option, pas sur la couverture lexicale.
+        result = await self._run(
+            claims=[
+                {
+                    "text": "le RAG hybride combine BM25",
+                    "evidence": ["w1"],
+                }
+            ],
+            passage_text="le RAG hybride combine BM25 et une recherche dense",
+        )
+        self.assertTrue(result.claims[0].verified)
+        self.assertEqual(result.claims[0].verification, "verified")
+
+    async def test_semantic_judge_receives_one_prompt_and_marks_passage(self):
+        prompts = []
+
+        async def judge(prompt):
+            prompts.append(prompt)
+            return "SUPPORTED"
+
+        result = await self._run(
+            claims=[
+                {
+                    "text": "l'approche améliore la pertinence",
+                    "evidence": ["w1"],
+                }
+            ],
+            passage_text="cette architecture augmente la précision des résultats",
+            semantic_verify=True,
+            verifier=judge,
+        )
+        claim = result.claims[0]
+        self.assertTrue(prompts)
+        self.assertIn("l'approche améliore la pertinence", prompts[0])
+        self.assertIn("cette architecture augmente la précision", prompts[0])
+        self.assertTrue(claim.verified)
+        self.assertEqual(claim.verification, "verified")
+        self.assertEqual(claim.evidence, ["w1"])
+
 
 
 class RawResearchTests(unittest.IsolatedAsyncioTestCase):

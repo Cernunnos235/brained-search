@@ -39,7 +39,7 @@ from brained_search.categories import (  # noqa: E402
     OPENALEX_RELAY,
     CategorySourceRegistry,
     WebQuery,
-    science_apis_requested,
+    apis_requested,
     without_api_engines,
 )
 from brained_search.models import SearchOptions, SearchRequest  # noqa: E402
@@ -296,14 +296,21 @@ class OpenAlexDispatchTests(unittest.TestCase):
             engines = self.registry.dispatch(group, index)[0]["engines"]
             self.assertNotIn("openalex", engines)
         # les moteurs restants gardent leur ordre : ``academic`` = google
-        # scholar, semantic scholar, crossref — les deux moteurs servis par une
-        # API (``openalex`` §4.35, ``semantic scholar`` §4.36) sont retirés
+        # scholar, semantic scholar, crossref, hal, dblp — les sources servies
+        # par une API (``openalex`` §4.35, ``semantic scholar`` §4.36, arXiv,
+        # Crossref, HAL, DBLP §4.38) sont retirées, il ne reste que Google
+        # Scholar
         self.assertEqual(self.registry.searxng_engines("academic", 0), ["google scholar"])
-        self.assertEqual(self.registry.searxng_engines("academic", 1), ["crossref"])
-        self.assertEqual(without_api_engines(["openalex", "crossref"]), ["crossref"])
+        self.assertEqual(self.registry.searxng_engines("academic", 1), ["google scholar"])
         self.assertEqual(
-            without_api_engines(["openalex", "semantic scholar", "crossref"]),
-            ["crossref"],
+            without_api_engines(["openalex", "crossref", "google scholar"]),
+            ["google scholar"],
+        )
+        self.assertEqual(
+            without_api_engines(
+                ["openalex", "semantic scholar", "arxiv", "crossref", "hal", "dblp"]
+            ),
+            [],
         )
 
     def test_a_category_listing_only_openalex_falls_back_on_the_language(self):
@@ -316,11 +323,16 @@ class OpenAlexDispatchTests(unittest.TestCase):
         # ``routing``), jamais un ensemble muet
         self.assertEqual(registry.searxng_engines("academic", 0, "fr"), ["qwant"])
 
-    def test_the_tab_signal_is_the_science_category_or_the_engine(self):
-        self.assertTrue(science_apis_requested(["science"], None))
-        self.assertTrue(science_apis_requested(None, ["openalex"]))
-        self.assertFalse(science_apis_requested(["general"], ["brave"]))
-        self.assertFalse(science_apis_requested(None, None))
+    def test_the_tab_signal_is_the_category_or_the_engine(self):
+        self.assertTrue(apis_requested(["science"], None))
+        self.assertTrue(apis_requested(None, ["openalex"]))
+        # les nouvelles catégories de l'onglet ouvrent leurs propres API (§4.39)
+        self.assertEqual(
+            apis_requested(["it"], None), {"github", "stackoverflow", "hackernews"}
+        )
+        self.assertEqual(apis_requested(["news"], None), {"gdelt"})
+        self.assertFalse(apis_requested(["general"], ["brave"]))
+        self.assertFalse(apis_requested(None, None))
 
 
 async def _fake_scrape(urls, **kwargs):

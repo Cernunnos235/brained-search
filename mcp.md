@@ -7,7 +7,7 @@ là-bas le test réel du serveur MCP.
 
 | § | Sujet |
 |---|---|
-| §4.7 | les deux serveurs, les sept outils, les trois consommateurs |
+| §4.7 | les deux serveurs, les huit outils, les trois consommateurs |
 | §4.8 | essai réel des outils (7 recherches `general`, mesures) |
 | §4.14 | hints de lecture des outils MCP |
 | §4.20 | test réel du serveur MCP en HTTP |
@@ -31,9 +31,11 @@ Deux serveurs, un même `create_server()` :
   pouvoir redémarrer à chaud), OAuth maison (`_OAuthASGI`, `:958-1183`), et
   publication Tailscale optionnelle.
 
-Sept outils (`ALL_TOOLS`, `mcp_server.py:161-169`) : `brained_search`,
+Huit outils (`ALL_TOOLS`, `mcp_server.py`) : `brained_search`,
 `deep_brained_search`, `fast_search`, `rag_search`, `list_collections`,
-`searxng_settings`, `get_source`. L'enregistrement est
+`searxng_settings`, `get_source`, `scrape_urls` (lecture des URL données par
+l'appelant : scraper local puis un essai Jina Reader, sans recherche ni
+synthèse — voir `1.md` §4.7 et `4.md` §4.40). L'enregistrement est
 conditionnel (`_maybe_tool`, `:431-440`) selon `BRAINED_MCP_TOOLS` ou la sélection
 faite dans la GUI. Les moteurs de l'instance ont leur place dans
 `searxng_settings` (outil `searxng_engines` supprimé : même source `/config` que
@@ -235,7 +237,7 @@ Deux choix assumés :
   renseignement sur l'outil, c'est une politique d'approbation, et elle revient à
   l'appelant.
 
-Conséquence pratique : un client qui regroupait les sept outils dans la même
+Conséquence pratique : un client qui regroupait les sept outils de l'époque dans la même
 catégorie « écriture/suppression » dispose maintenant de la distinction ; un
 client qui demandait confirmation avant chaque `get_source` peut l'éviter.
 

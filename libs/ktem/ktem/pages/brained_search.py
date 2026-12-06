@@ -188,10 +188,15 @@ SAVE_FIELD_COMPONENTS = (
     "langsearch_text",
     "langsearch_text_chars",
     "langsearch_timeout",
+    "anysearch_enabled",
+    "anysearch_api_key",
     "quota_mode",
     "decodo_enabled",
     "decodo_api_key",
     "decodo_timeout",
+    "keenable_enabled",
+    "keenable_api_key",
+    "keenable_timeout",
     "brightdata_enabled",
     "brightdata_api_key",
     "brightdata_zone",
@@ -356,6 +361,53 @@ def _reranker_choices() -> list[tuple[str, str]]:
     except Exception as e:
         logger.warning("rerankers indisponibles pour le dropdown: %s", e)
     return choices
+
+
+def _anysearch_caption() -> str:
+    """Texte de l'accordéon AnySearch : **quel domaine** sert quelle catégorie.
+
+    La table est lue dans ``brained_search.categories`` et non recopiée : une
+    catégorie dont le domaine change, ou un domaine renommé, se voit
+    immédiatement dans l'interface.
+    """
+    from brained_search.categories import (
+        ANYSEARCH_CATEGORY_PARAMS,
+        ANYSEARCH_CATEGORY_TAGS,
+        ANYSEARCH_DOMAINS,
+    )
+
+    rows = []
+    for category, tag in ANYSEARCH_CATEGORY_TAGS.items():
+        domain = tag.split(".")[0] if tag else "general"
+        params = ANYSEARCH_CATEGORY_PARAMS.get(category, {})
+        # une valeur vide = les mots-clés de l'ensemble, une valeur littérale
+        # est envoyée telle quelle
+        filled = "".join(
+            f" + `{name}`={value or 'keywords'}" for name, value in params.items()
+        )
+        rows.append(
+            f"`{category}` → {ANYSEARCH_DOMAINS.get(domain, domain)}"
+            + (f" (`{tag}`)" if tag else " (no tag: general index)")
+            + filled
+        )
+    return (
+        "**AnySearch** (`https://api.anysearch.com/v1/search`) holds **17 "
+        "vertical domains** (43 capabilities). The API has no `domain` field "
+        "when searching: a domain is requested by a `tag` "
+        "(`domain.sub_domain`), and the domain follows **the category of each "
+        "keyword set**. The free quota — 1 000 searches a day — is treated as "
+        "**unlimited**, as with LangSearch: every keyword set asks it, and it "
+        "takes no rainy-day slot.\n\n"
+        + " · ".join(rows)
+        + "\n\n"
+        + "A domain whose capabilities require an identifier is mapped only "
+        "when its keywords (or a fixed value) can fill it: "
+        "`cybersecurity.threat_intel` gets the group's keywords as `target`, "
+        "`finance.news` a fixed `type=general`. A refused or silent tag is "
+        "replayed once on the general index, so a category never loses "
+        "results. Override one category with "
+        "`BRAINED_ANYSEARCH_<CATEGORY>_TAG=domain.sub_domain`."
+    )
 
 
 class BrainedSearchPage(BasePage):
@@ -780,6 +832,26 @@ class BrainedSearchPage(BasePage):
                             info="Runs in parallel: it does not extend the "
                             "search unless it is slower than SearXNG.",
                         )
+                with gr.Accordion("AnySearch (vertical domains)", open=False):
+                    anysearch_defaults = BrainedSearchConfig()
+                    gr.Markdown(_anysearch_caption())
+                    self.anysearch_enabled = gr.Checkbox(
+                        value=bool(anysearch_defaults.anysearch_enabled),
+                        label="Query AnySearch for every keyword set",
+                        info="Free quota (1 000 searches a day) treated as "
+                        "unlimited, like LangSearch: no arbitrage, one more "
+                        "index in parallel.",
+                    )
+                    self.anysearch_api_key = gr.Textbox(
+                        label="AnySearch API key",
+                        value="",
+                        type="password",
+                        info="Empty = BRAINED_ANYSEARCH_API_KEY from the "
+                        "environment. Free key: "
+                        "https://www.anysearch.com/console/api-keys. Without a "
+                        "key the call is skipped (the API only allows a few "
+                        "anonymous requests per day).",
+                    )
                 self.quota_mode = gr.Radio(
                     label="How much do you search? (providers with a quota)",
                     choices=[
@@ -837,6 +909,44 @@ class BrainedSearchPage(BasePage):
                             step=1,
                             label="Decodo timeout (s)",
                             info="A standard SERP is served in seconds.",
+                        )
+                with gr.Accordion("Keenable search API (quota, free without a key)", open=False):
+                    keenable_defaults = BrainedSearchConfig()
+                    gr.Markdown(
+                        "**Keenable** is a semantic Web index on the **same "
+                        "quota slot** as Decodo: it serves the first keyword "
+                        "set (or every set, in light use) and relays a failed "
+                        "Decodo or ReefAPI call. It is the only provider of "
+                        "that slot that works **with nothing configured**: "
+                        "without a key the call is free and limited per IP "
+                        "address, with a key each successful call is billed in "
+                        "credits.\\\\n\\\\n"
+                        "The index has no country and no language: the query "
+                        "goes as written, and freshness becomes a publication "
+                        "date (`published_after`). `site:` / `-site:` carry the "
+                        "domain filters."
+                    )
+                    self.keenable_enabled = gr.Checkbox(
+                        value=bool(keenable_defaults.keenable_enabled),
+                        label="Query Keenable on the quota slot",
+                        info="Uncheck to leave the slot to Decodo and "
+                        "ReefAPI only.",
+                    )
+                    with gr.Row():
+                        self.keenable_api_key = gr.Textbox(
+                            label="Keenable API key (optional)",
+                            value="",
+                            type="password",
+                            info="Empty = KEENABLE_API_KEY from the "
+                            "environment, or the free keyless path.",
+                        )
+                        self.keenable_timeout = gr.Slider(
+                            2,
+                            60,
+                            value=int(keenable_defaults.keenable_timeout_s),
+                            step=1,
+                            label="Keenable timeout (s)",
+                            info="Realtime mode answers in seconds.",
                         )
                 with gr.Accordion("Bright Data SERP API (quota) — Baidu", open=False):
                     serp_defaults = BrainedSearchConfig()
@@ -949,7 +1059,8 @@ class BrainedSearchPage(BasePage):
                         value="",
                     )
                     self.verify = gr.Checkbox(
-                        value=False, label="Verify citations against the sources"
+                        value=True,
+                        label="Verify citations against the sources (free, no LLM)",
                     )
                     self.semantic = gr.Checkbox(
                         value=False,
@@ -1032,7 +1143,7 @@ class BrainedSearchPage(BasePage):
                             "type",
                             "confidence",
                             "evidence",
-                            "verified",
+                            "verification",
                         ],
                         label="Claims",
                         interactive=False,
@@ -1407,10 +1518,15 @@ class BrainedSearchPage(BasePage):
                 self.langsearch_text,
                 self.langsearch_text_chars,
                 self.langsearch_timeout,
+                self.anysearch_enabled,
+                self.anysearch_api_key,
                 self.quota_mode,
                 self.decodo_enabled,
                 self.decodo_api_key,
                 self.decodo_timeout,
+                self.keenable_enabled,
+                self.keenable_api_key,
+                self.keenable_timeout,
                 self.brightdata_enabled,
                 self.brightdata_api_key,
                 self.brightdata_zone,
@@ -1599,8 +1715,8 @@ class BrainedSearchPage(BasePage):
         for claim in result.claims:
             lines.append(
                 f"- [{claim.type}/{claim.confidence}] {claim.text} "
-                f"({'verified' if claim.verified else 'unverified'}, "
-                f"evidence: {', '.join(claim.evidence) or '—'})"
+                f"({claim.verification}, evidence: "
+                f"{', '.join(claim.evidence) or '—'})"
             )
         if not result.claims:
             lines.append("_none_")
@@ -1762,10 +1878,15 @@ class BrainedSearchPage(BasePage):
         langsearch_text,
         langsearch_text_chars,
         langsearch_timeout,
+        anysearch_enabled,
+        anysearch_api_key,
         quota_mode,
         decodo_enabled,
         decodo_api_key,
         decodo_timeout,
+        keenable_enabled,
+        keenable_api_key,
+        keenable_timeout,
         brightdata_enabled,
         brightdata_api_key,
         brightdata_zone,
@@ -1818,6 +1939,18 @@ class BrainedSearchPage(BasePage):
                 "LangSearch has no API key: the parallel search is skipped "
                 "(paste the key in “LangSearch API key” or set "
                 "LANGSEARCH_API_KEY). SearXNG alone is queried."
+            )
+        # AnySearch : sans clé il est ignoré (l'API ne rend que quelques
+        # requêtes anonymes par jour), et le domaine vertical n'est pas
+        # interrogé du tout
+        if anysearch_enabled and not (
+            (anysearch_api_key or "").strip()
+            or orchestrator.config.anysearch_api_key
+        ):
+            gr.Warning(
+                "AnySearch has no API key: the vertical index is skipped "
+                "(paste the key in “AnySearch API key” or set "
+                "BRAINED_ANYSEARCH_API_KEY)."
             )
         # créneau payant : sans clé Decodo il ne part pas, et le premier
         # ensemble de mots-clés reste sur SearXNG (ou passe à ReefAPI)
@@ -1957,11 +2090,18 @@ class BrainedSearchPage(BasePage):
                 langsearch_timeout_s=(
                     float(langsearch_timeout) if langsearch_enabled else None
                 ),
+                anysearch_enabled=bool(anysearch_enabled),
+                anysearch_api_key=(anysearch_api_key or "").strip() or None,
                 quota_mode=quota_mode,
                 decodo_enabled=bool(decodo_enabled),
                 decodo_api_key=(decodo_api_key or "").strip() or None,
                 decodo_timeout_s=(
                     float(decodo_timeout) if decodo_enabled else None
+                ),
+                keenable_enabled=bool(keenable_enabled),
+                keenable_api_key=(keenable_api_key or "").strip() or None,
+                keenable_timeout_s=(
+                    float(keenable_timeout) if keenable_enabled else None
                 ),
                 brightdata_enabled=bool(brightdata_enabled),
                 brightdata_api_key=(brightdata_api_key or "").strip() or None,
@@ -2015,7 +2155,13 @@ class BrainedSearchPage(BasePage):
         progress(0.9, desc="Formatting the results...")
 
         claims_rows = [
-            [c.text, c.type, c.confidence, ", ".join(c.evidence), c.verified]
+            [
+                c.text,
+                c.type,
+                c.confidence,
+                ", ".join(c.evidence),
+                c.verification,
+            ]
             for c in result.claims
         ]
         passage_rows = [

@@ -105,10 +105,10 @@ class SearchOptions(BaseModel):
     )
     use_jina_fallback: Optional[bool] = Field(
         None,
-        description="Repli Jina Reader quand l'extraction locale échoue "
-        "(envoie les URL à un tiers : à désactiver pour la confidentialité) ; "
-        "ignoré dès que la requête inclut des documents internes "
-        "(sources != [\"web\"])",
+        description="Repli Jina Reader quand l'extraction locale d'une page "
+        "échoue (envoie l'URL à un tiers : à désactiver pour la "
+        "confidentialité) ; il ne s'applique qu'aux **pages Web**, jamais aux "
+        "documents internes, qui ne passent pas par le scraping",
     )
     jina_api_key: Optional[str] = Field(
         None, description="Clé Jina Reader (défaut : env JINA_API_KEY)"
@@ -179,6 +179,44 @@ class SearchOptions(BaseModel):
         le=120,
         description="Délai de l'appel LangSearch (défaut : "
         "BRAINED_LANGSEARCH_TIMEOUT_S, 10 s)",
+    )
+    # --- AnySearch : fournisseur Web à 17 domaines, quota gratuit illimité ---
+    # Interrogé sur **tous** les ensembles de mots-clés : son quota gratuit
+    # (1 000 recherches par jour) est traité comme illimité, comme LangSearch.
+    # Le domaine interrogé suit la catégorie de recherche.
+    anysearch_enabled: Optional[bool] = Field(
+        None,
+        description="Interroge l'API AnySearch pour chaque ensemble de "
+        "mots-clés (None = réglage de l'environnement, "
+        "BRAINED_ANYSEARCH_ENABLED). Sans clé, il est ignoré.",
+    )
+    anysearch_api_key: Optional[str] = Field(
+        None,
+        description="Clé API AnySearch (défaut : BRAINED_ANYSEARCH_API_KEY de "
+        "l'environnement). Gratuite, 1 000 recherches par jour ; créée sur "
+        "https://www.anysearch.com/console/api-keys",
+    )
+    anysearch_tag: Optional[str] = Field(
+        None,
+        description="Domaine AnySearch imposé pour cette recherche, sous la "
+        "forme d'un tag ``domaine.sous_domaine`` (``code.qa``, "
+        "``academic.paper``…). None = celui de la catégorie de recherche "
+        "(``categories.ANYSEARCH_CATEGORY_TAGS``) ; ``general`` = recherche "
+        "générale, sans tag.",
+    )
+    anysearch_params: Optional[dict] = Field(
+        None,
+        description="Paramètres obligatoires du tag AnySearch de cette "
+        "recherche (``{\"target\": \"198.51.100.7\"}`` pour "
+        "``cybersecurity.threat_intel``). None = ceux de la catégorie, remplis "
+        "par les mots-clés (``categories.ANYSEARCH_CATEGORY_PARAMS``).",
+    )
+    anysearch_timeout_s: Optional[float] = Field(
+        None,
+        gt=0,
+        le=120,
+        description="Délai de l'appel AnySearch (défaut : "
+        "BRAINED_ANYSEARCH_TIMEOUT_S, 10 s)",
     )
     # --- Usage des fournisseurs à quota (seul réglage du quota) ---
     # ``light`` : le quota du compte est loin d'être atteint, donc le
@@ -277,6 +315,30 @@ class SearchOptions(BaseModel):
         description="Délai de l'appel Decodo (défaut : "
         "BRAINED_DECODO_TIMEOUT_S, 10 s)",
     )
+    # --- Keenable : l'index Web du même créneau, gratuit sans clé (§4.39) ---
+    # Il sert le premier ensemble (ou tous, en usage ``light``) et relaie les
+    # pannes de Decodo et ReefAPI. Sans clé, l'appel est gratuit et limité par
+    # adresse IP : c'est le fournisseur à quota qui fonctionne sans rien
+    # configurer.
+    keenable_enabled: Optional[bool] = Field(
+        None,
+        description="Interroge l'index Web de Keenable sur le créneau à quota "
+        "(None = réglage de l'environnement, BRAINED_KEENABLE_ENABLED). Sans "
+        "clé API, l'appel reste gratuit (limité par adresse IP).",
+    )
+    keenable_api_key: Optional[str] = Field(
+        None,
+        description="Clé API Keenable, facultative (défaut : KEENABLE_API_KEY "
+        "ou KEENABLE de l'environnement) ; avec une clé, chaque appel réussi "
+        "est facturé au crédit.",
+    )
+    keenable_timeout_s: Optional[float] = Field(
+        None,
+        gt=0,
+        le=120,
+        description="Délai de l'appel Keenable (défaut : "
+        "BRAINED_KEENABLE_TIMEOUT_S, 10 s)",
+    )
     # --- SerpApi : conservé mais hors routage (§4.26) ---
     # Il assurait le canal chinois ; Bright Data le remplace et SerpApi attend
     # son « autre chose ». Aucune catégorie ne le sollicite, et son activation
@@ -309,9 +371,9 @@ class SearchOptions(BaseModel):
     exclude_domains: list[str] = Field(default_factory=list)
     output: Literal["synthesis", "extracts"] = "synthesis"
     verify_citations: bool = Field(
-        False,
-        description="Vérifie que chaque citation existe dans sa source "
-        "(désactivé par défaut)",
+        True,
+        description="Vérifie lexicalement chaque affirmation dans les passages "
+        "cités (gratuit, sans LLM)",
     )
     semantic_verify: bool = Field(
         False,
@@ -488,6 +550,17 @@ class Claim(BaseModel):
         default_factory=list, description="ids des passages qui étayent l'affirmation"
     )
     verified: bool = Field(False, description="au moins une citation vérifiée dans la source")
+    verification: Literal[
+        "not_checked", "uncheckable", "unverified", "verified"
+    ] = Field(
+        "not_checked",
+        description=(
+            "not_checked = vérification non demandée ; uncheckable = aucune "
+            "preuve citée exploitable ; unverified = contrôle effectué mais "
+            "source insuffisante ; verified = toutes les phrases probantes "
+            "sont étayées"
+        ),
+    )
 
 
 class Passage(BaseModel):
@@ -504,7 +577,9 @@ class Passage(BaseModel):
     page_label: Optional[str] = None
     score: float = 0.0
     rerank_score: float = 0.0
-    verified: bool = Field(False, description="le quote a été retrouvé dans la source")
+    verified: bool = Field(
+        False, description="au moins une affirmation vérifiée s'appuie sur ce passage"
+    )
     metadata: dict = Field(default_factory=dict)
 
 

@@ -24,14 +24,22 @@ Outils exposés :
   (``/config`` de SearXNG) que les catégories, pour un outil de plus à
   découvrir ;
 - ``get_source`` : passage complet d'une source (id p12 / w3 / r2) de la
-  dernière recherche.
+  dernière recherche ;
+- ``scrape_urls`` : lecture des pages Web **données** par l'appelant (1 à 10
+  URL), sans recherche ni synthèse. Même cascade que le pipeline — scraper
+  local (Trafilatura) puis repli Jina Reader quand la page locale ne rend rien
+  —, mêmes garde-fous (refus SSRF, ``robots.txt``, plafond d'octets, cache de
+  pages, délai commun). C'est l'outil à utiliser quand les URL sont déjà
+  connues (liste fournie par l'utilisateur, liens d'un message) au lieu de les
+  chercher.
 
 Les docstrings d'outils ne décrivent que les paramètres utiles : chaque
 description de paramètre part à chaque ``tools/list``, donc les paramètres
 avancés sont documentés à la demande par ``settings`` (ils restent
 acceptés par les outils de recherche). Chaque outil de recherche explique
-brièvement les catégories usuelles (``general``, ``it``, ``ai``, ``coding``,
-``academic``, ``social_media``) et renvoie à ``settings`` pour les autres.
+brièvement les catégories usuelles (``general``, ``it``, ``legal``,
+``cybersecurity``, ``ai``, ``coding``, ``academic``, ``social_media``) et
+renvoie à ``settings`` pour les autres.
 
 Deux hôtes, deux surfaces :
 
@@ -81,6 +89,9 @@ from typing import Callable, Iterable, Mapping, Optional
 from pydantic import Field
 
 from .categories import (
+    ANYSEARCH_CATEGORY_PARAMS,
+    ANYSEARCH_CATEGORY_TAGS,
+    ANYSEARCH_DOMAINS,
     BAIDU_CATEGORIES,
     CATEGORY_LABELS,
     SEARCH_CATEGORIES,
@@ -91,8 +102,10 @@ from .config import BrainedSearchConfig, normalize_quota_mode
 from .models import LLMFallback, SearchOptions, SearchRequest, SearchResult
 from .orchestrator import UnifiedSearchOrchestrator
 from .provider_labels import normalize_provider, strip_provider_prefix
+from .providers.base import normalize_url
 from .providers.searxng import STANDARD_CATEGORIES
 from .rag import RAGBackend, RAGHit
+from .scrape import is_safe_url, scrape_urls as scrape_pages
 
 logger = logging.getLogger(__name__)
 
@@ -180,6 +193,7 @@ ALL_TOOLS = (
     "list_collections",
     "settings",
     "get_source",
+    "scrape_urls",
 )
 
 #: Anciens noms d'outils (avant le renommage ``searxng_settings`` →
@@ -220,7 +234,8 @@ ADVANCED_PARAMETER_DOCS = {
     "use_llm2": "Use sel_LLM for URL preselection; false uses rule-based selection.",
     "use_cache": "Reuse search and page caches (default true).",
     "respect_robots": "Read and obey robots.txt (default true).",
-    "use_jina_fallback": "Send failed page URLs to the third-party Jina Reader.",
+    "use_jina_fallback": "Send failed web page URLs to the third-party Jina "
+    "Reader; internal documents never go through it.",
     "page_timeout_s": "Maximum page scraping time in seconds.",
     "max_page_bytes": "Maximum bytes read per page.",
     "max_urls_per_domain": "Maximum retained URLs per domain.",
@@ -228,7 +243,7 @@ ADVANCED_PARAMETER_DOCS = {
     "max_passages_per_domain": "Maximum passages from one domain.",
     "llm1_name": "Pool model used for synthesis (brained tools only).",
     "llm2_name": "Pool model used for URL selection and query variants.",
-    "verify_citations": "Lexically check claims against cited passages.",
+    "verify_citations": "Lexically check each claim against its cited passages (free, on by default).",
     "semantic_verify": "Use an LLM judge for citations not lexically verified.",
     "strict_citations": "Remove claims without verified evidence from the answer.",
     "use_reranker": "Use cross-encoder reranking instead of RRF/BM25 alone.",
@@ -243,6 +258,30 @@ ADVANCED_PARAMETER_DOCS = {
     "langsearch_enabled": (
         "Enable LangSearch for the second and later keyword groups. Requires "
         "LANGSEARCH_API_KEY. The count is fixed at 15 and contents.text at false."
+    ),
+    "anysearch_enabled": (
+        "Enable AnySearch for every keyword group. Requires "
+        "BRAINED_ANYSEARCH_API_KEY (free, 1 000 searches a day, treated as "
+        "unlimited: no quota slot). Its vertical domain follows each group's "
+        "category; see `settings` → anysearch."
+    ),
+    "anysearch_tag": (
+        "Force the AnySearch domain of this search as a tag "
+        "(domain.sub_domain, e.g. code.qa). Omit to use the group's category; "
+        "'general' asks the general index."
+    ),
+    "anysearch_params": (
+        "Mandatory parameters of that tag, as an object "
+        "(cybersecurity.threat_intel needs target). Omit to use the values of "
+        "the group's category, filled with its keywords."
+    ),
+    "keenable_enabled": (
+        "Enable Keenable, the semantic Web index of the quota slot, for the "
+        "first keyword group — or every group in light use. It works WITHOUT a "
+        "key: the call goes to the free public path, rate-limited per IP "
+        "address. With KEENABLE_API_KEY (or KEENABLE) each successful call is "
+        "billed in credits. It relays a failed Decodo or ReefAPI call, and it "
+        "has no country and no language."
     ),
     "decodo_enabled": (
         "Enable the Decodo search API (Google) for the first keyword group — "
@@ -453,6 +492,40 @@ def _paid_status(orchestrator, provider: str = "reefapi") -> dict:
     }
 
 
+def _anysearch_status(orchestrator) -> dict:
+    """État d'AnySearch : interrupteur, clé, et **domaine de chaque catégorie**.
+
+    Le quota gratuit (1 000 recherches par jour) est traité comme illimité :
+    aucune notion de créneau, donc ``keyword_set`` vaut toujours « tous ». Le
+    domaine interrogé n'est pas un paramètre de la requête de l'appelant : il
+    suit ``category`` (``anysearch_categories`` dit lequel, par catégorie), et
+    seuls les ``tag`` qui acceptent des mots-clés sont retenus.
+    """
+    config = getattr(orchestrator, "config", None)
+    api_key = getattr(config, "anysearch_api_key", "")
+    return {
+        "enabled": bool(getattr(config, "anysearch_enabled", False)),
+        "configured": bool(api_key),
+        "keyword_set": "every keyword set (free quota treated as unlimited)",
+        "url": getattr(config, "anysearch_url", ""),
+        "domains": len(ANYSEARCH_DOMAINS),
+        "categories": dict(ANYSEARCH_CATEGORY_TAGS),
+        "params": {
+            category: dict(values)
+            for category, values in ANYSEARCH_CATEGORY_PARAMS.items()
+        },
+        "tag_hint": (
+            "the searching endpoint has no `domain` field: a domain is asked "
+            "for by a tag (domain.sub_domain), and it follows the category of "
+            "each keyword set, as listed in `categories`. A category mapped to "
+            "an empty string uses the general index. `params` lists the "
+            "mandatory parameters sent with each tag (a quoted value is a "
+            "literal, an empty string is the keyword set). A refused or silent "
+            "tag is replayed once on the general index."
+        ),
+    }
+
+
 def _decodo_status(orchestrator) -> dict:
     """État du SERP Decodo (Google, US/anglais par défaut), 4.md §4.26.
 
@@ -474,6 +547,36 @@ def _decodo_status(orchestrator) -> dict:
                 "default gl/locale above; the FIRST group's language overrides "
                 "them per call: 'fr' -> Google France in French, 'fr-CA' -> "
                 "Google Canada, 'en' -> US"
+            ),
+        }
+    )
+    return status
+
+
+def _keenable_status(orchestrator) -> dict:
+    """État de Keenable : le créneau à quota qui marche sans clé (4.md §4.39).
+
+    ``configured`` est **toujours vrai** : sans clé, l'appel passe par le
+    chemin public (gratuit, limité par adresse IP) ; avec une clé, il est
+    facturé au crédit. C'est la seule différence avec Decodo et ReefAPI, dont
+    l'absence de clé rend le fournisseur muet.
+    """
+    status = _paid_status(orchestrator, "keenable")
+    config = getattr(orchestrator, "config", None)
+    api_key = getattr(config, "keenable_api_key", "")
+    status.pop("engine", None)
+    status.update(
+        {
+            "configured": True,
+            "mode": getattr(config, "keenable_mode", "realtime"),
+            "billing": (
+                "per credit (key set)"
+                if api_key
+                else "free, rate-limited per IP address (no key)"
+            ),
+            "language_hint": (
+                "no country and no language: the query is sent as written and "
+                "freshness becomes published_after"
             ),
         }
     )
@@ -574,6 +677,16 @@ def create_server(
         openWorldHint=False,
     )
 
+    #: ``scrape_urls`` lit aussi un état existant (des pages), mais il sort sur
+    #: le réseau et la page peut changer entre deux appels : lecture seule et
+    #: non destructive, sans promettre l'idempotence.
+    read_only_web = ToolAnnotations(
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+
     mcp = FastMCP(name)
     backend = (
         rag_backend if rag_backend is not None else orchestrator.config.rag_backend
@@ -622,7 +735,7 @@ def create_server(
             output=values.get("output", "synthesis"),
             include_domains=_str_list(values.get("include_domains")),
             exclude_domains=_str_list(values.get("exclude_domains")),
-            verify_citations=values.get("verify_citations", False),
+            verify_citations=values.get("verify_citations", True),
             semantic_verify=values.get("semantic_verify", False),
             strict_citations=values.get("strict_citations", False),
             respect_robots=values.get("respect_robots", True),
@@ -643,9 +756,13 @@ def create_server(
             safesearch=values.get("safesearch"),
             quota_mode=values.get("quota_mode"),
             langsearch_enabled=values.get("langsearch_enabled"),
+            anysearch_enabled=values.get("anysearch_enabled"),
+            anysearch_tag=values.get("anysearch_tag"),
+            anysearch_params=values.get("anysearch_params"),
             brightdata_enabled=values.get("brightdata_enabled"),
             reefapi_enabled=values.get("reefapi_enabled"),
             decodo_enabled=values.get("decodo_enabled"),
+            keenable_enabled=values.get("keenable_enabled"),
             serpapi_enabled=values.get("serpapi_enabled"),
             langsearch_count=15,
             langsearch_freshness=None,
@@ -724,7 +841,7 @@ def create_server(
         output: str = "synthesis",
         include_domains: Optional[list[str] | str] = None,
         exclude_domains: Optional[list[str] | str] = None,
-        verify_citations: bool = False,
+        verify_citations: bool = True,
         semantic_verify: bool = False,
         strict_citations: bool = False,
         respect_robots: bool = True,
@@ -746,16 +863,20 @@ def create_server(
         safesearch: Optional[str] = None,
         quota_mode: Optional[str] = None,
         langsearch_enabled: Optional[bool] = None,
+        anysearch_enabled: Optional[bool] = None,
+        anysearch_tag: Optional[str] = None,
+        anysearch_params: Optional[dict] = None,
         brightdata_enabled: Optional[bool] = None,
         reefapi_enabled: Optional[bool] = None,
         decodo_enabled: Optional[bool] = None,
+        keenable_enabled: Optional[bool] = None,
         serpapi_enabled: Optional[bool] = None,
         use_reranker: bool = False,
         reranker_name: Optional[str] = None,
     ) -> dict:
         """Balanced web research with a sourced synthesis.
 
-        Provide ONE brief and 1-3 keyword groups:
+        Provide ONE brief in english and 1-3 keyword groups:
         {keywords: [...], language: "en", category: "general", time_range: "any"}.
         - Keywords in a group share ONE language (BCP 47 code, e.g. "en", "fr-CA").
           "language" also sets the SERP country of group 1.
@@ -780,6 +901,9 @@ def create_server(
         Categories (sources):
         - general: Brave, DuckDuckGo, Google, Startpage
         - it: GitHub, Stack Overflow, Wikipedia
+        - legal: OpenAlex, Crossref, Google Scholar, Wikipedia
+        - cybersecurity: GitHub, Stack Overflow, arXiv, OpenAlex
+        - finance: Google News, Brave News, DuckDuckGo News, Wikipedia
         - ai: arXiv, Semantic Scholar, OpenAlex
         - coding: Stack Overflow, GitHub, arXiv
         - academic: OpenAlex, Google Scholar, Semantic Scholar, Crossref
@@ -828,7 +952,7 @@ def create_server(
         output: str = "synthesis",
         include_domains: Optional[list[str] | str] = None,
         exclude_domains: Optional[list[str] | str] = None,
-        verify_citations: bool = False,
+        verify_citations: bool = True,
         semantic_verify: bool = False,
         strict_citations: bool = False,
         respect_robots: bool = True,
@@ -851,9 +975,13 @@ def create_server(
         safesearch: Optional[str] = None,
         quota_mode: Optional[str] = None,
         langsearch_enabled: Optional[bool] = None,
+        anysearch_enabled: Optional[bool] = None,
+        anysearch_tag: Optional[str] = None,
+        anysearch_params: Optional[dict] = None,
         brightdata_enabled: Optional[bool] = None,
         reefapi_enabled: Optional[bool] = None,
         decodo_enabled: Optional[bool] = None,
+        keenable_enabled: Optional[bool] = None,
         serpapi_enabled: Optional[bool] = None,
         use_reranker: bool = False,
         reranker_name: Optional[str] = None,
@@ -886,6 +1014,9 @@ def create_server(
         Categories (sources):
         - general: Brave, DuckDuckGo, Google, Startpage
         - it: GitHub, Stack Overflow, Wikipedia
+        - legal: OpenAlex, Crossref, Google Scholar, Wikipedia
+        - cybersecurity: GitHub, Stack Overflow, arXiv, OpenAlex
+        - finance: Google News, Brave News, DuckDuckGo News, Wikipedia
         - ai: arXiv, Semantic Scholar, OpenAlex
         - coding: Stack Overflow, GitHub, arXiv
         - academic: OpenAlex, Google Scholar, Semantic Scholar, Crossref
@@ -941,16 +1072,20 @@ def create_server(
         safesearch: Optional[str] = None,
         quota_mode: Optional[str] = None,
         langsearch_enabled: Optional[bool] = None,
+        anysearch_enabled: Optional[bool] = None,
+        anysearch_tag: Optional[str] = None,
+        anysearch_params: Optional[dict] = None,
         brightdata_enabled: Optional[bool] = None,
         reefapi_enabled: Optional[bool] = None,
         decodo_enabled: Optional[bool] = None,
+        keenable_enabled: Optional[bool] = None,
         serpapi_enabled: Optional[bool] = None,
         use_reranker: bool = False,
         reranker_name: Optional[str] = None,
     ) -> dict:
         """Fast web retrieval: ranked extracts, no synthesis.
 
-        Provide ONE brief and 1-3 keyword groups:
+        Provide ONE brief in english and 1-3 keyword groups:
         {keywords: [...], language: "en", category: "general", time_range: "any"}.
         - Keywords in a group share ONE language (BCP 47 code, e.g. "en", "fr-CA").
           "language" also sets the SERP country of group 1.
@@ -976,6 +1111,9 @@ def create_server(
         Categories (sources):
         - general: Brave, DuckDuckGo, Google, Startpage
         - it: GitHub, Stack Overflow, Wikipedia
+        - legal: OpenAlex, Crossref, Google Scholar, Wikipedia
+        - cybersecurity: GitHub, Stack Overflow, arXiv, OpenAlex
+        - finance: Google News, Brave News, DuckDuckGo News, Wikipedia
         - ai: arXiv, Semantic Scholar, OpenAlex
         - coding: Stack Overflow, GitHub, arXiv
         - academic: OpenAlex, Google Scholar, Semantic Scholar, Crossref
@@ -998,6 +1136,125 @@ def create_server(
         Returns: search_id, raw answer, passages, partial_errors, trace.
         """
         return await _research("fast", 3, True, locals())
+
+    @_maybe_tool("scrape_urls", annotations=read_only_web)
+    async def scrape_urls(
+        urls: list[str] = Field(min_length=1, max_length=10),
+        max_chars_per_url: int = 6000,
+        respect_robots: bool = True,
+        use_jina_fallback: Optional[bool] = None,
+        use_cache: bool = True,
+        deadline_s: Optional[float] = None,
+    ) -> dict:
+        """Read pages the caller already has: URLs in, text out, no search.
+
+        No web search, no selection, no synthesis: the URLs are fetched as
+        given, with the same cascade as the search pipeline. Each page is read
+        by the local scraper (Trafilatura, menus and ads dropped); when the
+        local read fails or yields too little (JavaScript page, 403/404, PDF,
+        timeout), the page is retried **once** through Jina Reader. A page
+        that both paths refuse is listed in `errors`, the others are still
+        returned.
+
+        Local limits shared with the search tools: private/loopback hosts and
+        non-HTTP schemes are refused (never read, never sent to Jina),
+        `robots.txt` is honoured when `respect_robots` is true, and the whole
+        call is capped by `deadline_s` — pages already read are kept.
+
+        Args:
+            urls: 1-10 page URLs (http/https). Duplicates are read once.
+            max_chars_per_url: text kept per page (default 6000); the full
+                text is not returned beyond it (`truncated` says so).
+            respect_robots: honour robots.txt (default true).
+            use_jina_fallback: send a failing page to Jina Reader; default is
+                the instance setting (on unless disabled).
+            use_cache: reuse pages already read within the page cache TTL.
+            deadline_s: total budget in seconds (default the MCP deadline,
+                29 s).
+
+        Returns: requested, read, failed, pages [{url, title, date, passages,
+        chars, truncated, text}], errors [{url, error}], jina_fallback,
+        deadline_s.
+        """
+        config = orchestrator.config
+        wanted = [str(url).strip() for url in urls if str(url).strip()]
+        unique: list[str] = []
+        seen: set[str] = set()
+        errors: list[dict] = []
+        for url in wanted:
+            key = normalize_url(url)
+            if key in seen:
+                continue
+            seen.add(key)
+            if not is_safe_url(url):
+                # même refus que le pipeline : ni lecture, ni envoi à un tiers
+                errors.append(
+                    {
+                        "url": url,
+                        "error": (
+                            "URL refusée : schéma non HTTP(S), hôte local ou "
+                            "IP privée"
+                        ),
+                    }
+                )
+                continue
+            unique.append(url)
+
+        jina = bool(
+            config.use_jina_fallback if use_jina_fallback is None else use_jina_fallback
+        )
+        budget = float(deadline_s) if deadline_s else mcp_deadline_s()
+        cap = max(200, int(max_chars_per_url))
+        pages: list[dict] = []
+        if unique:
+            chunks, scrape_errors = await scrape_pages(
+                unique,
+                timeout_s=config.page_timeout_s,
+                max_bytes=config.max_page_bytes,
+                user_agent=config.user_agent,
+                respect_robots=respect_robots,
+                passage_chars=config.passage_chars,
+                max_concurrency=config.scrape_concurrency,
+                jina_base=config.jina_reader_base,
+                jina_api_key=config.jina_api_key,
+                use_jina_fallback=jina,
+                page_cache_ttl_s=config.page_cache_ttl_s,
+                robots_cache_ttl_s=config.robots_cache_ttl_s,
+                use_cache=use_cache,
+                budget_s=budget,
+            )
+            errors.extend(scrape_errors)
+            # passages rendus dans l'ordre d'arrivée : on les regroupe par URL
+            # et on rend les pages dans l'ordre demandé
+            by_url: dict[str, list[dict]] = {}
+            for chunk in chunks:
+                by_url.setdefault(normalize_url(chunk["url"]), []).append(chunk)
+            for url in unique:
+                found = by_url.get(normalize_url(url)) or []
+                if not found:
+                    continue
+                text = "\n\n".join(chunk["text"] for chunk in found)
+                pages.append(
+                    {
+                        "url": url,
+                        "title": found[0].get("title") or "",
+                        "date": found[0].get("date"),
+                        "passages": len(found),
+                        "chars": len(text),
+                        "truncated": len(text) > cap,
+                        "text": text[:cap],
+                    }
+                )
+
+        return {
+            "requested": len(wanted),
+            "read": len(pages),
+            "failed": len(errors),
+            "jina_fallback": jina,
+            "deadline_s": budget,
+            "pages": pages,
+            "errors": errors,
+        }
 
     if backend is not None:
 
@@ -1077,7 +1334,7 @@ def create_server(
             "search_category_engines": {...}, "searxng_categories": [...],
             "searxng_engines": [...], "searxng_engines_by_category": {...},
             "decodo": {...}, "reefapi": {...}, "brightdata": {...},
-            "serpapi": {...},
+            "anysearch": {...}, "serpapi": {...},
             "quota_mode": str, "quota_hint": str, "category_hint": str,
             "advanced_parameters": {...}}``.
 
@@ -1142,20 +1399,31 @@ def create_server(
                 "answered by Baidu through the Bright Data SERP API (its own "
                 "paid slot, never Decodo or ReefAPI), which is the only way "
                 "to reach Chinese-language documentation. Categories listing "
-                "`openalex` or `semantic scholar` in search_category_engines are "
-                "served by their API instead of that SearXNG engine (both free, "
-                "no quota; Semantic Scholar is English-only, like its engine, "
-                "and mostly answers 429 without a key). OpenAlex matches titles, "
-                "abstracts and full text and applies the group's language and "
-                "time_range. The engine only relays them (trace "
-                "`searxng:<engine>`) when the API fails or returns nothing"
+                "`openalex`, `semantic scholar`, `arxiv`, `crossref`, `hal`, "
+                "`dblp`, `stackoverflow`, `github`, `hackernews` or `gdelt` in "
+                "search_category_engines are served by their API "
+                "instead of a SearXNG engine (all free, no key, no quota — "
+                "Keenable excepted, which is the quota slot; the "
+                "English-only indexes — Semantic Scholar, arXiv, DBLP, Stack "
+                "Overflow, GitHub, HN Algolia — follow "
+                "the group's language, like the engines they replace, and HAL "
+                "covers French and English). They match titles, abstracts and "
+                "full text and apply the group's time_range. Only for the names "
+                "that are also SearXNG engines (openalex, semantic scholar, "
+                "arxiv, crossref, stackoverflow, github) does the engine relay "
+                "them (trace "
+                "`searxng:<engine>`) when the API fails or returns nothing; HAL, "
+                "DBLP, HN Algolia and GDELT have no engine, so their failure is "
+                "simply named"
             ),
             "searxng_categories": categories,
             "searxng_engines": sorted(engines),
             "searxng_engines_by_category": _engines_by_category(engines),
             "decodo": _decodo_status(orchestrator),
+            "keenable": _keenable_status(orchestrator),
             "reefapi": _paid_status(orchestrator, "reefapi"),
             "brightdata": _brightdata_status(orchestrator),
+            "anysearch": _anysearch_status(orchestrator),
             "serpapi": _serpapi_status(orchestrator),
             "advanced_parameters": ADVANCED_PARAMETER_DOCS,
         }
@@ -1889,10 +2157,14 @@ def build_orchestrator_from_env() -> UnifiedSearchOrchestrator:
 
     llm1_fallbacks = _fallback_specs(env_value("LLM1_FALLBACKS"))
     llm2_fallbacks = _fallback_specs(env_value("LLM2_FALLBACKS"))
+    llm2 = _with_fallbacks(_openai_compatible_llm("LLM2"), llm2_fallbacks)
     config = BrainedSearchConfig(
         category_engines=CategorySourceRegistry().sources(),
         llm1=_with_fallbacks(_openai_compatible_llm("LLM1"), llm1_fallbacks),
-        llm2=_with_fallbacks(_openai_compatible_llm("LLM2"), llm2_fallbacks),
+        llm2=llm2,
+        # le juge sémantique est le même petit modèle : pas de réglage de plus.
+        # Il ne coûte un appel que si semantic_verify est demandé.
+        claim_verifier=llm2,
         rag_backend=build_local_rag_from_env(),
     )
     return UnifiedSearchOrchestrator(config)

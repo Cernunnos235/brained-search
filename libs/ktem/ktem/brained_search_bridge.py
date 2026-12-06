@@ -430,18 +430,21 @@ def _make_reranker(name: Optional[str] = None):
 
 
 def _make_verifier():
-    """LLM juge (NLI) pour la vérification sémantique des affirmations :
-    (affirmation, passage) -> True/False/None. Utilise un petit modèle
-    (BRAINED_VERIFIER_NAME, sinon le défaut du pool)."""
-    from brained_search.citations import build_verifier_prompt, parse_verifier_verdict
+    """LLM juge (NLI) pour la vérification sémantique des affirmations.
 
+    Contrat : ``prompt -> réponse brute``. L'orchestrateur construit le prompt
+    (affirmation + passage) et interprète le verdict ; la cascade ktem, elle,
+    est asynchrone. L'ancienne version prenait ``(affirmation, passage)`` et
+    appelait la cascade sans l'attendre : chaque vérification levait
+    ``TypeError`` et le juge ne servait jamais. Utilise un petit modèle
+    (``BRAINED_VERIFIER_NAME``, sinon le défaut du pool).
+    """
     llm = _llm_callable(_env_str("VERIFIER_NAME") or None, "llm2")
     if llm is None:
         return None
 
-    def _verify(claim: str, passage: str):
-        raw = llm(build_verifier_prompt(claim, passage))
-        return parse_verifier_verdict(raw)
+    async def _verify(prompt: str) -> str:
+        return await llm(prompt)
 
     return _verify
 

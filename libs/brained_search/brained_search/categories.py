@@ -32,12 +32,15 @@ _CATEGORY_NAMES = (
     "general",
     "news",
     "it",
+    "legal",
+    "cybersecurity",
     "medical",
     "academic",
     "ai",
     "astronomy",
     "chemistry",
     "coding",
+    "finance",
     "economy",
     "geopolitics",
     "history",
@@ -86,12 +89,15 @@ CATEGORY_LABELS: dict[str, str] = {
     "general": "General",
     "news": "News",
     "it": "IT",
+    "legal": "Legal",
+    "cybersecurity": "Cybersecurity",
     "medical": "Medical",
     "academic": "Academic",
     "ai": "AI",
     "astronomy": "Astronomy",
     "chemistry": "Chemistry",
     "coding": "Coding",
+    "finance": "Finance",
     "economy": "Economy",
     "geopolitics": "Geopolitics",
     "history": "History",
@@ -111,17 +117,41 @@ CATEGORY_LABELS: dict[str, str] = {
 # Categories.
 DEFAULT_CATEGORY_SOURCES: dict[str, tuple[str, ...]] = {
     "general": ("brave", "duckduckgo", "google", "startpage"),
-    "news": ("brave.news", "duckduckgo news", "google news"),
-    "it": ("github", "stackoverflow", "wikipedia"),
+    "news": ("brave.news", "duckduckgo news", "google news", "gdelt"),
+    "it": ("github", "stackoverflow", "dblp", "wikipedia"),
+    # Droit : doctrine et articles de revues (OpenAlex, Crossref), textes et
+    # commentaires (Google Scholar), définitions et notions (Wikipédia).
+    "legal": ("openalex", "crossref", "hal", "google scholar", "wikipedia"),
+    # Cybersécurité : avis et correctifs des éditeurs (GitHub), questions
+    # d'exploitation (Stack Overflow), préprints et articles (arXiv, OpenAlex).
+    "cybersecurity": ("github", "stackoverflow", "arxiv", "openalex"),
     "medical": ("europepmc", "pubmed"),
-    "academic": ("openalex", "google scholar", "semantic scholar", "crossref"),
+    "academic": (
+        "openalex",
+        "google scholar",
+        "semantic scholar",
+        "crossref",
+        "hal",
+        "dblp",
+    ),
     "ai": ("arxiv", "semantic scholar", "openalex"),
     "astronomy": ("arxiv", "openalex", "crossref"),
     "chemistry": ("openalex", "pubmed", "crossref"),
-    "coding": ("stackoverflow", "github", "arxiv"),
-    "economy": ("openalex", "google scholar", "crossref"),
-    "geopolitics": ("brave.news", "google news", "wikipedia"),
-    "history": ("wikipedia", "wikidata", "openalex", "crossref"),
+    # Programmation : les questions (Stack Overflow), le code et ses dépôts
+    # (GitHub), les discussions de praticiens (HN Algolia), les préprints et la
+    # bibliographie informatique (arXiv, DBLP).
+    "coding": ("stackoverflow", "github", "hackernews", "arxiv", "dblp"),
+    # Finance de marché : actualités et communiqués (les moteurs d'actualité),
+    # définitions et notices (Wikipédia). Les API de cotation et de données
+    # fondamentales sont des consultations de fiche, pas des recherches : la
+    # catégorie garde donc les moteurs, et AnySearch lui donne son index
+    # financier (§4.37, ``finance.news`` / ``type: general``).
+    "finance": ("google news", "brave.news", "duckduckgo news", "wikipedia"),
+    "economy": ("openalex", "google scholar", "crossref", "hal"),
+    # Géopolitique : les actualités (GDELT les date et les rattache à un pays)
+    # puis les moteurs d'actualité et l'encyclopédie.
+    "geopolitics": ("gdelt", "brave.news", "google news", "wikipedia"),
+    "history": ("wikipedia", "wikidata", "openalex", "crossref", "hal"),
     "mythology": ("wikipedia", "wikidata"),
     "physics": ("arxiv", "openalex", "crossref"),
     "psychology": ("pubmed", "openalex", "crossref"),
@@ -147,11 +177,15 @@ ENGINE_LABELS: dict[str, str] = {
     "europepmc": "Europe PMC",
     "pubmed": "PubMed",
     "crossref": "Crossref",
+    "hal": "HAL",
+    "dblp": "DBLP",
     "openalex": "OpenAlex",
     "google scholar": "Google Scholar",
     "semantic scholar": "Semantic Scholar",
     "github": "GitHub",
     "stackoverflow": "Stack Overflow",
+    "hackernews": "HN Algolia",
+    "gdelt": "GDELT",
     "wikipedia": "Wikipedia",
     "wikidata": "Wikidata",
     "reddit": "Reddit",
@@ -183,6 +217,12 @@ ENGINE_ALIASES = {
     "stack overflow": "stackoverflow",
     "git hub": "github",
     "open alex": "openalex",
+    # HN Algolia et GDELT n'ont pas de moteur SearXNG de ce nom : leur
+    # identifiant est celui du fournisseur, et ces alias servent au champ
+    # « engines » de l'onglet et aux listes de sources.
+    "hn algolia": "hackernews",
+    "hacker news": "hackernews",
+    "hn": "hackernews",
 }
 LANGSEARCH_COUNT = 15
 
@@ -198,10 +238,252 @@ OPENALEX_PROVIDER = "openalex"
 #: réellement (l'anglais, ``routing.ENGINE_LANGUAGES``).
 SEMANTIC_SCHOLAR_PROVIDER = "semantic scholar"
 
+#: Les quatre index bibliographiques ajoutés avec la même règle (4.md §4.38) :
+#: ``arxiv`` et ``crossref`` portent déjà le nom d'un moteur SearXNG des listes
+#: de sources ; ``hal`` et ``dblp`` n'en ont pas et sont donc servis seuls.
+ARXIV_PROVIDER = "arxiv"
+CROSSREF_PROVIDER = "crossref"
+HAL_PROVIDER = "hal"
+DBLP_PROVIDER = "dblp"
+
+#: Les quatre API ajoutées pour le code et l'actualité (4.md §4.39) :
+#: ``stackoverflow`` et ``github`` portent le nom d'un moteur SearXNG et sont
+#: relayées par lui ; ``hackernews`` (index Algolia) et ``gdelt`` (presse
+#: mondiale) n'ont pas de moteur d'instance et sont servies seules.
+STACKEXCHANGE_PROVIDER = "stackoverflow"
+GITHUB_PROVIDER = "github"
+HACKERNEWS_PROVIDER = "hackernews"
+GDELT_PROVIDER = "gdelt"
+
 #: Moteurs SearXNG des listes de sources que l'application sert par une **API**
 #: et non plus par l'instance : leur nom sert de déclencheur, il n'est plus
 #: transmis à SearXNG (:func:`without_api_engines`).
-API_ENGINES: tuple[str, ...] = (OPENALEX_PROVIDER, SEMANTIC_SCHOLAR_PROVIDER)
+#:
+#: La valeur est le moteur d'instance qui **relaie** l'API quand elle échoue ou
+#: ne rend rien (4.md §4.35, option C), ou ``""`` quand l'instance n'a pas de
+#: moteur de ce nom — un échec est alors nommé tel quel, sans relais mort.
+API_ENGINE_RELAYS: dict[str, str] = {
+    OPENALEX_PROVIDER: OPENALEX_PROVIDER,
+    SEMANTIC_SCHOLAR_PROVIDER: SEMANTIC_SCHOLAR_PROVIDER,
+    ARXIV_PROVIDER: ARXIV_PROVIDER,
+    CROSSREF_PROVIDER: CROSSREF_PROVIDER,
+    HAL_PROVIDER: "",
+    DBLP_PROVIDER: "",
+    STACKEXCHANGE_PROVIDER: STACKEXCHANGE_PROVIDER,
+    GITHUB_PROVIDER: GITHUB_PROVIDER,
+    HACKERNEWS_PROVIDER: "",
+    GDELT_PROVIDER: "",
+}
+
+#: Les sources servies par une **API** (dans l'ordre où ``dispatch`` les ajoute).
+API_ENGINES: tuple[str, ...] = tuple(API_ENGINE_RELAYS)
+
+
+def relay_engine(name: str) -> str:
+    """Moteur SearXNG qui relaie une API, sinon ``""`` (pas de relais)."""
+    return API_ENGINE_RELAYS.get(str(name or "").strip().lower(), "")
+
+#: Fournisseur Web **sans quota à arbitrer** (AnySearch, quota gratuit de
+#: 1 000 recherches par jour) : il sert **tous** les ensembles de mots-clés,
+#: comme LangSearch, et son index vertical suit la catégorie de l'ensemble.
+ANYSEARCH_PROVIDER = "anysearch"
+
+#: Les **17 domaines** de l'API AnySearch, avec leur libellé. C'est la liste
+#: dans laquelle :data:`ANYSEARCH_CATEGORY_TAGS` choisit : ``GET
+#: /v1/sub-domains`` prend un paramètre ``domain`` de cette liste, et ``POST
+#: /v1/search`` demande une capacité par un ``tag`` de la forme
+#: ``{domain}.{sub_domain}``.
+ANYSEARCH_DOMAINS: dict[str, str] = {
+    "general": "General search",
+    "resource": "Media assets",
+    "social_media": "Social media",
+    "finance": "Finance",
+    "academic": "Academic research",
+    "legal": "Law",
+    "health": "Health",
+    "business": "Business",
+    "ip": "Intellectual property",
+    "code": "Code",
+    "energy": "Energy",
+    "environment": "Environment",
+    "agriculture": "Agriculture",
+    "travel": "Travel",
+    "film": "Film",
+    "gaming": "Gaming",
+    "cybersecurity": "Cybersecurity",
+}
+
+#: Les 43 capacités publiées, par domaine (relevées sur ``GET
+#: /v1/sub-domains``). Sert à valider un tag et à documenter l'interface ; un
+#: tag absent de cette table reste accepté par l'API.
+ANYSEARCH_TAGS: dict[str, tuple[str, ...]] = {
+    "general": ("general.general",),
+    "resource": ("resource.image", "resource.video"),
+    "social_media": ("social_media.social_media",),
+    "finance": (
+        "finance.calendar",
+        "finance.fundamental",
+        "finance.macro",
+        "finance.news",
+        "finance.quote",
+        "finance.screen",
+    ),
+    "academic": (
+        "academic.citation",
+        "academic.dataset",
+        "academic.paper",
+        "academic.person",
+    ),
+    "legal": ("legal.enforcement", "legal.judicial", "legal.legislation"),
+    "health": ("health.drug", "health.stats", "health.trial"),
+    "business": ("business.company", "business.jobs", "business.people"),
+    "ip": ("ip.global",),
+    "code": ("code.doc", "code.qa", "code.snippet"),
+    "energy": ("energy.electricity", "energy.production"),
+    "environment": ("environment.aqi",),
+    "agriculture": ("agriculture.stats",),
+    "travel": ("travel.flight", "travel.flight_status"),
+    "film": ("film.info",),
+    "gaming": ("gaming.esports", "gaming.store"),
+    "cybersecurity": (
+        "cybersecurity.asset",
+        "cybersecurity.malware",
+        "cybersecurity.threat_intel",
+        "cybersecurity.vuln",
+    ),
+}
+
+#: **La** décision de routage par catégorie applicative : catégorie → ``tag``
+#: AnySearch, c'est-à-dire le domaine interrogé. Une chaîne vide = recherche
+#: générale (aucun ``tag``), que l'API route selon l'intention.
+#:
+#: Deux tags retenus **acceptent une requête en texte libre** sans paramètre :
+#: ``academic.paper``, ``code.qa``, ``code.snippet``, ``legal.*``,
+#: ``health.trial``, ``social_media.social_media``. Quand une capacité exige un
+#: paramètre obligatoire mais que les mots-clés peuvent **le** fournir, le nom du
+#: paramètre est déclaré dans :data:`ANYSEARCH_CATEGORY_PARAMS` (c'est le cas de
+#: ``cybersecurity`` : ses quatre capacités exigent ``target``, ``ioc`` ou
+#: ``type``+``value``, et ``target`` accepte la requête telle quelle). Les tags
+#: qui demandent un identifiant qu'aucun mot-clé ne donne (``finance.quote``
+#: exige ``type``, ``health.drug`` exige ``type``, ``code.doc`` exige
+#: ``library``, ``travel.flight_status`` exige ``flight_number``) restent hors
+#: table : leur catégorie garde la recherche générale — et
+#: ``BRAINED_ANYSEARCH_<CATÉGORIE>_TAG`` permet de changer tout cela sans
+#: toucher au code.
+ANYSEARCH_CATEGORY_TAGS: dict[str, str] = {
+    "general": "",
+    "news": "",
+    "it": "code.qa",
+    "legal": "legal.legislation",
+    "cybersecurity": "cybersecurity.threat_intel",
+    "medical": "health.trial",
+    "academic": "academic.paper",
+    "ai": "academic.paper",
+    "astronomy": "academic.paper",
+    "chemistry": "academic.paper",
+    "coding": "code.snippet",
+    "finance": "finance.news",
+    "economy": "",
+    "geopolitics": "",
+    "history": "",
+    "mythology": "",
+    "physics": "academic.paper",
+    "psychology": "academic.paper",
+    "mathematics": "academic.paper",
+    "science_other": "academic.paper",
+    "social_media": "social_media.social_media",
+}
+
+#: Paramètres obligatoires d'une capacité verticale, par catégorie :
+#: catégorie → ``{nom du paramètre: valeur}``. Une valeur **vide** reçoit la
+#: requête telle quelle, une valeur littérale est envoyée telle quelle.
+#:
+#: - ``cybersecurity.threat_intel`` exige ``target`` (IOC, campagne, acteur,
+#:   technique ATT&CK) : l'ensemble de mots-clés y est envoyé sans transformation ;
+#: - ``finance.news`` exige ``type``, et ``type: general`` est la seule valeur
+#:   qui ne demande aucun identifiant (« global English financial news »). Les
+#:   autres valeurs du domaine (`quote`, `fundamental`, `macro`, `calendar`,
+#:   `screen`) exigent un symbole ou un indicateur : elles resteraient
+#:   inutilisables depuis des mots-clés.
+#:
+#: Si la capacité refuse la valeur ou ne rend rien, la requête est rejouée sur
+#: l'index général (``providers/anysearch.py``), donc la catégorie ne perd rien.
+ANYSEARCH_CATEGORY_PARAMS: dict[str, dict[str, str]] = {
+    "cybersecurity": {"target": ""},
+    "finance": {"type": "general"},
+}
+
+#: Même choix pour le chemin **sans catégorie applicative** (l'onglet envoie
+#: ``keyword_sets``) : la catégorie SearXNG demandée est le seul signal
+#: disponible. Une catégorie SearXNG absente d'ici ne force aucun domaine.
+ANYSEARCH_SEARXNG_TAGS: dict[str, str] = {
+    "science": "academic.paper",
+    "it": "code.qa",
+    "social media": "social_media.social_media",
+}
+
+
+def _anysearch_tag(override: str) -> str:
+    """Tag explicite d'une requête ; ``general``/``none`` = aucun tag."""
+    explicit = str(override or "").strip()
+    if not explicit:
+        return ""
+    return "" if explicit.lower() in ("general", "none") else explicit
+
+
+def anysearch_params(category: str, query: str, override: dict | None = None) -> dict:
+    """Paramètres obligatoires d'un tag, remplis par la requête ou par une constante.
+
+    ``override`` (le champ ``anysearch_params`` d'une requête) l'emporte, puis
+    :data:`ANYSEARCH_CATEGORY_PARAMS` : une valeur vide reçoit ``query`` tel
+    quel, une valeur littérale est envoyée telle quelle. Aucun paramètre
+    inventé, aucune extraction d'identifiant dans le texte : une valeur refusée
+    est rejouée sur l'index général.
+    """
+    if isinstance(override, dict) and override:
+        return {str(k): str(v) for k, v in override.items() if str(v).strip()}
+    text = str(query or "").strip()
+    built: dict[str, str] = {}
+    for name, value in ANYSEARCH_CATEGORY_PARAMS.get(str(category or ""), {}).items():
+        filled = text if not str(value).strip() else str(value).strip()
+        if filled:
+            built[name] = filled
+    return built
+
+
+def anysearch_tag(category: str, override: str = "") -> str:
+    """Tag AnySearch d'une **catégorie applicative**.
+
+    Ordre de décision, sans heuristique : le ``tag`` explicite de la requête,
+    puis ``BRAINED_ANYSEARCH_<CATÉGORIE>_TAG``, puis
+    :data:`ANYSEARCH_CATEGORY_TAGS`. Une valeur vide, ``general`` ou ``none``
+    demande la recherche générale (aucun ``tag``, donc aucun domaine vertical).
+    """
+    explicit = str(override or "").strip()
+    if explicit:
+        return _anysearch_tag(explicit)
+    env = _env_str(f"ANYSEARCH_{str(category or '').upper()}_TAG").strip()
+    if env:
+        return _anysearch_tag(env)
+    return ANYSEARCH_CATEGORY_TAGS.get(str(category or ""), "")
+
+
+def anysearch_tag_for_searxng(categories, override: str = "") -> str:
+    """Tag du chemin **sans** catégorie applicative (catégories SearXNG).
+
+    La première catégorie SearXNG qui a un index vertical l'emporte (``science``
+    → ``academic.paper``, ``it`` → ``code.qa``) ; le tag explicite de la requête
+    reste prioritaire, et aucune catégorie ne force un domaine.
+    """
+    explicit = str(override or "").strip()
+    if explicit:
+        return _anysearch_tag(explicit)
+    for name in categories or []:
+        tag = ANYSEARCH_SEARXNG_TAGS.get(str(name).strip().lower(), "")
+        if tag:
+            return tag
+    return ""
+
 
 
 def searxng_relay_name(engine: str) -> str:
@@ -217,24 +499,40 @@ OPENALEX_RELAY = searxng_relay_name(OPENALEX_PROVIDER)
 #: continu sans clé (4.md §4.36).
 SEMANTIC_SCHOLAR_RELAY = searxng_relay_name(SEMANTIC_SCHOLAR_PROVIDER)
 
-#: Catégories SearXNG qui ouvrent les API scientifiques dans l'onglet : le
+#: Catégories **SearXNG** de l'onglet qui ouvrent des API, et lesquelles : le
 #: chemin sans groupes (``keyword_sets``) ne porte pas de catégorie applicative,
-#: et ``science`` est la seule case de l'interface qui dit « recherche
-#: scientifique ». Nommer un des moteurs servis par une API suffit également.
-SCIENCE_CATEGORIES: tuple[str, ...] = ("science",)
+#: la case cochée dans l'interface est donc le seul signal. Nommer un des
+#: moteurs servis par une API (``openalex``, ``gdelt``…) suffit également.
+API_SEARXNG_CATEGORIES: dict[str, tuple[str, ...]] = {
+    "science": (
+        OPENALEX_PROVIDER,
+        SEMANTIC_SCHOLAR_PROVIDER,
+        ARXIV_PROVIDER,
+        CROSSREF_PROVIDER,
+        HAL_PROVIDER,
+        DBLP_PROVIDER,
+    ),
+    "it": (GITHUB_PROVIDER, STACKEXCHANGE_PROVIDER, HACKERNEWS_PROVIDER),
+    "news": (GDELT_PROVIDER,),
+}
 
 
-def science_apis_requested(categories=None, engines=None) -> bool:
-    """Vrai quand l'onglet demande la recherche scientifique (donc les API).
+def apis_requested(categories=None, engines=None) -> set[str]:
+    """API que l'onglet demande, d'après ses catégories SearXNG ou ses moteurs.
 
-    Une seule règle, lisible dans l'interface : la catégorie SearXNG
-    ``science``, ou un moteur servi par une API nommé (``openalex``,
-    ``semantic scholar``), ouvre les API scientifiques. Aucune heuristique sur
-    les mots de la requête — le fournisseur ne devine pas le sujet.
+    Une seule règle, lisible dans l'interface : une source servie par une API et
+    **nommée** (``openalex``, ``github``, ``gdelt``…) l'ouvre, et une catégorie
+    SearXNG de :data:`API_SEARXNG_CATEGORIES` ouvre celles qu'elle cite
+    (``science`` → les index bibliographiques, ``it`` → Git/Stack Overflow/HN,
+    ``news`` → GDELT). Aucune heuristique sur les mots de la requête — un
+    fournisseur ne devine pas le sujet.
     """
     wanted = {str(item).strip().lower() for item in (categories or []) if str(item).strip()}
     named = {str(item).strip().lower() for item in (engines or []) if str(item).strip()}
-    return bool(wanted & set(SCIENCE_CATEGORIES)) or bool(named & set(API_ENGINES))
+    names = {name for name in API_ENGINES if name in named}
+    for category in wanted:
+        names |= set(API_SEARXNG_CATEGORIES.get(category, ()))
+    return {name for name in API_ENGINES if name in names}
 
 
 def parse_engine_list(value) -> list[str]:
@@ -257,11 +555,13 @@ def parse_engine_list(value) -> list[str]:
 def without_api_engines(engines) -> list[str]:
     """Moteurs SearXNG d'une liste, sans les noms servis par une **API**.
 
-    ``openalex`` et ``semantic scholar`` (4.md §4.35, §4.36) sont servis par
-    leur API : envoyer les deux interrogerait deux fois la même source et ferait
-    arriver les mêmes travaux avec des URL différentes. Ces noms restent dans
-    les listes de sources — c'est eux qui déclenchent les API — mais ils ne sont
-    plus transmis à l'instance, qui garde les autres moteurs de la catégorie.
+    ``openalex``, ``semantic scholar``, ``arxiv`` et ``crossref`` (4.md §4.35,
+    §4.36, §4.38) sont servis par leur API : envoyer les deux interrogerait deux
+    fois la même source et ferait arriver les mêmes travaux avec des URL
+    différentes. Ces noms restent dans les listes de sources — c'est eux qui
+    déclenchent les API — mais ils ne sont plus transmis à l'instance, qui garde
+    les autres moteurs de la catégorie. ``hal`` et ``dblp`` n'ont pas de moteur
+    d'instance : les retirer ne change donc rien pour eux.
     """
     return [name for name in parse_engine_list(engines) if name not in API_ENGINES]
 
@@ -449,8 +749,9 @@ class CategorySourceRegistry:
             return []
         if language:
             engines = route_category(category, language, engines)["engines"]
-        # les API servent ``openalex`` et ``semantic scholar`` (§4.35, §4.36) :
-        # ces moteurs ne sont plus demandés, et l'index porte sur les restants
+        # les API servent ``openalex``, ``semantic scholar``, ``arxiv`` et
+        # ``crossref`` (§4.35, §4.36, §4.38) : ces moteurs ne sont plus
+        # demandés, et l'index porte sur les restants
         engines = without_api_engines(engines)
         if not engines:
             # la catégorie n'avait que des moteurs servis par une API pour cette
@@ -496,11 +797,20 @@ class CategorySourceRegistry:
         provider with a quota for **every** group, LangSearch keeping its own
         groups: the account's quota is wide enough that coverage wins.
 
-        A category whose source list cites ``openalex`` (the scientific ones)
-        receives the **OpenAlex API** (4.md §4.35) : free, keyless and outside
-        every quota, it takes no slot and replaces nobody. It **replaces** the
-        SearXNG engine of the same name, which is therefore not requested —
-        see :func:`without_openalex_engine`.
+        **AnySearch** takes no slot at all: its free quota (1 000 searches a
+        day) is treated as unlimited, so every group asks it, and its ``tag``
+        — the only field that selects a domain on ``POST /v1/search`` — comes
+        from the group's category (``providers/anysearch.CATEGORY_TAGS``).
+
+        A category whose source list cites an **API-served** source
+        (``openalex`` §4.35, ``semantic scholar`` §4.36, ``arxiv``,
+        ``crossref``, ``hal``, ``dblp`` §4.38) receives that API : free,
+        keyless and outside every quota, it takes no slot and replaces nobody.
+        For the names that are also SearXNG engines (``openalex``,
+        ``semantic scholar``, ``arxiv``, ``crossref``) the API **replaces** the
+        engine, which is therefore not requested — see
+        :func:`without_api_engines`; for ``hal`` and ``dblp`` no such engine
+        exists, so there is nothing to replace and no relay.
         """
         requests = [
             {
@@ -539,6 +849,22 @@ class CategorySourceRegistry:
                     "contents": {"text": False},
                 }
             )
+        # API AnySearch (quota gratuit de 1 000 recherches par jour, traité
+        # comme illimité) : elle reçoit **tous** les ensembles, comme
+        # LangSearch, et son index vertical suit la catégorie de l'ensemble —
+        # ``tag`` est le seul champ qui choisit le domaine côté recherche, et
+        # ``params`` porte les paramètres obligatoires que la catégorie sait
+        # remplir (``cybersecurity`` → ``target``).
+        requests.append(
+            {
+                "provider": ANYSEARCH_PROVIDER,
+                "query": query.query,
+                "language": query.language,
+                "time_range": query.time_range,
+                "tag": anysearch_tag(query.category),
+                "params": anysearch_params(query.category, query.query),
+            }
+        )
         for name in self.providers(query.category):
             requests.append(
                 {
@@ -548,24 +874,19 @@ class CategorySourceRegistry:
                     "time_range": query.time_range,
                 }
             )
-        # API OpenAlex (4.md §4.35) : une catégorie qui cite ``openalex`` dans ses
-        # sources est une catégorie scientifique ; son index est interrogé
-        # directement — gratuit, sans clé, sans quota à arbitrer, et en parallèle
-        # des autres fournisseurs. Le nom reste dans la liste des sources
-        # (Resources → Categories) : l'utilisateur n'a rien à changer.
-        # L'API Semantic Scholar suit la même règle (§4.36), sauf que son index
-        # est anglophone : elle n'est interrogée que pour une langue qu'elle sert
-        # réellement (``routing.ENGINE_LANGUAGES``), comme le moteur qu'elle
-        # remplace.
+        # APIs bibliographiques (4.md §4.35, §4.36, §4.38) : une catégorie qui
+        # cite ``openalex``, ``semantic scholar``, ``arxiv``, ``crossref``,
+        # ``hal`` ou ``dblp`` dans ses sources est servie par l'API elle-même —
+        # gratuite, sans clé, sans quota à arbitrer, et en parallèle des autres
+        # fournisseurs. Le nom reste dans la liste des sources (Resources →
+        # Categories) : l'utilisateur n'a rien à changer. Une API dont l'index
+        # est anglophone (``semantic scholar``, ``arxiv``, ``dblp``) ou
+        # francophone et anglophone (``hal``) n'est interrogée que pour une
+        # langue qu'elle sert réellement (``routing.ENGINE_LANGUAGES``), comme
+        # le moteur qu'elle remplace.
         sources = self.sources().get(query.category, ())
-        for name, wanted in (
-            (OPENALEX_PROVIDER, True),
-            (
-                SEMANTIC_SCHOLAR_PROVIDER,
-                serves_language(SEMANTIC_SCHOLAR_PROVIDER, query.language),
-            ),
-        ):
-            if name in sources and wanted:
+        for name in API_ENGINES:
+            if name in sources and serves_language(name, query.language):
                 requests.append(
                     {
                         "provider": name,
@@ -584,6 +905,7 @@ class CategorySourceRegistry:
         paid: str = "decodo",
         paid_all: bool = False,
         extra: tuple[str, ...] = (),
+        skip: tuple[str, ...] = (),
     ) -> str:
         """Ligne de trace d'un ensemble : fournisseurs **réellement** interrogés.
 
@@ -592,12 +914,22 @@ class CategorySourceRegistry:
         canal chinois (``serpapi``), qui sert un ensemble sans passer par le
         créneau payant. Sans lui, la trace affichait ``langsearch`` seul pour un
         ensemble servi par Baidu : la ligne mentait sur qui avait répondu.
+
+        ``skip`` fait l'inverse : ``dispatch`` décrit tous les appels
+        *possibles*, et un fournisseur qui n'est pas configuré (AnySearch sans
+        clé) ne doit pas figurer dans la ligne — la trace dit qui a répondu, pas
+        qui aurait pu.
         """
         details = []
         for item in self.dispatch(query, index, paid=paid, paid_all=paid_all):
+            if item["provider"] in skip:
+                continue
             suffix = ""
             if item["provider"] == "searxng":
                 suffix = f" engines={','.join(item['engines'])}"
+            elif item["provider"] == ANYSEARCH_PROVIDER:
+                # quel domaine a servi l'ensemble (``general`` = aucun tag)
+                suffix = f" tag={item['tag'] or 'general'}"
             details.append(item["provider"] + suffix)
         details.extend(name for name in extra if name and name not in details)
         return (

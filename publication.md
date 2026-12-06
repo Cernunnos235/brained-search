@@ -146,6 +146,39 @@ Ce paragraphe est commité sur `master` **après** `c855ba6` : la révision publ
 ne le contient pas. Pour l'aligner, reconstruire la branche publiée depuis
 `master` par le même procédé.
 
+### Sauvegarde locale puis GitHub du 2026-12-05 (26ᵉ passe — APIs OpenAlex et Semantic Scholar)
+
+| Étape | Résultat |
+|---|---|
+| sauvegarde locale | commits **`d104ff4`** sur `master` (les deux APIs scientifiques, leurs tests, `tests/conftest.py`, `.env.example`, `routage-langues.md`, 4.md §4.35–4.36) puis **`652858b`** (descriptions MCP et aide de l'onglet) ; suites relancées avant chaque commit : **523** `libs/brained_search`, **180/181** `libs/ktem` (échec antérieur `test_optimizer_prompt_comes_from_the_repository`) |
+| branche publiée | `publication-github` reconstruite **deux fois** en commit **racine** depuis `master` : `ac2976f` après `d104ff4`, puis **`33f2b42`** après `652858b` — arbre de `master` moins `AGENTS.md`, `4.md`, `6.md` et `pannes.md`, plus le bloc d'exclusions de `.gitignore` (blob **réutilisé** de la branche précédente, jamais réécrit) — **516 fichiers** |
+| push | `--force-with-lease=refs/heads/main:<ancien> github publication-github:main`, deux fois : `+ c855ba6...ac2976f` puis `+ ac2976f...33f2b42` (forced update) ; `refs/heads/main` distant vérifié à **`33f2b42`** |
+
+`git diff --stat master publication-github` rend **cinq lignes** (`.gitignore`
++12, `4.md` −3478, `6.md` −259, `AGENTS.md` −3, `pannes.md` −1) : le contenu
+publié reste, au fichier près, celui de `master`.
+
+Trois constats de cette passe :
+
+- **Un second commit a été nécessaire** : une autre session Vibe travaillait dans
+  le même arbre de travail et a modifié `mcp_server.py`, l'aide de l'onglet,
+  `.env.example` et `test_semanticscholar.py` **après** `d104ff4`. Ces
+  modifications ont été commitées (`652858b`), puis la branche publiée et le push
+  refaits ; le bloc Semantic Scholar de `.env.example`, écrit deux fois
+  (une par session), a été dédoublonné — une seule version conservée.
+- **Le push repart en entier à chaque reconstruction** : la branche publiée est
+  un commit **racine**, donc un nouveau commit racine rend tous les objets
+  inconnus du dépôt distant — **13,3 Mio**, 21–63 Kio/s, 5 à 6 min par push,
+  mesurés deux fois ce jour.
+- **Le jeton n'est jamais sur la ligne de commande** : le helper éphémère lit
+  `github-token/github-token` (§8.7) ; l'arbre publié a été vérifié sans
+  `AGENTS.md`, `github-token/`, `pannes.md`, `4.md` ni `6.md`, et un `git grep`
+  des motifs `ghp_` / `github_pat_` ne rend rien.
+
+Ce paragraphe est commité sur `master` **après** `33f2b42` : la révision publiée
+ne le contient pas. Pour l'aligner, reconstruire la branche publiée depuis
+`master` par le même procédé.
+
 ## 8.7 Où stocker les jetons (jamais dans le dépôt)
 
 État constaté : le jeton GitHub est écrit en clair dans `AGENTS.md`, qui **est

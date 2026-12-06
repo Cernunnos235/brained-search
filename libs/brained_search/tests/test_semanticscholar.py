@@ -246,9 +246,21 @@ class SemanticScholarDispatchTests(unittest.TestCase):
         self.assertNotIn("semantic scholar", self._providers("academic", "fr"))
         self.assertNotIn("semantic scholar", self._providers("academic", "zh-Hans"))
 
-    def test_both_apis_are_in_the_declared_tuple(self):
+    def test_the_apis_are_in_the_declared_tuple(self):
         self.assertEqual(
-            API_ENGINES, ("openalex", "semantic scholar")
+            API_ENGINES,
+            (
+                "openalex",
+                "semantic scholar",
+                "arxiv",
+                "crossref",
+                "hal",
+                "dblp",
+                "stackoverflow",
+                "github",
+                "hackernews",
+                "gdelt",
+            ),
         )
         self.assertEqual(searxng_relay_name("semantic scholar"), "searxng:semantic scholar")
 

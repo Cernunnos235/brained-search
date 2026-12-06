@@ -169,7 +169,9 @@ class SecondPassTests(unittest.IsolatedAsyncioTestCase):
         engines = [kwargs["engines"] for kwargs in provider.kwargs]
         self.assertEqual(engines[1], ["brave"], "groupe français")
         # l'index des moteurs est global : le 2ᵉ ensemble tombe sur le 2ᵉ moteur
-        self.assertEqual(engines[2], ["stackoverflow"], "catégorie it, en anglais")
+        # ``it`` en anglais : github et stackoverflow sont servis par leur API
+        # (§4.39), l'instance ne garde que le moteur suivant de la liste
+        self.assertEqual(engines[2], ["wikipedia"], "catégorie it, en anglais")
         self.assertEqual(provider.kwargs[1]["lang"], ["fr"])
         self.assertEqual(provider.kwargs[2]["lang"], ["en"])
         self.assertEqual(result.trace.tokens["second_pass"]["origin"], "sum_LLM")

@@ -119,6 +119,8 @@ def _run_kwargs(**overrides) -> dict:
             "langsearch_count": "10",
             "langsearch_text_chars": "0",
             "langsearch_timeout": "8",
+            "anysearch_enabled": True,
+            "anysearch_api_key": "",
             "llm1_timeout": "60",
             "llm2_timeout": "30",
             "user_id": 7,
@@ -133,7 +135,7 @@ def _run_kwargs(**overrides) -> dict:
 @pytest.fixture
 def failing_orchestrator(monkeypatch):
     class _Orchestrator:
-        config = type("_Config", (), {"langsearch_api_key": None})()
+        config = type("_Config", (), {"langsearch_api_key": None, "anysearch_api_key": None})()
         last_trace = Trace(queries=["searxng délai"], stages={"web": 0.5})
 
         async def research(self, request):

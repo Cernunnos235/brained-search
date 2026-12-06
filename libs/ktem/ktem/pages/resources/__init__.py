@@ -47,6 +47,10 @@ MCP_TOOL_LABELS = {
         "and SearXNG categories/engines"
     ),
     "get_source": "Full passage of one source (id p12 / w3 / r2)",
+    "scrape_urls": (
+        "Read given URLs (1-10 pages): local scraper, Jina Reader fallback, "
+        "no search and no synthesis"
+    ),
 }
 
 # Outils de recherche auxquels un profil de réglages s'applique : leurs

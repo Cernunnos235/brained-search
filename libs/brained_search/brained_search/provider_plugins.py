@@ -24,14 +24,27 @@ from collections.abc import Callable, Iterable, Mapping
 from importlib import metadata
 from typing import Any, Optional
 
-from .categories import SEARCH_CATEGORIES
+from .categories import API_ENGINES, SEARCH_CATEGORIES
 from .config import _env_str
 from .providers.base import SearchProvider
 
 logger = logging.getLogger(__name__)
 
 ENTRY_POINT_GROUP = "brained_search.providers"
-_RESERVED_NAMES = frozenset({"searxng", "langsearch", "brightdata", "abstract"})
+_RESERVED_NAMES = frozenset(
+    {
+        "searxng",
+        "langsearch",
+        "anysearch",
+        "brightdata",
+        "keenable",
+        "abstract",
+        # les sources servies par une API (4.md §4.35, §4.36, §4.38, §4.39) :
+        # un plugin du même nom serait ignoré par le routage, donc
+        # silencieusement mort
+        *API_ENGINES,
+    }
+)
 
 
 class SearchPluginRegistry:

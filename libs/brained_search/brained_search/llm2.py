@@ -78,43 +78,51 @@ async def call_llm(
     return await asyncio.wait_for(future, timeout=timeout_s)
 
 
-LLM2_PROMPT = """Tu es un assistant de présélection de sources web. On te donne un brief
-et une liste de résultats de recherche (titre, extrait, URL, date, moteur).
-
-Brief :
+LLM2_PROMPT = """You are a web source preselection assistant. You are given a brief
+and a list of search results (title, snippet, URL, date, engine).
+Brief:
 {brief}
+Current date: {today}.
+Criteria in order of priority:
 
-Date du jour : {today}.
+Primary source (research article, official documentation, code repository,
+recognized organization) > specialized press > independent blog > vendor page.
+Reject promotional pages: product pages, comparisons written by a
+vendor, calls to sign up, affiliate. Reason: "promotional".
+At most 2 URLs from the same publisher, even under different domains (.ai/.cn/.io).
+If the brief is technical or scientific, keep at least one primary source
+(arXiv, documentation, GitHub) when there is one.
+Cover each language or keyword group present in the results.
+Rank {k_total} URLs in descending order; the first {k} will be read,
+the following serve as backup.
+Add for each URL "promo": 0-3 (0 = neutral, 3 = advertisement).
+Freshness is judged by comparing the date of
+each result to the current date: a result from several years ago is old,
+even if it remains relevant. Domains to exclude: {exclude_domains}.
+Preferred domains: {include_domains}.
 
-Critères : fraîcheur, diversité des sources, qualité/reconnaissance du domaine,
-pertinence par rapport au brief. La fraîcheur se juge en comparant la date de
-chaque résultat à la date du jour : un résultat de plusieurs années est ancien,
-même s'il reste pertinent. Domaines à exclure : {exclude_domains}.
-Domaines privilégiés : {include_domains}.
-
-⚠️ Ne sélectionne JAMAIS de contenu vidéo : exclue toute URL de plateforme
-vidéo (youtube.com, youtu.be, vimeo.com, dailymotion.com, twitch.tv, etc.),
-toute URL de fichier vidéo (.mp4, .webm, .mov, .m3u8, etc.) et toute page
-« watch »/« video »/« /shorts/ ». Ces contenus ne sont pas exploitables en
-texte : mets-les dans "rejected" avec la raison "vidéo".
-
-Résultats :
+⚠️ NEVER select video content: exclude any video platform URL
+(youtube.com, youtu.be, vimeo.com, dailymotion.com, twitch.tv, etc.),
+any video file URL (.mp4, .webm, .mov, .m3u8, etc.) and any
+"watch"/"video"/"/shorts/" page. These contents are not usable as
+text: put them in "rejected" with the reason "video".
+Results:
 {hits}
+For EACH retained URL, fill in:
 
-Pour CHAQUE URL retenue, renseigne :
-- `score` : note de 0 à 10 (pertinence pour le brief et fiabilité du domaine) ;
-- `page_type` : `official` (institution, organisme, documentation éditeur),
-  `press` (média d'information), `forum` (discussion, avis d'utilisateurs),
-  `commercial` (boutique, comparateur, page produit) ou `unknown` ;
-- `date` : date de publication `AAAA-MM-JJ`, ou null si aucune ne figure ;
-- `reason` : une phrase justifiant le choix.
+score: rating from 0 to 10 (relevance to the brief and reliability of the domain);
+page_type: official (institution, organization, publisher documentation),
+press (news media), forum (discussion, user reviews),
+commercial (shop, comparison site, product page) or unknown;
+date: publication date YYYY-MM-DD, or null if none is given;
+reason: one sentence justifying the choice.
 
-Réponds UNIQUEMENT en JSON valide :
+Respond ONLY in valid JSON:
 {{"selected": [{{"url": "...", "score": 8, "page_type": "official",
                 "date": "2024-05-12", "reason": "..."}}],
  "rejected": [{{"url": "...", "reason": "..."}}]}}
-Sélectionne au plus {k} URL, les plus utiles et diversifiées.
-Recopie exactement l'URL telle qu'elle apparaît ci-dessus.
+Select at most {k} URLs, the most useful and diverse.
+Copy the URL exactly as it appears above.
 """
 
 
@@ -569,6 +577,7 @@ async def select_urls(
     hits: list[SearchHit],
     k: int,
     *,
+    read_count: Optional[int] = None,
     include_domains: list[str] | None = None,
     exclude_domains: list[str] | None = None,
     use_llm2: bool = True,
@@ -577,6 +586,14 @@ async def select_urls(
     max_per_domain: int = 2,
 ) -> URLSelection:
     """Présélection des URL : sel_LLM si disponible et valide, sinon repli règles.
+
+    Deux nombres sont demandés au modèle, et ils ne servent pas à la même
+    chose : ``k`` URL classées (les pages lues **plus** la réserve, soit
+    environ une fois et demie les pages lues) et ``read_count`` pages qui
+    seront lues en premier. Les suivantes sont la réserve : quand une page est
+    refusée (403, délai, page vide, habillage du site), c'est la suivante de
+    la réserve qui est lue, jusqu'à épuisement du budget de l'étape.
+    ``read_count`` absent vaut ``k`` (tout lire, pas de réserve).
 
     Dans les deux cas la sélection est *complétée* par le repli par règles
     quand elle ne contient pas ``k`` URL exploitables : une réponse partielle
@@ -613,10 +630,14 @@ async def select_urls(
             f"  date: {h.published or 'inconnue'}  moteur: {h.engine}"
             for h in filtered[: k * 4]
         )
+        # ``k`` (pages lues) et ``k_total`` (URL classées) : le modèle reçoit
+        # quatre fois le quota comme choix, mais ne rend que le quota, ordonné.
+        reads = int(read_count) if read_count is not None else int(k)
         prompt = LLM2_PROMPT.format(
             brief=brief,
             hits=hits_txt,
-            k=k,
+            k=max(1, reads),
+            k_total=max(1, min(len(filtered), k)),
             today=today_iso(),
             include_domains=include_domains,
             exclude_domains=exclude_domains,
@@ -648,22 +669,22 @@ async def select_urls(
     return sel
 
 
-QUERY_VARIANTS_PROMPT = """Tu es un générateur de variantes de requêtes de recherche web.
+QUERY_VARIANTS_PROMPT = """You are a web search query variant generator.
 
-Brief :
+Brief:
 {brief}
 
-Requêtes actuelles :
+Current queries:
 {queries}
 
-Génère au plus {k} variantes UTILES et différentes des requêtes actuelles :
-synonymes, traductions FR<->EN, termes techniques alternatifs, et au plus un
-opérateur `site:` quand un domaine de référence est évident.
-N'utilise AUCUN autre opérateur (`after:`, `before:`, `filetype:`, `inurl:`) :
-ils sont ignorés ou mal interprétés par la plupart des moteurs, et la
-fraîcheur est déjà transmise séparément. Pas de doublons.
+Generate at most {k} USEFUL variants that are different from the current queries:
+synonyms, FR<->EN translations, alternative technical terms, and at most one
+site: operator when a reference domain is obvious.
+Do NOT use ANY other operator (after:, before:, filetype:, inurl:):
+they are ignored or misinterpreted by most engines, and
+freshness is already passed separately. No duplicates.
 
-Réponds UNIQUEMENT en JSON valide : {{"variants": ["...", "..."]}}
+Respond ONLY in valid JSON: {{"variants": ["...", "..."]}}
 """
 
 # opérateurs non fiables : retirés des variantes rendues par le modèle
@@ -723,25 +744,24 @@ async def expand_queries(
         return []
 
 
-GAP_QUERIES_PROMPT = """Tu es un assistant de recherche web. Une première synthèse a
-laissé des informations manquantes sur un brief. Propose au plus {k} requêtes de
-recherche web ciblées pour les combler.
+GAP_QUERIES_PROMPT = """You are a web research assistant. A first synthesis left missing information about a brief. Propose at most {k} targeted web search queries to fill them.
 
-Brief d'origine :
+Original brief:
 {brief}
 
-Informations manquantes :
+Missing information:
 {missing}
 
-Règles :
-- une requête par manque, formulée comme une requête de moteur (2 à 8 mots) ;
-- pas de phrase complète, pas de question, et aucun des opérateurs `site:`,
-  `after:`, `before:`, `filetype:`, `inurl:` ;
-- conserve les noms propres, les entités et les chiffres du manque ;
-- n'introduis aucun sujet absent du brief, et pas de simple recopie du manque ;
-- pas de doublons.
+Rules:
 
-Réponds UNIQUEMENT en JSON valide : {{"queries": ["...", "..."]}}
+- one query per missing item, formulated as a search engine query (2 to 8 words);
+- no complete sentence, no question, and none of the operators site:,
+- after:, before:, filetype:, inurl:;
+- keep the proper nouns, entities, and numbers from the missing item;
+- do not introduce any topic absent from the brief, and no simple copy of the missing item;
+- no duplicates.
+
+Respond ONLY in valid JSON: {{"queries": ["...", "..."]}}
 """
 
 
@@ -794,29 +814,22 @@ async def queries_for_gaps(
         return []
 
 
-CHINESE_QUERY_PROMPT = """Tu es un assistant de recherche. Un moteur chinois (Baidu) va être
-interrogé pour compléter une recherche faite en {language}. Écris les mots-clés
-**en chinois** (chinois simplifié) qui trouveraient, sur Baidu, les documents
-techniques ou scientifiques correspondant au brief ci-dessous.
+CHINESE_QUERY_PROMPT = """You are a research assistant. A Chinese search engine (Baidu) will be queried to supplement a search performed in {language}. Write the keywords **in Chinese** (Simplified Chinese) that would find, on Baidu, the technical or scientific documents corresponding to the brief below.
 
-Brief :
+Brief:
 {brief}
 
-Requêtes déjà envoyées aux moteurs occidentaux :
+Queries already sent to Western search engines:
 {queries}
 
-Règles :
-- écris uniquement en chinois simplifié : aucun mot latin, sauf un nom propre,
-  un sigle ou un nom de produit qui n'a pas d'équivalent (ex. Rust, CUDA, GPT-4) ;
-- 2 à 6 mots-clés par requête, formulés comme une requête de moteur, pas comme
-  une phrase ni une question ;
-- garde les entités, les chiffres et les domaines du brief ; n'introduis aucun
-  sujet absent ;
-- aucun opérateur (`site:`, `after:`, `filetype:`, `inurl:`, guillemets) : les
-  exclusions de domaines sont déjà appliquées par le fournisseur ;
-- au plus {k} requêtes, sans doublon.
+Rules:
+- write only in Simplified Chinese: no Latin words, except a proper noun, an acronym, or a product name that has no equivalent (e.g., Rust, CUDA, GPT-4);
+- 2 to 6 keywords per query, formulated as a search engine query, not as a sentence or a question;
+- keep the entities, numbers, and domains from the brief; do not introduce any topic that is not present;
+- no operators (`site:`, `after:`, `filetype:`, `inurl:`, quotation marks): domain exclusions are already applied by the provider;
+- at most {k} queries, without duplicates.
 
-Réponds UNIQUEMENT en JSON valide : {{"queries": ["...", "..."]}}
+Respond ONLY in valid JSON: {{"queries": ["...", "..."]}}
 """
 
 

@@ -30,23 +30,39 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from .categories import (
+    ANYSEARCH_PROVIDER,
     API_ENGINES,
-    BAIDU_CATEGORIES,
+    ARXIV_PROVIDER,
+    CROSSREF_PROVIDER,
+    DBLP_PROVIDER,
+    GDELT_PROVIDER,
+    GITHUB_PROVIDER,
+    HACKERNEWS_PROVIDER,
+    HAL_PROVIDER,
     LANGSEARCH_COUNT,
     OPENALEX_PROVIDER,
     SEMANTIC_SCHOLAR_PROVIDER,
+    STACKEXCHANGE_PROVIDER,
     CategorySourceRegistry,
     WebQuery,
+    anysearch_params,
+    anysearch_tag,
+    anysearch_tag_for_searxng,
+    apis_requested,
     is_baidu_group,
-    is_chinese_group,
     is_chinese_language,
-    science_apis_requested,
+    relay_engine,
     searxng_relay_name,
     without_api_engines,
 )
 from .cascade import attempts_of
-from .citations import build_verifier_prompt, parse_verifier_verdict, verify_quote
-from .config import BrainedSearchConfig, normalize_quota_mode, resolve_profile
+from .citations import (
+    build_verifier_prompt,
+    parse_verifier_verdict,
+    supported_segments,
+    verify_claim,
+)
+from .config import BrainedSearchConfig, normalize_quota_mode
 from .fusion import (
     bm25_scores,
     cap_passages,
@@ -65,7 +81,6 @@ from .llm1 import (
 )
 from .llm2 import (
     call_llm,
-    chinese_keywords,
     expand_queries,
     queries_for_gaps,
     rule_based_select,
@@ -82,15 +97,26 @@ from .models import (
     Trace,
 )
 from .providers.base import SearchHit, SearchProvider, normalize_url
+from .providers.anysearch import AnySearchProvider
+from .providers.arxiv import ArxivProvider
 from .providers.blocklist import DomainBlocklist
 from .providers.brightdata import BrightDataProvider
+from .providers.crossref import CrossrefProvider
+from .providers.dblp import DblpProvider
 from .providers.decodo import DecodoProvider
+from .providers.gdelt import GdeltProvider
+from .providers.github import GitHubProvider
+from .providers.hackernews import HackerNewsProvider
+from .providers.hal import HalProvider
+from .providers.keenable import KeenableProvider
 from .providers.langsearch import LangSearchProvider
 from .providers.openalex import OpenAlexProvider
 from .providers.reefapi import ReefApiProvider
 from .providers.searxng import SearXNGProvider
 from .providers.semanticscholar import SemanticScholarProvider
 from .providers.serpapi import SerpApiBaiduProvider
+from .providers.stackexchange import StackExchangeProvider
+from .providers.unpaywall import UnpaywallResolver, doi_of, retarget
 from .rag import RAGHit, build_rag_queries
 from .routing import serves_language
 from .scrape import scrape_urls
@@ -105,8 +131,11 @@ QUOTA_WEAK_SEARXNG_URLS = 5
 #: Fournisseurs Web facturés au crédit, interchangeables sur le même créneau :
 #: le SERP Google du **premier** ensemble de mots-clés (un seul appel payant par
 #: ensemble). ``paid_web_provider`` choisit lequel, dans cet ordre : **Decodo**
-#: (Google américain, en anglais) puis **ReefAPI** en relais sur panne (§4.26).
-PAID_PROVIDER_NAMES = ("decodo", "reefapi")
+#: (Google américain, en anglais), **ReefAPI** en relais sur panne (§4.26), puis
+#: **Keenable** — l'index Web sémantique qui fonctionne **sans clé** (gratuit et
+#: limité par adresse IP) et sert donc le créneau d'une installation qui n'a
+#: configuré ni Decodo ni ReefAPI (§4.39).
+PAID_PROVIDER_NAMES = ("decodo", "reefapi", "keenable")
 
 #: Fournisseur du **canal chinois** (Bright Data, moteur Baidu) : quatrième
 #: fournisseur payant, mais il ne prend pas le même créneau que les autres — il
@@ -138,6 +167,11 @@ VARIANT_WEIGHT = 0.7
 # qui échouent (HTTP, délai, robots) sont remplacées par les suivantes de la
 # sélection, au lieu de rendre 4 pages à sum_LLM quand 8 étaient demandées.
 RESERVE_URLS = 3
+
+#: Budget minimal (secondes) pour lancer encore une page de **réserve** : en
+#: dessous, la page suivante n'a pas le temps d'être lue et ne ferait que
+#: consommer la fin de l'étape (4.md §8.2).
+RESERVE_MIN_BUDGET_S = 1.0
 
 # URL aspirées **avant** que la présélection sel_LLM ne réponde : le classement par
 # règles est disponible immédiatement, donc son scraping peut courir pendant
@@ -196,6 +230,11 @@ class EffectiveSettings:
     llm1_timeout_s: float
     llm2_timeout_s: float
     reranker_name: Optional[str]
+    #: Pages de **réserve** sélectionnées en plus des ``max_urls`` lues
+    #: (``PROFILES[...]["reserve_urls"]``) : chacune remplace une page refusée
+    #: (403, délai, page vide, habillage du site) tant que le budget de l'étape
+    #: de lecture le permet (4.md §8.2).
+    reserve_urls: int = RESERVE_URLS
     #: Plafond par étape, en secondes (``PROFILES[...]["stage_caps"]``) : la
     #: somme des étapes d'un profil tient dans sa deadline, sinon la première
     #: étape lente consommait tout le budget et les suivantes ne recevaient plus
@@ -276,6 +315,7 @@ def effective_settings(
             opts.llm2_timeout_s if opts.llm2_timeout_s is not None else config.llm2_timeout_s
         ),
         reranker_name=opts.reranker_name,
+        reserve_urls=int(_pick(None, profile, "reserve_urls", RESERVE_URLS)),
         # plafonds d'étape : secondes déclarées par le profil (``fast``, calibré
         # sous la coupure des clients à 30 s), puis parts de la deadline
         # (``stage_share`` de ``balanced``/``deep``) — proportionnelles, elles
@@ -619,6 +659,49 @@ class UnifiedSearchOrchestrator:
             text_max_chars=text_chars,
         )
 
+    def anysearch_provider(self, opts: SearchOptions) -> Optional[AnySearchProvider]:
+        """Fournisseur AnySearch de la recherche, ou ``None``.
+
+        Son quota gratuit (1 000 recherches par jour) est traité comme
+        **illimité**, comme LangSearch : rien à arbitrer, donc un simple
+        interrupteur. Il faut en revanche une **clé** : l'API n'accorde que
+        quelques requêtes anonymes par jour et par adresse IP avant de répondre
+        ``402`` « A valid API key is required ». Sans clé, le fournisseur est
+        donc ignoré (SearXNG et LangSearch restent seuls), jamais en échec.
+
+        Le domaine interrogé n'est pas décidé ici : il dépend de la catégorie de
+        chaque ensemble, donc de ``tag``, que les deux chemins Web calculent
+        (``categories.ANYSEARCH_CATEGORY_TAGS``).
+        """
+        enabled = (
+            self.config.anysearch_enabled
+            if opts.anysearch_enabled is None
+            else bool(opts.anysearch_enabled)
+        )
+        if not enabled:
+            return None
+        api_key = (opts.anysearch_api_key or "").strip() or self.config.anysearch_api_key
+        if not api_key:
+            logger.info(
+                "AnySearch ignoré : aucune clé API (BRAINED_ANYSEARCH_API_KEY ou "
+                "champ « AnySearch API key » de l'onglet de recherche unifiée)"
+            )
+            return None
+        timeout_s = (
+            self.config.anysearch_timeout_s
+            if opts.anysearch_timeout_s is None
+            else float(opts.anysearch_timeout_s)
+        )
+        return AnySearchProvider(
+            api_key,
+            self.config.anysearch_url,
+            timeout_s,
+            max_retries=self.config.anysearch_max_retries,
+            cache_ttl_s=self.config.search_cache_ttl_s,
+            zone=self.config.anysearch_zone,
+            max_results=self.config.anysearch_max_results,
+        )
+
     def openalex_provider(self, opts: SearchOptions) -> Optional[OpenAlexProvider]:
         """API OpenAlex de la requête, ou ``None``.
 
@@ -658,6 +741,262 @@ class UnifiedSearchOrchestrator:
             cooldown_s=self.config.semantic_scholar_cooldown_s,
         )
 
+    def arxiv_provider(self, opts: SearchOptions) -> Optional[ArxivProvider]:
+        """API arXiv de la requête, ou ``None`` (§4.38).
+
+        Gratuite et sans clé, comme OpenAlex : aucun créneau à arbitrer, donc un
+        simple interrupteur. Son index est anglophone — c'est le routage qui
+        décide de l'interroger — et il rend de l'Atom, pas du JSON.
+        """
+        if not self.config.arxiv_enabled:
+            return None
+        return ArxivProvider(
+            base_url=self.config.arxiv_url,
+            timeout_s=self.config.arxiv_timeout_s,
+            max_retries=self.config.arxiv_max_retries,
+            cache_ttl_s=self.config.search_cache_ttl_s,
+        )
+
+    def crossref_provider(self, opts: SearchOptions) -> Optional[CrossrefProvider]:
+        """API Crossref de la requête, ou ``None`` (§4.38).
+
+        Gratuite et sans clé ; l'adresse de contact (``CROSSREF_MAILTO``, à
+        défaut celle d'OpenAlex) place les appels dans la file polie.
+        """
+        if not self.config.crossref_enabled:
+            return None
+        return CrossrefProvider(
+            base_url=self.config.crossref_url,
+            mailto=self.config.crossref_mailto,
+            timeout_s=self.config.crossref_timeout_s,
+            max_retries=self.config.crossref_max_retries,
+            cache_ttl_s=self.config.search_cache_ttl_s,
+        )
+
+    def hal_provider(self, opts: SearchOptions) -> Optional[HalProvider]:
+        """API HAL de la requête, ou ``None`` (§4.38).
+
+        Gratuite et sans clé. Aucun moteur SearXNG ne porte ce nom : l'API est
+        donc servie seule, et un échec est nommé tel quel dans la trace.
+        """
+        if not self.config.hal_enabled:
+            return None
+        return HalProvider(
+            base_url=self.config.hal_url,
+            timeout_s=self.config.hal_timeout_s,
+            max_retries=self.config.hal_max_retries,
+            cache_ttl_s=self.config.search_cache_ttl_s,
+        )
+
+    def dblp_provider(self, opts: SearchOptions) -> Optional[DblpProvider]:
+        """API DBLP de la requête, ou ``None`` (§4.38).
+
+        Gratuite et sans clé ; DBLP demande une requête par seconde au plus,
+        d'où l'absence de reprise par défaut.
+        """
+        if not self.config.dblp_enabled:
+            return None
+        return DblpProvider(
+            base_url=self.config.dblp_url,
+            timeout_s=self.config.dblp_timeout_s,
+            max_retries=self.config.dblp_max_retries,
+            cache_ttl_s=self.config.search_cache_ttl_s,
+        )
+
+    def stackexchange_provider(self, opts: SearchOptions) -> Optional[StackExchangeProvider]:
+        """API Stack Exchange de la requête, ou ``None`` (§4.39).
+
+        Gratuite et sans clé (300 requêtes par jour et par adresse IP) ; une
+        clé facultative donne un quota propre. Le site interrogé vient de
+        ``BRAINED_STACKEXCHANGE_SITE`` (``stackoverflow`` par défaut), et
+        l'API annonce elle-même ses limites : ``backoff`` et quota épuisé
+        mettent le fournisseur en veille au lieu d'insister.
+        """
+        if not self.config.stackexchange_enabled:
+            return None
+        return StackExchangeProvider(
+            base_url=self.config.stackexchange_url,
+            api_key=self.config.stackexchange_api_key,
+            site=self.config.stackexchange_site,
+            cooldown_s=self.config.stackexchange_cooldown_s,
+            timeout_s=self.config.stackexchange_timeout_s,
+            max_retries=self.config.stackexchange_max_retries,
+            cache_ttl_s=self.config.search_cache_ttl_s,
+        )
+
+    def github_provider(self, opts: SearchOptions) -> Optional[GitHubProvider]:
+        """API GitHub de la requête, ou ``None`` (§4.39).
+
+        Gratuite ; le jeton personnel est facultatif (30 requêtes par minute au
+        lieu de 10). Un dépassement rend un ``403`` nommé, que le moteur
+        SearXNG homonyme relaie.
+        """
+        if not self.config.github_enabled:
+            return None
+        return GitHubProvider(
+            base_url=self.config.github_url,
+            token=self.config.github_token,
+            timeout_s=self.config.github_timeout_s,
+            max_retries=self.config.github_max_retries,
+            cache_ttl_s=self.config.search_cache_ttl_s,
+        )
+
+    def hackernews_provider(self, opts: SearchOptions) -> Optional[HackerNewsProvider]:
+        """API HN Algolia de la requête, ou ``None`` (§4.39).
+
+        Gratuite et sans clé. Aucun moteur SearXNG ne porte ce nom : l'API est
+        servie seule, et son échec est nommé dans la trace.
+        """
+        if not self.config.hackernews_enabled:
+            return None
+        return HackerNewsProvider(
+            base_url=self.config.hackernews_url,
+            timeout_s=self.config.hackernews_timeout_s,
+            max_retries=self.config.hackernews_max_retries,
+            cache_ttl_s=self.config.search_cache_ttl_s,
+        )
+
+    def gdelt_provider(self, opts: SearchOptions) -> Optional[GdeltProvider]:
+        """API GDELT de la requête, ou ``None`` (§4.39).
+
+        Gratuite et sans clé ; GDELT demande **un appel toutes les 5 secondes**
+        (``BRAINED_GDELT_MIN_INTERVAL_S``) et le fournisseur espace donc ses
+        appels. Aucun moteur SearXNG ne porte ce nom.
+        """
+        if not self.config.gdelt_enabled:
+            return None
+        return GdeltProvider(
+            base_url=self.config.gdelt_url,
+            min_interval_s=self.config.gdelt_min_interval_s,
+            timeout_s=self.config.gdelt_timeout_s,
+            max_retries=self.config.gdelt_max_retries,
+            cache_ttl_s=self.config.search_cache_ttl_s,
+        )
+
+    def api_providers(self, opts: SearchOptions) -> dict[str, SearchProvider]:
+        """APIs construites pour cette requête (nom → fournisseur).
+
+        Toutes sont gratuites et sans clé (4.md §4.35, §4.36, §4.38, §4.39) :
+        elles ne prennent aucun créneau et ne s'arbitrent pas. Reste à décider
+        **laquelle interroger** : la voie groupée le lit dans ``dispatch`` (la
+        liste de sources de la catégorie de l'ensemble), la voie de l'onglet
+        dans ``apis_requested`` puis dans la langue de la requête.
+        """
+        found = {
+            OPENALEX_PROVIDER: self.openalex_provider(opts),
+            SEMANTIC_SCHOLAR_PROVIDER: self.semantic_scholar_provider(opts),
+            ARXIV_PROVIDER: self.arxiv_provider(opts),
+            CROSSREF_PROVIDER: self.crossref_provider(opts),
+            HAL_PROVIDER: self.hal_provider(opts),
+            DBLP_PROVIDER: self.dblp_provider(opts),
+            STACKEXCHANGE_PROVIDER: self.stackexchange_provider(opts),
+            GITHUB_PROVIDER: self.github_provider(opts),
+            HACKERNEWS_PROVIDER: self.hackernews_provider(opts),
+            GDELT_PROVIDER: self.gdelt_provider(opts),
+        }
+        return {name: provider for name, provider in found.items() if provider is not None}
+
+    def unpaywall_resolver(self, opts: SearchOptions) -> Optional[UnpaywallResolver]:
+        """Résolveur Unpaywall de la requête, ou ``None`` (§4.38).
+
+        Ce n'est pas un moteur de recherche : il remplace l'URL d'un DOI par
+        celle de l'article en accès libre, avant le scraping. L'API **exige une
+        adresse de contact** : sans elle, aucun appel ne part (le message le dit
+        une fois, comme pour AnySearch sans clé).
+        """
+        if not self.config.unpaywall_enabled:
+            return None
+        email = (self.config.unpaywall_email or "").strip()
+        if not email:
+            logger.info(
+                "Unpaywall ignoré : aucune adresse de contact "
+                "(BRAINED_UNPAYWALL_EMAIL ou BRAINED_OPENALEX_MAILTO)"
+            )
+            return None
+        return UnpaywallResolver(
+            base_url=self.config.unpaywall_url,
+            email=email,
+            timeout_s=self.config.unpaywall_timeout_s,
+            max_retries=self.config.unpaywall_max_retries,
+            cache_ttl_s=self.config.search_cache_ttl_s,
+        )
+
+    async def _open_access_urls(
+        self,
+        request: SearchRequest,
+        trace: Trace,
+        hits: list[SearchHit],
+        remaining: Callable[[], float],
+    ) -> list[SearchHit]:
+        """L'URL d'un DOI devient le lien **libre** du même article (Unpaywall).
+
+        Les API bibliographiques rendent souvent des URL ``doi.org`` qui mènent à
+        un **péage** : la page est scrapée, son contenu utile est absent et le
+        passage est perdu. Le résolveur rend un dépôt libre du **même** article :
+        la source citée ne change pas, seule la page lue devient lisible.
+
+        Trois bornes, pour qu'un résolveur ne coûte jamais une recherche :
+        quelques DOI seulement (``BRAINED_UNPAYWALL_MAX_DOIS``), les appels en
+        parallèle, et le plus court de (temps restant, délai du fournisseur).
+        Aucune erreur ne remonte : un DOI inconnu ou une panne laisse le hit
+        avec son URL d'origine.
+        """
+        resolver = self.unpaywall_resolver(request.options)
+        if resolver is None or not hits:
+            return hits
+        targets: list[tuple[int, str]] = []
+        seen_dois: set[str] = set()
+        for index, hit in enumerate(hits):
+            doi = doi_of(hit.url)
+            if doi and doi not in seen_dois:
+                seen_dois.add(doi)
+                targets.append((index, doi))
+        limit = max(0, int(self.config.unpaywall_max_dois))
+        targets = targets[:limit]
+        if not targets:
+            return hits
+        budget = min(
+            max(0.0, remaining()), float(self.config.unpaywall_timeout_s) + 0.5
+        )
+        if budget <= 0:
+            return hits
+        try:
+            answers = await asyncio.wait_for(
+                asyncio.gather(
+                    *(resolver.resolve(doi) for _index, doi in targets),
+                    return_exceptions=True,
+                ),
+                timeout=budget,
+            )
+        except Exception as exc:
+            # un résolveur lent ou en panne laisse les URL d'origine : il
+            # apporte un confort de lecture, il ne doit pas coûter la recherche
+            logger.info("Unpaywall interrompu (%s) : URL d'origine conservées", exc)
+            return hits
+        replacement: dict[int, str] = {}
+        for (index, _doi), answer in zip(targets, answers):
+            if isinstance(answer, str) and answer:
+                replacement[index] = answer
+        if not replacement:
+            return hits
+        kept: list[SearchHit] = []
+        seen_urls: set[str] = set()
+        for index, hit in enumerate(hits):
+            url = replacement.get(index)
+            moved = retarget(hit, url) if url else hit
+            key = normalize_url(moved.url)
+            if key in seen_urls:
+                continue
+            seen_urls.add(key)
+            kept.append(moved)
+        if resolver.name not in trace.providers:
+            trace.providers.append(resolver.name)
+        logger.info(
+            "Unpaywall : %d URL de DOI remplacée(s) par un lien libre",
+            len(replacement),
+        )
+        return kept
+
     async def _api_then_searxng(
         self,
         engine: str,
@@ -669,15 +1008,17 @@ class UnifiedSearchOrchestrator:
     ) -> list[SearchHit]:
         """API scientifique d'abord, moteur SearXNG du même nom en relais.
 
-        Une seule mécanique pour OpenAlex (§4.35) et Semantic Scholar (§4.36) :
+        Une seule mécanique pour les quatre APIs qui portent aussi le nom d'un
+        moteur SearXNG — OpenAlex (§4.35), Semantic Scholar (§4.36), arXiv et
+        Crossref (§4.38) :
 
         - l'API **remplace** le moteur homonyme (option B) : l'instance SearXNG
           n'est plus interrogée pour cette source, ce qui supprime la requête en
           double et les mêmes travaux arrivant avec des URL différentes ;
         - le moteur reprend la main (option C) quand l'API **échoue** ou ne rend
-          **rien**. Les deux APIs sont gratuites, donc ce relais ne coûte rien
-          qu'un peu du budget de l'étape : un relais lent est coupé avec la
-          vague, il ne l'allonge pas ;
+          **rien**. Ces APIs sont gratuites, donc ce relais ne coûte rien qu'un
+          peu du budget de l'étape : un relais lent est coupé avec la vague, il
+          ne l'allonge pas ;
         - le relais entre dans la trace (``searxng:<moteur>``) pour que la ligne
           dise qui a réellement répondu, et deux pannes à la suite donnent une
           ``PartialError`` qui les nomme toutes les deux.
@@ -844,6 +1185,39 @@ class UnifiedSearchOrchestrator:
             cache_ttl_s=self.config.search_cache_ttl_s,
         )
 
+    def keenable_provider(self, opts: SearchOptions) -> Optional[KeenableProvider]:
+        """API Keenable de la requête, ou ``None`` (§4.39).
+
+        Elle occupe le **créneau à quota** — le premier ensemble, ou tous en
+        usage ``light`` — mais elle est la seule du créneau à fonctionner sans
+        rien configurer : sans clé, l'appel passe par le chemin public (gratuit,
+        limité par adresse IP) ; avec une clé, il est facturé au crédit. Rien à
+        arbitrer ici : ``quota_mode`` et le relais s'en chargent.
+        """
+        enabled = (
+            self.config.keenable_enabled
+            if opts.keenable_enabled is None
+            else bool(opts.keenable_enabled)
+        )
+        if not enabled:
+            return None
+        api_key = (opts.keenable_api_key or "").strip() or self.config.keenable_api_key
+        timeout_s = (
+            self.config.keenable_timeout_s
+            if opts.keenable_timeout_s is None
+            else float(opts.keenable_timeout_s)
+        )
+        return KeenableProvider(
+            api_key=api_key,
+            base_url=self.config.keenable_url,
+            public_url=self.config.keenable_public_url,
+            mode=self.config.keenable_mode,
+            title=self.config.keenable_title,
+            timeout_s=timeout_s,
+            max_retries=self.config.keenable_max_retries,
+            cache_ttl_s=self.config.search_cache_ttl_s,
+        )
+
     def serpapi_provider(self, opts: SearchOptions) -> Optional[SerpApiBaiduProvider]:
         """SerpApi (moteur ``baidu``) : **conservé, hors routage** (§4.26).
 
@@ -891,18 +1265,21 @@ class UnifiedSearchOrchestrator:
     ) -> list[tuple[str, SearchProvider]]:
         """Les API facturées du créneau, dans l'ordre d'appel.
 
-        ``[("decodo", provider), ("reefapi", provider)]``, filtré par la
-        configuration : **Decodo** d'abord s'il a une clé, puis **ReefAPI** en
-        relais s'il en a une. Le premier sert le premier ensemble (voir
-        :meth:`paid_web_provider`) ; les suivants ne servent qu'en **relais**
-        quand l'appel du précédent échoue (§4.23) — un appel échoué n'est
-        facturé par aucune des deux API, donc rejouer la requête sur la
-        suivante ne coûte rien.
+        ``[("decodo", provider), ("reefapi", provider), ("keenable",
+        provider)]``, filtré par la configuration : **Decodo** d'abord s'il a
+        une clé, puis **ReefAPI** en relais s'il en a une, puis **Keenable** —
+        qui n'a besoin d'aucune clé et sert donc le créneau d'une installation
+        qui n'a configuré ni l'un ni l'autre (§4.39). Le premier sert le premier
+        ensemble (voir :meth:`paid_web_provider`) ; les suivants ne servent
+        qu'en **relais** quand l'appel du précédent échoue (§4.23) — un appel
+        échoué n'est facturé par aucune des deux API, donc rejouer la requête
+        sur la suivante ne coûte rien.
         """
         chain: list[tuple[str, SearchProvider]] = []
         for name, factory in (
             ("decodo", self.decodo_provider),
             ("reefapi", self.reefapi_provider),
+            ("keenable", self.keenable_provider),
         ):
             provider = factory(opts)
             if provider is not None:
@@ -1095,12 +1472,15 @@ class UnifiedSearchOrchestrator:
         opts = request.options
         base_provider = self.base_web_provider()
         lang_provider = self.langsearch_provider(opts)
-        # API OpenAlex (4.md §4.35) : gratuite et sans clé, elle ne prend aucun
-        # créneau. Elle est résolue ici et servie aux ensembles plus bas.
-        openalex = self.openalex_provider(opts)
-        # API Semantic Scholar (4.md §4.36) : gratuite, clé facultative, cooldown
-        # après un 429. Elle ne prend aucun créneau non plus.
-        semantic_scholar = self.semantic_scholar_provider(opts)
+        # AnySearch (17 domaines, quota gratuit traité comme illimité) : il
+        # reçoit **tous** les ensembles, sans créneau ; ``dispatch`` porte son
+        # ``tag``, donc le domaine de la catégorie de chaque ensemble.
+        anysearch = self.anysearch_provider(opts)
+        # APIs bibliographiques (4.md §4.35, §4.36, §4.38) : gratuites et sans
+        # clé, elles ne prennent aucun créneau. Elles sont résolues ici et
+        # servies aux ensembles plus bas — ``dispatch`` dit lesquelles, d'après
+        # la liste de sources de la catégorie et la langue de l'ensemble.
+        api_providers = self.api_providers(opts)
         # ``paid_web=False`` (second tour du mode « fréquente », 4.md §4.34) :
         # aucun fournisseur à quota, donc aucun relais non plus
         paid_chain = self.paid_web_providers(opts) if self.paid_allowed(opts) else []
@@ -1145,28 +1525,25 @@ class UnifiedSearchOrchestrator:
         lang_used = lang_provider is not None and (
             len(request.web_queries) > 1 or not serp_in_wave
         )
-        # OpenAlex (§4.35) et Semantic Scholar (§4.36) : la catégorie de
-        # l'ensemble dit si son index scientifique est interrogé. ``dispatch``
-        # est la seule source de vérité (il applique aussi la règle de langue de
-        # Semantic Scholar), donc la trace en dérive au lieu de la recalculer.
-        api_providers = {
-            OPENALEX_PROVIDER: openalex,
-            SEMANTIC_SCHOLAR_PROVIDER: semantic_scholar,
-        }
+        # APIs bibliographiques : la catégorie de l'ensemble dit si son index est
+        # interrogé. ``dispatch`` est la seule source de vérité (il applique
+        # aussi la règle de langue), donc la trace en dérive au lieu de la
+        # recalculer.
         api_used: list[str] = []
         for index, group in enumerate(request.web_queries):
             for spec in self.category_sources.dispatch(
                 group, index, paid="", paid_all=False
             ):
                 name = spec["provider"]
-                if name in api_providers and api_providers[name] is not None:
-                    if name not in api_used:
-                        api_used.append(name)
+                if name in api_providers and name not in api_used:
+                    api_used.append(name)
         trace.providers = (
             ["searxng"]
             + ([serp_name] if serp_in_wave else [])
             + ([BAIDU_PROVIDER] if baidu_index is not None else [])
             + (["langsearch"] if lang_used else [])
+            # AnySearch sert **tous** les ensembles dès qu'il est activé
+            + ([ANYSEARCH_PROVIDER] if anysearch is not None else [])
             + api_used
         )
 
@@ -1344,8 +1721,31 @@ class UnifiedSearchOrchestrator:
                         continue
                     provider = baidu_provider
                     kwargs = _paid_kwargs(group)
+                elif name == ANYSEARCH_PROVIDER:
+                    if anysearch is None:
+                        continue
+                    provider = anysearch
+                    kwargs = {
+                        # l'API borne ``max_results`` à 10 ; ``tag`` est le
+                        # domaine de la catégorie de l'ensemble, ``params`` ses
+                        # paramètres obligatoires remplis par les mots-clés
+                        "max_results": settings.results_per_query,
+                        "lang": [group.language],
+                        "freshness": None
+                        if group.time_range == "any"
+                        else group.time_range,
+                        "engines": None,
+                        "categories": [],
+                        "tag": anysearch_tag(group.category, opts.anysearch_tag or ""),
+                        "params": anysearch_params(
+                            group.category,
+                            group.query,
+                            opts.anysearch_params,
+                        ),
+                    }
                 elif name in API_ENGINES:
-                    # API scientifique (OpenAlex §4.35, Semantic Scholar §4.36)
+                    # API bibliographique (OpenAlex §4.35, Semantic Scholar
+                    # §4.36, arXiv, Crossref, HAL, DBLP §4.38)
                     provider = api_providers.get(name)
                     if provider is None:
                         continue
@@ -1391,22 +1791,29 @@ class UnifiedSearchOrchestrator:
                 elif name == BAIDU_PROVIDER:
                     calls.append((provider, _baidu(group.query, kwargs)))
                 elif name in API_ENGINES:
-                    # API d'abord, moteur SearXNG du même nom en relais
-                    calls.append(
-                        (
-                            provider,
-                            self._api_then_searxng(
-                                name,
-                                group.query,
-                                lambda provider=provider: provider.search(
-                                    group.query, **kwargs
+                    # API d'abord, moteur SearXNG du même nom en relais — sauf
+                    # pour ``hal`` et ``dblp``, dont l'instance n'a pas le
+                    # moteur : l'API est alors servie seule, et son échec est
+                    # nommé par le ramassage des résultats ci-dessous.
+                    relay = relay_engine(name)
+                    if relay:
+                        calls.append(
+                            (
+                                provider,
+                                self._api_then_searxng(
+                                    name,
+                                    group.query,
+                                    lambda provider=provider: provider.search(
+                                        group.query, **kwargs
+                                    ),
+                                    _api_relay_kwargs(group, relay),
+                                    trace,
+                                    errors,
                                 ),
-                                _api_relay_kwargs(group, name),
-                                trace,
-                                errors,
-                            ),
+                            )
                         )
-                    )
+                    else:
+                        calls.append((provider, provider.search(group.query, **kwargs)))
                 else:
                     calls.append((provider, provider.search(group.query, **kwargs)))
             if not calls:
@@ -1554,6 +1961,9 @@ class UnifiedSearchOrchestrator:
                 # trace le nomme explicitement, sinon elle annoncerait un
                 # fournisseur qui n'a pas répondu
                 extra=(BAIDU_PROVIDER,) if index == baidu_index else (),
+                # AnySearch sans clé n'est pas interrogé : la ligne ne doit
+                # pas l'annoncer
+                skip=() if anysearch is not None else (ANYSEARCH_PROVIDER,),
             )
             for index, group in enumerate(request.web_queries)
         )
@@ -1633,28 +2043,31 @@ class UnifiedSearchOrchestrator:
         opts = request.options
         base_provider = self.base_web_provider()
         lang_provider = self.langsearch_provider(opts)
-        # API OpenAlex (4.md §4.35) : ce chemin n'a pas de catégorie applicative,
-        # le signal est donc celui de l'interface — catégorie SearXNG ``science``
-        # ou moteur ``openalex`` nommé. Gratuite et sans clé, elle n'occupe
-        # aucun créneau.
-        # API scientifiques (4.md §4.35, §4.36) : ce chemin n'a pas de catégorie
-        # applicative, le signal est donc celui de l'interface — catégorie
-        # SearXNG ``science``, ou moteur servi par une API nommé. Gratuites, elles
-        # n'occupent aucun créneau.
-        science_wanted = science_apis_requested(opts.categories, opts.engines)
-        openalex = self.openalex_provider(opts)
-        semantic_scholar = self.semantic_scholar_provider(opts)
-        openalex_wanted = openalex is not None and science_wanted
-        # Semantic Scholar est un index anglophone : comme son moteur, il n'est
-        # interrogé que si une langue de la requête est l'anglais (routing.py)
-        semantic_scholar_wanted = (
-            semantic_scholar is not None
-            and science_wanted
-            and any(
-                serves_language(SEMANTIC_SCHOLAR_PROVIDER, code)
-                for code in (opts.lang or ["en"])
-            )
+        # AnySearch (quota gratuit traité comme illimité) : ce chemin n'a pas de
+        # catégorie applicative, le domaine vient donc des catégories SearXNG
+        # demandées (``anysearch_tag_for_searxng``) ou du tag explicite de la
+        # requête ; sans signal, la recherche générale est demandée.
+        anysearch = self.anysearch_provider(opts)
+        domain_tag = anysearch_tag_for_searxng(
+            opts.categories, opts.anysearch_tag or ""
         )
+        # APIs gratuites (4.md §4.35, §4.36, §4.38, §4.39) : ce chemin n'a pas
+        # de catégorie applicative, le signal est donc celui de l'interface —
+        # catégorie SearXNG ``science``, ``it`` ou ``news``, ou source servie par
+        # une API nommée. Gratuites et sans clé, elles n'occupent aucun créneau.
+        # Une API dont l'index est anglophone (Semantic Scholar, arXiv, DBLP,
+        # Stack Overflow, GitHub, HN) ou français et anglais (HAL) n'est
+        # interrogée que si une langue de la requête est servie (routing.py) :
+        # la même règle que son moteur.
+        api_names = apis_requested(opts.categories, opts.engines)
+        api_providers_used = {
+            name: provider
+            for name, provider in self.api_providers(opts).items()
+            if name in api_names
+            and any(
+                serves_language(name, code) for code in (opts.lang or ["en"])
+            )
+        }
         # ``paid_web=False`` (second tour du mode « fréquente », 4.md §4.34) :
         # aucun fournisseur à quota, donc aucun relais non plus
         paid_chain = self.paid_web_providers(opts) if self.paid_allowed(opts) else []
@@ -1670,8 +2083,8 @@ class UnifiedSearchOrchestrator:
         providers = (
             [base_provider]
             + ([lang_provider] if lang_provider else [])
-            + ([openalex] if openalex_wanted else [])
-            + ([semantic_scholar] if semantic_scholar_wanted else [])
+            + ([anysearch] if anysearch else [])
+            + list(api_providers_used.values())
         )
         # Canal chinois (4.md §4.25) : ce chemin n'a pas de catégorie
         # applicative (l'onglet envoie ``keyword_sets``), le seul signal est donc
@@ -1711,10 +2124,14 @@ class UnifiedSearchOrchestrator:
             de catégorie), il ajoute un index que les autres n'ont pas.
             """
             targets = [base_provider]
-            if openalex_wanted:
-                targets.append(openalex)
-            if semantic_scholar_wanted:
-                targets.append(semantic_scholar)
+            # une API bibliographique sert **toutes** les requêtes de la
+            # recherche : elle ne consomme aucun créneau, et sa liste de sources
+            # est déjà celle de la catégorie demandée
+            targets.extend(api_providers_used.values())
+            # AnySearch sert **toutes** les requêtes (quota gratuit illimité),
+            # sans créneau : son domaine est celui du tag calculé plus haut
+            if anysearch is not None:
+                targets.append(anysearch)
             opens = serp_provider is not None and (
                 mode == "light" or (index == 0 and quota_relevant)
             )
@@ -1764,10 +2181,17 @@ class UnifiedSearchOrchestrator:
             )
             if is_serp:
                 call_kwargs.update(category="general")
-            if provider is openalex or provider is semantic_scholar:
+            if provider is anysearch:
+                # les deux champs qui choisissent le domaine et le remplissent
+                call_kwargs.update(
+                    tag=domain_tag,
+                    params=dict(opts.anysearch_params or {}),
+                )
+            relay = relay_engine(provider.name) if provider.name in API_ENGINES else ""
+            if relay:
                 # API d'abord, moteur SearXNG du même nom en relais (§4.35,
-                # §4.36) : les deux appels partagent le budget de l'étape, donc un
-                # relais lent ne peut pas allonger la recherche
+                # §4.36, §4.38) : les deux appels partagent le budget de l'étape,
+                # donc un relais lent ne peut pas allonger la recherche
                 coro = self._api_then_searxng(
                     provider.name,
                     q,
@@ -1775,7 +2199,7 @@ class UnifiedSearchOrchestrator:
                     dict(
                         call_kwargs,
                         max_results=settings.results_per_query,
-                        engines=[provider.name],
+                        engines=[relay],
                         categories=[],
                         strict_engines=True,
                     ),
@@ -2006,6 +2430,11 @@ class UnifiedSearchOrchestrator:
     ) -> tuple[list[Passage], list[PartialError]]:
         """Select, scrape and normalize candidates for either Web input form."""
         opts = request.options
+        # Unpaywall (4.md §4.38) : l'URL d'un DOI devient le lien **libre** du
+        # même article, avant le scraping — une page de péage ne rend aucun
+        # passage utile. L'enrichissement est borné (quelques DOI, temps
+        # restant) et ne lève jamais : au pire, les URL d'origine sont lues.
+        all_hits = await self._open_access_urls(request, trace, all_hits, remaining)
         llm2 = self.resolve_llm2(request.llm2_name, request.llm2_fallbacks)
         selection_freshness = opts.freshness
         if request.web_queries:
@@ -2015,16 +2444,13 @@ class UnifiedSearchOrchestrator:
                 if group.time_range != "any"
             }
             selection_freshness = ranges.pop() if len(ranges) == 1 else None
-        # Repli Jina = envoi de l'URL à un tiers (r.jina.ai) : réservé à une
-        # recherche **purement Web**. Dès que la requête porte aussi sur les
-        # documents internes, les URL rendues prolongent une recherche interne
-        # et ne doivent pas sortir du périmètre.
-        use_jina = settings.use_jina_fallback and request.sources == ["web"]
-        if settings.use_jina_fallback and not use_jina:
-            logger.info(
-                "repli Jina désactivé pour une recherche mixte (sources=%s)",
-                request.sources,
-            )
+        # Repli Jina = envoi de l'URL d'une page à un tiers (r.jina.ai). Il ne
+        # porte que sur des **pages Web** : `scrape_urls` n'est appelé que par
+        # `_scrape_web_hits`, les passages des documents internes venant du
+        # backend RAG. Une recherche mixte garde donc le repli pour sa branche
+        # Web ; ce qu'un tiers peut corréler, ce sont les URL publiques lues,
+        # jamais le contenu ni l'identité des documents internes (4.md §8.2).
+        use_jina = bool(settings.use_jina_fallback)
 
         scrape_kwargs = dict(
             timeout_s=settings.page_timeout_s,
@@ -2064,14 +2490,16 @@ class UnifiedSearchOrchestrator:
         )
 
         # présélection sel_LLM (ou repli règles) à partir des seules métadonnées.
-        # Quelques URL de plus que demandé : elles remplacent les pages qui
-        # échouent, sans quoi une recherche à 8 URL rendait 4 pages.
+        # Le modèle classe ``max_urls + reserve_urls`` URL — les pages lues
+        # **plus** la réserve, soit environ une fois et demie les pages lues :
+        # sans elles, une recherche à 8 URL rendait 4 pages (4.md §8.2).
         try:
             selection = await select_urls(
                 llm2 if settings.use_llm2 and llm2 is not None else None,
                 request.brief,
                 all_hits,
-                settings.max_urls + RESERVE_URLS,
+                settings.max_urls + settings.reserve_urls,
+                read_count=settings.max_urls,
                 include_domains=opts.include_domains,
                 exclude_domains=opts.exclude_domains,
                 use_llm2=settings.use_llm2,
@@ -2126,24 +2554,42 @@ class UnifiedSearchOrchestrator:
         # la vague de réserve partage le quota de l'étape : elle ne relance pas
         # un budget complet (les deux vagues tenaient chacune leur plafond, donc
         # le scrapping pouvait coûter deux fois l'étape)
-        reserve_budget = scrape_budget - (time.monotonic() - scrape_started)
         reserve = [u for u in reserve if u not in scraped]
-        if failed and reserve and reserve_budget >= 1.0:
-            # une seule vague de réserve : autant d'URL de réserve que de pages
-            # en échec, dans l'ordre de la sélection
-            wanted = min(len(failed), len(reserve))
+        # Réserve : chaque page **manquante** est remplacée par la suivante de
+        # la liste, et on recommence tant que le budget de l'étape de lecture
+        # le permet (4.md §8.2). Une seule vague ne suffisait pas : les pages
+        # refusées (403, délai, page vide) le sont par lots, et une seconde
+        # vague ne repartait jamais quand la première avait épuisé son lot.
+        target = min(int(settings.max_urls), len(urls))
+        kept_reserve: set[str] = set()
+        while reserve:
+            read = {p["url"] for p in raw_passages}
+            deficit = target - len(read)
+            if deficit <= 0:
+                break
+            left = scrape_budget - (time.monotonic() - scrape_started)
+            if left < RESERVE_MIN_BUDGET_S:
+                logger.info(
+                    "réserve arrêtée : %.1f s restantes pour l'étape de lecture "
+                    "(%d page(s) manquante(s), %d URL de réserve en attente)",
+                    left,
+                    deficit,
+                    len(reserve),
+                )
+                break
+            batch = reserve[: min(deficit, len(reserve))]
+            reserve = reserve[len(batch) :]
             logger.info(
-                "remplacement de %d page(s) en échec par %d URL de réserve: %s",
-                len(failed),
-                wanted,
-                reserve[:wanted],
+                "remplacement de %d page(s) par %d URL de réserve: %s",
+                min(deficit, len(batch)),
+                len(batch),
+                batch,
             )
             reserve_pages, reserve_errors = await scrape_urls(
-                reserve[:wanted], budget_s=reserve_budget, **scrape_kwargs
+                batch, budget_s=left, **scrape_kwargs
             )
-            kept_reserve: set[str] = set()
             for page in reserve_pages:
-                if page["url"] in kept_reserve or len(kept_reserve) < wanted:
+                if page["url"] not in kept_reserve:
                     kept_reserve.add(page["url"])
                     raw_passages.append(page)
             scrape_errors.extend(reserve_errors)
@@ -2300,10 +2746,11 @@ class UnifiedSearchOrchestrator:
             "llm1_input_tokens_est": input_chars // 4,
         }
 
-        # vérification des citations : le texte de l'affirmation doit réellement
-        # se retrouver (approximativement) dans un passage cité. On ne vérifie
-        # PAS p.quote contre p.text : quote est l'amorce du passage, donc le
-        # test réussirait toujours.
+        # vérification des citations : **chaque phrase probante** de
+        # l'affirmation doit être étayée par un passage cité (l'ancien test ne
+        # regardait que les 200 premiers caractères). Un passage n'est marqué
+        # vérifié que s'il apporte réellement un segment de preuve : l'id fourni
+        # par le modèle ne suffit pas.
         by_id = {p.id: p for p in passages}
         verifier = self.config.claim_verifier
         use_semantic = (
@@ -2313,36 +2760,51 @@ class UnifiedSearchOrchestrator:
         )
         for claim in claims:
             verified = False
-            snippet = claim.text[:200]
-            unverified_passages: list[Passage] = []
-            for pid in claim.evidence:
-                p = by_id.get(pid)
-                if p is None:
-                    continue
-                if verify_quote(snippet, p.text, threshold=0.6):
-                    p.verified = True
-                    verified = True
-                else:
-                    unverified_passages.append(p)
-            # repli sémantique : le test lexical échoue souvent sur les
-            # paraphrases correctes — un LLM juge tranche sur les passages
-            # non confirmés lexicalement
+            cited = [by_id[pid] for pid in claim.evidence if pid in by_id]
+            supporting_ids = {
+                p.id for p in cited if supported_segments(claim.text, p.text)
+            }
+            if cited:
+                verified = verify_claim(
+                    claim.text, [p.text for p in cited], threshold=0.6
+                )
+            unverified_passages = [p for p in cited if p.id not in supporting_ids]
+            # repli sémantique : le test lexical échoue sur les paraphrases
+            # correctes — un LLM juge tranche sur les passages non confirmés
             if not verified and use_semantic:
                 for p in unverified_passages[:3]:
                     try:
                         raw = await call_llm(
                             verifier,
                             build_verifier_prompt(claim.text, p.text),
-                            timeout_s=min(self.config.verifier_timeout_s, max(1.0, remaining())),
+                            timeout_s=min(
+                                self.config.verifier_timeout_s,
+                                max(1.0, remaining()),
+                            ),
                         )
                     except Exception as e:
                         logger.info("claim verifier failed: %s", e)
                         break
                     if parse_verifier_verdict(raw or "") is True:
-                        p.verified = True
+                        supporting_ids.add(p.id)
                         verified = True
                         break
+            # Les ids cités par le modèle ne sont pas des preuves en soi : on ne
+            # garde que ceux qui ont réellement contribué au verdict.
+            claim.evidence = [
+                pid for pid in claim.evidence if pid in supporting_ids
+            ]
+            for pid in supporting_ids:
+                by_id[pid].verified = True
             claim.verified = verified
+            if not cited:
+                claim.verification = "uncheckable"
+            elif verified:
+                claim.verification = "verified"
+            elif request.options.verify_citations:
+                claim.verification = "unverified"
+            else:
+                claim.verification = "not_checked"
             if (
                 request.options.verify_citations
                 and request.options.strict_citations
@@ -2357,9 +2819,10 @@ class UnifiedSearchOrchestrator:
         # afficherait dans la réponse ce que le tableau vient de rejeter.
         if request.options.verify_citations and request.options.strict_citations:
             kept = [c for c in claims if c.verified]
-            answer = _render_verified_answer(
-                kept, {pid for pid, p in by_id.items() if p.verified}
-            )
+            kept_ids = {
+                pid for claim in kept for pid in claim.evidence if pid in by_id
+            }
+            answer = _render_verified_answer(kept, kept_ids)
             trace.tokens["strict_answer"] = {
                 "claims_dropped": len(claims) - len(kept),
                 "claims_kept": len(kept),
@@ -2389,74 +2852,6 @@ class UnifiedSearchOrchestrator:
             raise asyncio.TimeoutError()
         return future.result()
 
-    async def _with_chinese_group(
-        self,
-        request: SearchRequest,
-        settings: EffectiveSettings,
-        trace: Trace,
-        remaining: Callable[[], float],
-    ) -> SearchRequest:
-        """Ajoute un ensemble de mots-clés **chinois** quand il en manque un.
-
-        Les quatre outils MCP demandent à l'appelant de fournir lui-même cet
-        ensemble (4.md §4.25) : c'est la consigne, et elle suffit quand le
-        modèle appelant la suit. Cette méthode est le **repli** : si une
-        catégorie de :data:`BAIDU_CATEGORIES` est demandée sans aucun ensemble
-        chinois, sel_LLM écrit la requête chinoise, qui devient un ensemble
-        supplémentaire — sans quoi le canal Baidu, payé, ne serait jamais
-        sollicité.
-
-        Deux limites assumées :
-
-        - **jamais pour ``fast_search``** : ce profil a 29 s et des quotas
-          d'étape, un appel sel_LLM de plus le ralentirait pour un ensemble qu'il
-          n'aurait pas le temps d'exploiter (le profil ne synthétise pas) ;
-        - **jamais plus d'un ensemble ajouté** : une recherche coûte un crédit
-          par ensemble servi par Baidu, et le premier suffit à ouvrir l'index
-          chinois.
-        """
-        if "web" not in request.sources or not request.web_queries:
-            return request
-        if resolve_profile(request.profile) == "fast":
-            return request
-        targets = [g for g in request.web_queries if g.category in BAIDU_CATEGORIES]
-        if not targets or any(is_chinese_group(g) for g in targets):
-            return request
-        llm2 = self.resolve_llm2(request.llm2_name, request.llm2_fallbacks)
-        if not settings.use_llm2 or llm2 is None:
-            return request
-        try:
-            keywords = await chinese_keywords(
-                llm2,
-                request.brief,
-                [group.query for group in targets],
-                3,
-                language=targets[0].language,
-                timeout_s=min(
-                    self._llm_budget(settings.llm2_timeout_s, llm2, remaining),
-                    max(1.0, remaining() - 5.0),
-                ),
-            )
-        except Exception as exc:  # pragma: no cover - chinese_keywords replie
-            logger.info("ensemble chinois sel_LLM indisponible : %s", exc)
-            keywords = []
-        if not keywords:
-            return request
-        base = targets[0]
-        group = WebQuery(
-            keywords=keywords,
-            language="zh-Hans",
-            category=base.category,
-            time_range=base.time_range,
-        )
-        trace.queries.append(
-            f"web: ensemble chinois sel_LLM ({' / '.join(keywords)}) → "
-            f"{BAIDU_PROVIDER}/baidu"
-        )
-        return request.model_copy(
-            update={"web_queries": list(request.web_queries) + [group]}
-        )
-
     async def _retrieve(
         self,
         request: SearchRequest,
@@ -2470,13 +2865,9 @@ class UnifiedSearchOrchestrator:
         Phase commune à :meth:`research` (qui poursuit par la synthèse sum_LLM)
         et :meth:`research_raw` (qui s'arrête là et renvoie les passages).
         """
-        # canal chinois (4.md §4.25) : l'ensemble chinois manquant est écrit
-        # avant la recherche Web, pas après (une recherche ne se rejoue pas)
-        request = await self._with_chinese_group(
-            request, settings, trace, remaining
-        )
-
-
+        # Pas d'ensemble chinois automatique : un groupe non demandé coûte
+        # un appel sel_LLM, un crédit Baidu et du temps. Le canal chinois ne
+        # sert que les groupes explicitement fournis par l'appelant.
         async def _branch(stage: str, coro):
             t0 = time.monotonic()
             try:

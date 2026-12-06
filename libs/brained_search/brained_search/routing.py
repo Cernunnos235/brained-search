@@ -127,7 +127,16 @@ ENGINE_LANGUAGES: dict[str, tuple[str, ...]] = {
     "pubmed": ("en",),
     "europepmc": ("en",),
     "semantic scholar": ("en",),
+    "dblp": ("en",),
     "reddit": ("en",),
+    # HN Algolia indexe les histoires de Hacker News, en anglais ; GDELT est
+    # absent de cette table : il indexe la presse de plus de 65 langues.
+    "hackernews": ("en",),
+    # HAL est l'archive ouverte française : ses dépôts sont en français et en
+    # anglais, rarement ailleurs (4.md §4.38). Crossref n'a pas d'entrée : ses
+    # métadonnées couvrent toutes les langues, et son API n'a pas de filtre de
+    # langue.
+    "hal": ("fr", "en"),
 }
 
 #: Agrégateurs multilingues : ils acceptent un paramètre de langue et rendent

@@ -185,6 +185,7 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
                 "deep_brained_search",
                 "fast_search",
                 "get_source",
+                "scrape_urls",
                 "settings",
             },
         )
@@ -201,6 +202,7 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
                 "rag_search",
                 "list_collections",
                 "get_source",
+                "scrape_urls",
                 "settings",
             },
         )
@@ -381,7 +383,7 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.options.include_domains, ["example.com"])
         self.assertEqual(request.sources, ["web"])
 
-    async def test_reranking_and_citation_checks_off_by_default(self):
+    async def test_lexical_check_is_on_semantic_and_strict_stay_off(self):
         orchestrator = _FakeOrchestrator()
         server = create_server(orchestrator)
         await server.call_tool(
@@ -389,7 +391,9 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         )
         options = orchestrator.requests[0].options
         self.assertFalse(options.use_reranker)
-        self.assertFalse(options.verify_citations)
+        # le contrôle lexical est gratuit : il est actif par défaut
+        self.assertTrue(options.verify_citations)
+        # les deux modes qui coûtent ou réécrivent restent opt-in
         self.assertFalse(options.semantic_verify)
         self.assertFalse(options.strict_citations)
 
@@ -435,12 +439,15 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
                 "general",
                 "news",
                 "it",
+                "legal",
+                "cybersecurity",
                 "medical",
                 "academic",
                 "ai",
                 "astronomy",
                 "chemistry",
                 "coding",
+                "finance",
                 "economy",
                 "geopolitics",
                 "history",
@@ -513,8 +520,8 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         utiles : les paramètres avancés restent acceptés mais sont décrits à la
         demande par ``settings`` (chaque description part à chaque
         ``tools/list``). Le plafond laisse la place au guide des catégories
-        usuelles (général, IT, AI, coding, academic, social media) demandé
-        dans chaque outil, et continue de borner le reste."""
+        usuelles (général, IT, legal, cybersecurity, AI, coding, academic,
+        social media) demandé dans chaque outil, et continue de borner le reste."""
         server = create_server(_FakeOrchestrator())
         tools = {tool.name: tool for tool in await server.list_tools()}
         brained = tools["brained_search"].inputSchema["properties"]
@@ -527,9 +534,12 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
             description = tools[name].description or ""
             properties = tools[name].inputSchema["properties"]
             self.assertIn("keyword_sets", description, name)
-            self.assertLess(len(description), 3000, name)
+            self.assertLess(len(description), 3300, name)
             # le guide des catégories usuelles est bien dans chaque outil
-            for category in ("general", "it", "ai", "coding", "academic", "social_media"):
+            for category in (
+                "general", "it", "legal", "cybersecurity", "finance", "ai",
+                "coding", "academic", "social_media",
+            ):
                 self.assertIn(category, description, name)
             # et le renvoi vers ``settings`` pour les autres catégories
             self.assertIn("`settings`", description, name)
@@ -641,6 +651,181 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         # sans search_id, la dernière recherche reste servie (compatibilité)
         last = await server.call_tool("get_source", {"id": "p2"})
         self.assertIn("autre", str(last))
+
+
+#: Page locale plausible : phrases réelles, donc ni habillage de site ni miette
+#: de moins de 40 caractères (``html_to_passages``).
+_PAGE_TEXT = (
+    "Le protocole MCP expose des outils appelables par un agent. "
+    "Chaque outil publie son schéma JSON, lu à chaque connexion. "
+    "Un serveur peut donc ajouter une capacité sans modifier le client. "
+) * 2
+
+
+def _local_pages(pages, calls=None):
+    """Remplace ``extract_page_content`` : le scraper local rend ``pages``."""
+
+    async def fake(url, **kwargs):
+        calls.append({"url": url, **kwargs})
+        title, text = pages[url]
+        return title, text, None
+
+    if calls is None:
+        calls = []
+    return fake, calls
+
+
+@unittest.skipUnless(HAVE_MCP, "paquet mcp absent (extra 'mcp')")
+class ScrapeUrlsToolTests(unittest.IsolatedAsyncioTestCase):
+    """``scrape_urls`` : plusieurs URL lues sans recherche, repli Jina compris."""
+
+    async def _call(self, arguments, *, tools=None):
+        server = create_server(_FakeOrchestrator(), tools=tools)
+        blocks = await server.call_tool("scrape_urls", arguments)
+        return json.loads(blocks[0].text)
+
+    async def test_reads_every_url_locally_and_keeps_the_requested_order(self):
+        urls = ["https://a.example/article", "https://b.example/doc"]
+        fake, calls = _local_pages(
+            {
+                urls[0]: ("Titre A", _PAGE_TEXT),
+                urls[1]: ("Titre B", _PAGE_TEXT.replace("protocole", "second")),
+            }
+        )
+        with unittest.mock.patch("brained_search.scrape.extract_page_content", fake):
+            data = await self._call({"urls": urls})
+
+        self.assertEqual([page["url"] for page in data["pages"]], urls)
+        self.assertEqual((data["requested"], data["read"], data["failed"]), (2, 2, 0))
+        self.assertEqual(data["errors"], [])
+        self.assertIn("protocole MCP", data["pages"][0]["text"])
+        self.assertIn("second MCP", data["pages"][1]["text"])
+        self.assertEqual(data["pages"][0]["title"], "Titre A")
+        self.assertTrue(all(page["chars"] > 0 for page in data["pages"]))
+        # le scraper local est bien celui du pipeline : mêmes réglages
+        self.assertEqual(sorted(call["url"] for call in calls), sorted(urls))
+        self.assertTrue(calls[0]["use_jina_fallback"])
+
+    async def test_scraping_flags_are_forwarded(self):
+        urls = ["https://c.example/flags"]
+        fake, calls = _local_pages({urls[0]: ("T", _PAGE_TEXT)})
+        with unittest.mock.patch("brained_search.scrape.extract_page_content", fake):
+            await self._call(
+                {
+                    "urls": urls,
+                    "respect_robots": False,
+                    "use_jina_fallback": False,
+                    "deadline_s": 12,
+                }
+            )
+        self.assertFalse(calls[0]["respect_robots"])
+        self.assertFalse(calls[0]["use_jina_fallback"])
+
+    async def test_jina_reader_covers_a_failed_local_read(self):
+        """Repli Jina : le local échoue, la page est quand même rendue."""
+        url = "https://d.example/spa"
+        jina_text = "Rendu JavaScript de la page cible. " + _PAGE_TEXT
+
+        async def broken_fetch(url, **kwargs):
+            raise TimeoutError("délai de lecture dépassé")
+
+        async def fake_jina(url, **kwargs):
+            return jina_text, "2026-01-02", "Titre Jina"
+
+        with (
+            unittest.mock.patch("brained_search.scrape.fetch_page", broken_fetch),
+            unittest.mock.patch("brained_search.scrape.extract_via_jina", fake_jina),
+        ):
+            data = await self._call({"urls": [url]})
+
+        self.assertEqual((data["read"], data["failed"]), (1, 0))
+        self.assertEqual(data["pages"][0]["title"], "Titre Jina")
+        self.assertEqual(data["pages"][0]["date"], "2026-01-02")
+        self.assertIn("Rendu JavaScript", data["pages"][0]["text"])
+        self.assertTrue(data["jina_fallback"])
+
+    async def test_without_the_fallback_a_failed_page_is_reported(self):
+        """Repli coupé : la page en échec est nommée, pas silencieusement perdue."""
+        url = "https://e.example/spa"
+
+        async def broken_fetch(url, **kwargs):
+            raise TimeoutError("délai de lecture dépassé")
+
+        async def never_jina(url, **kwargs):  # pragma: no cover - ne doit pas partir
+            raise AssertionError("repli Jina appelé alors qu'il est désactivé")
+
+        with (
+            unittest.mock.patch("brained_search.scrape.fetch_page", broken_fetch),
+            unittest.mock.patch("brained_search.scrape.extract_via_jina", never_jina),
+        ):
+            data = await self._call({"urls": [url], "use_jina_fallback": False})
+
+        self.assertEqual((data["read"], data["failed"]), (0, 1))
+        self.assertIn(url, data["errors"][0]["url"])
+        self.assertIn("délai", data["errors"][0]["error"])
+        self.assertFalse(data["jina_fallback"])
+
+    async def test_private_hosts_are_refused_before_any_read(self):
+        """SSRF : une IP privée n'est ni lue, ni envoyée à Jina."""
+        public = "https://f.example/page"
+        fake, calls = _local_pages({public: ("T", _PAGE_TEXT)})
+        with unittest.mock.patch("brained_search.scrape.extract_page_content", fake):
+            data = await self._call(
+                {
+                    "urls": [
+                        public,
+                        "http://127.0.0.1:8080/secret",
+                        "http://169.254.169.254/latest/meta-data/",
+                        public,
+                    ]
+                }
+            )
+
+        self.assertEqual([call["url"] for call in calls], [public])
+        self.assertEqual(data["requested"], 4)
+        self.assertEqual(data["read"], 1)
+        # doublon ignoré, deux refus nommés
+        self.assertEqual(data["failed"], 2)
+        self.assertTrue(all("refusée" in err["error"] for err in data["errors"]))
+
+    async def test_a_page_without_content_does_not_hide_the_others(self):
+        good = "https://g.example/article"
+        empty = "https://g.example/vide"
+        fake, _ = _local_pages({good: ("Bien", _PAGE_TEXT), empty: ("Vide", "menu")})
+        with unittest.mock.patch("brained_search.scrape.extract_page_content", fake):
+            data = await self._call({"urls": [empty, good]})
+
+        self.assertEqual([page["url"] for page in data["pages"]], [good])
+        self.assertEqual(data["failed"], 1)
+        self.assertEqual(data["errors"][0]["url"], empty)
+
+    async def test_text_is_capped_per_url(self):
+        url = "https://h.example/long"
+        fake, _ = _local_pages({url: ("Long", _PAGE_TEXT * 6)})
+        with unittest.mock.patch("brained_search.scrape.extract_page_content", fake):
+            data = await self._call({"urls": [url], "max_chars_per_url": 300})
+
+        page = data["pages"][0]
+        self.assertEqual(len(page["text"]), 300)
+        self.assertTrue(page["truncated"])
+        self.assertGreater(page["chars"], 300)
+
+    async def test_tool_is_read_only_but_reaches_the_network(self):
+        server = create_server(_FakeOrchestrator())
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        annotations = tools["scrape_urls"].annotations
+        self.assertIsNotNone(annotations)
+        self.assertTrue(annotations.readOnlyHint)
+        self.assertFalse(annotations.destructiveHint)
+        self.assertTrue(annotations.openWorldHint)
+        # la page peut changer entre deux appels : pas d'idempotence promise
+        self.assertFalse(annotations.idempotentHint)
+
+    async def test_tool_can_be_selected_alone(self):
+        server = create_server(_FakeOrchestrator(), tools={"scrape_urls"})
+        self.assertEqual(
+            [tool.name for tool in await server.list_tools()], ["scrape_urls"]
+        )
 
 
 def _asgi_request(app, method, path, headers=None, body=b"", query_string=b""):

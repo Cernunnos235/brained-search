@@ -141,14 +141,16 @@ class CategoryRoutingTests(unittest.TestCase):
 
     def test_the_next_engine_indexes_the_filtered_list(self):
         registry = CategorySourceRegistry()
-        # ``it`` = github, stackoverflow, wikipedia : deux anglophones
+        # ``it`` = github, stackoverflow, dblp, wikipedia : deux anglophones, et
+        # les trois premiers sont servis par une **API** (§4.39) — l'instance ne
+        # garde donc que ``wikipedia``, dans toutes les langues
         self.assertEqual(
             [registry.searxng_engines("it", i, "fr") for i in range(2)],
             [["wikipedia"], ["wikipedia"]],
         )
         self.assertEqual(
             [registry.searxng_engines("it", i, "en") for i in range(3)],
-            [["github"], ["stackoverflow"], ["wikipedia"]],
+            [["wikipedia"], ["wikipedia"], ["wikipedia"]],
         )
 
     def test_dispatch_sends_the_filtered_engine_and_the_language(self):

@@ -288,6 +288,64 @@ class JinaCascadeTests(unittest.IsolatedAsyncioTestCase):
                     page_cache=TTLCache(ttl_s=60, prefix="cascade_off"),
                 )
 
+    async def test_a_403_gets_exactly_one_jina_attempt(self):
+        """403 : **un seul** essai tiers, puis l'échec nommé (4.md §8.2)."""
+        calls: list[str] = []
+
+        async def failing_fetch(url, **kwargs):
+            raise scrape.HTTPStatusError(url, 403)
+
+        async def refusing_jina(url, **kwargs):
+            calls.append(url)
+            return None  # le rendu tiers est refusé lui aussi
+
+        with mock.patch.object(scrape, "fetch_page", failing_fetch), mock.patch.object(
+            scrape, "extract_via_jina", refusing_jina
+        ):
+            with self.assertRaises(scrape.HTTPStatusError) as ctx:
+                await scrape.extract_page_content(
+                    "https://example.com/interdit",
+                    page_cache=TTLCache(ttl_s=60, prefix="cascade_403"),
+                )
+        self.assertEqual(calls, ["https://example.com/interdit"], "un seul essai")
+        self.assertEqual(ctx.exception.status, 403)
+        self.assertIn("403", str(ctx.exception))
+
+    async def test_a_403_without_the_fallback_names_its_status(self):
+        """Sans repli, le 403 remonte tel quel : c'est la réserve qui prend la suite."""
+
+        async def failing_fetch(url, **kwargs):
+            raise scrape.HTTPStatusError(url, 403)
+
+        async def fake_jina(url, **kwargs):
+            raise AssertionError("le repli est désactivé")
+
+        with mock.patch.object(scrape, "fetch_page", failing_fetch), mock.patch.object(
+            scrape, "extract_via_jina", fake_jina
+        ):
+            with self.assertRaises(scrape.HTTPStatusError) as ctx:
+                await scrape.extract_page_content(
+                    "https://example.com/interdit",
+                    use_jina_fallback=False,
+                    page_cache=TTLCache(ttl_s=60, prefix="cascade_403_off"),
+                )
+        self.assertEqual(ctx.exception.status, 403)
+
+    async def test_a_403_page_is_named_in_the_scrape_errors(self):
+        """L'erreur d'une page refusée dit son statut (trace de la recherche)."""
+
+        async def failing_fetch(url, **kwargs):
+            raise scrape.HTTPStatusError(url, 403)
+
+        with mock.patch.object(scrape, "fetch_page", failing_fetch):
+            _passages, errors = await scrape.scrape_urls(
+                ["https://example.com/interdit"],
+                use_jina_fallback=False,
+                use_cache=False,
+            )
+        self.assertEqual(len(errors), 1)
+        self.assertIn("403", errors[0]["error"])
+
     async def test_jina_error_stub_is_not_page_content(self):
         """Un corps « Target URL returned error » n'est pas le contenu de la page."""
         body = (

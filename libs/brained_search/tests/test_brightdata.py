@@ -452,95 +452,53 @@ class KeywordSetPathTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("brightdata", trace.providers)
 
 
-class ChineseGroupFallbackTests(unittest.IsolatedAsyncioTestCase):
-    """Consigne MCP + repli sel_LLM : l'ensemble chinois manquant est écrit (§4.25)."""
+class NoAutomaticChineseGroupTests(unittest.IsolatedAsyncioTestCase):
+    """Le canal Baidu ne sert que les groupes explicitement demandés (§4.25)."""
 
-    def _request(self, profile="balanced", *queries):
+    def _request(self, *queries):
         return SearchRequest(
             brief="Comprendre la décohérence des qubits supraconducteurs",
             keyword_sets=[group.keywords for group in queries],
             web_queries=list(queries),
             sources=["web"],
-            profile=profile,
+            profile="balanced",
         )
 
-    def _orchestrator(self, llm2_output='{"queries": ["量子退相干", "超导量子比特"]}'):
-        config = BrainedSearchConfig(search_provider=_SilentSearx(), langsearch_enabled=False)
-        orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
-        orchestrator.resolve_llm2 = lambda *args, **kwargs: (
-            lambda prompt, **kw: llm2_output
+    async def _retrieved_request(self, request):
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(
+            BrainedSearchConfig(search_provider=_SilentSearx(), langsearch_enabled=False)
         )
-        return orchestrator
+        settings = bs_orch.effective_settings(
+            request, PROFILES["balanced"], orchestrator.config
+        )
+        captured = {}
 
-    async def test_a_missing_chinese_group_is_asked_of_llm2(self):
-        orchestrator = self._orchestrator()
+        async def _capture(req, _settings, _trace, _remaining):
+            captured["request"] = req
+            return [], []
+
+        with mock.patch.object(orchestrator, "_run_grouped_web", _capture):
+            await orchestrator._retrieve(request, settings, Trace(), [], lambda: 60)
+        return captured["request"]
+
+    async def test_a_latin_group_is_not_complemented_by_a_chinese_one(self):
         request = self._request(
-            "balanced",
-            WebQuery(keywords=["decoherence"], language="en", category="physics"),
+            WebQuery(keywords=["decoherence"], language="en", category="physics")
         )
-        settings = bs_orch.effective_settings(request, PROFILES["balanced"], orchestrator.config)
-        trace = Trace()
-        updated = await orchestrator._with_chinese_group(request, settings, trace, lambda: 60)
-        self.assertEqual(len(updated.web_queries), 2)
-        added = updated.web_queries[-1]
-        self.assertEqual(added.language, "zh-Hans")
-        self.assertEqual(added.category, "physics")
-        self.assertEqual(added.keywords, ["量子退相干", "超导量子比特"])
-        self.assertTrue(is_baidu_group(added))
-        self.assertTrue(any("brightdata" in q for q in trace.queries))
+        retrieved = await self._retrieved_request(request)
+        self.assertEqual(len(retrieved.web_queries), 1)
+        self.assertEqual(retrieved.web_queries[0].language, "en")
+        self.assertEqual(retrieved.web_queries[0].keywords, ["decoherence"])
 
-    async def test_fast_search_is_never_slowed_down(self):
-        orchestrator = self._orchestrator()
+    async def test_an_explicit_chinese_group_is_kept(self):
         request = self._request(
-            "fast",
-            WebQuery(keywords=["decoherence"], language="en", category="physics"),
-        )
-        settings = bs_orch.effective_settings(request, PROFILES["fast"], orchestrator.config)
-        trace = Trace()
-        updated = await orchestrator._with_chinese_group(request, settings, trace, lambda: 20)
-        self.assertEqual(len(updated.web_queries), 1)
-        self.assertEqual(trace.queries, [])
-
-    async def test_a_latin_answer_from_llm2_is_discarded(self):
-        orchestrator = self._orchestrator('{"queries": ["quantum decoherence"]}')
-        request = self._request(
-            "balanced",
-            WebQuery(keywords=["decoherence"], language="en", category="physics"),
-        )
-        settings = bs_orch.effective_settings(request, PROFILES["balanced"], orchestrator.config)
-        updated = await orchestrator._with_chinese_group(request, settings, Trace(), lambda: 60)
-        self.assertEqual(len(updated.web_queries), 1)
-
-    async def test_an_existing_chinese_group_costs_no_llm_call(self):
-        calls: list = []
-        orchestrator = self._orchestrator()
-        orchestrator.resolve_llm2 = lambda *args, **kwargs: (
-            lambda prompt, **kw: calls.append(prompt) or '{"queries": ["量子退相干"]}'
-        )
-        request = self._request(
-            "balanced",
             WebQuery(keywords=["decoherence"], language="en", category="physics"),
             WebQuery(keywords=["量子退相干"], language="zh-Hans", category="physics"),
         )
-        settings = bs_orch.effective_settings(request, PROFILES["balanced"], orchestrator.config)
-        updated = await orchestrator._with_chinese_group(request, settings, Trace(), lambda: 60)
-        self.assertEqual(len(updated.web_queries), 2)
-        self.assertEqual(calls, [])
-
-    async def test_a_category_without_chinese_interest_costs_no_llm_call(self):
-        calls: list = []
-        orchestrator = self._orchestrator()
-        orchestrator.resolve_llm2 = lambda *args, **kwargs: (
-            lambda prompt, **kw: calls.append(prompt) or '{"queries": ["量子退相干"]}'
-        )
-        request = self._request(
-            "balanced",
-            WebQuery(keywords=["elections"], language="en", category="news"),
-        )
-        settings = bs_orch.effective_settings(request, PROFILES["balanced"], orchestrator.config)
-        updated = await orchestrator._with_chinese_group(request, settings, Trace(), lambda: 60)
-        self.assertEqual(len(updated.web_queries), 1)
-        self.assertEqual(calls, [])
+        retrieved = await self._retrieved_request(request)
+        self.assertEqual(len(retrieved.web_queries), 2)
+        self.assertEqual(retrieved.web_queries[-1].language, "zh-Hans")
+        self.assertEqual(retrieved.web_queries[-1].keywords, ["量子退相干"])
 
 
 def test_chinese_detection_needs_both_category_and_language():

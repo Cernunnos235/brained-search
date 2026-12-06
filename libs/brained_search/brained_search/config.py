@@ -66,6 +66,13 @@ _SHARED_ENV_NAMES = frozenset(
         "OPENALEX_API_KEY",
         # Idem pour Semantic Scholar, dont la clé se crée sur son propre site.
         "SEMANTIC_SCHOLAR_API_KEY",
+        # Keenable, Stack Exchange et GitHub sont des services tiers dont la
+        # clé (facultative) se crée sur leur site : documentée sans préfixe,
+        # comme celles de LangSearch et Decodo. ``BRAINED_*`` reste prioritaire.
+        "KEENABLE",
+        "KEENABLE_API_KEY",
+        "STACKEXCHANGE_API_KEY",
+        "GITHUB_TOKEN",
     }
 )
 
@@ -153,9 +160,9 @@ DEFAULT_LLM_ATTEMPT_TIMEOUT_S = 45.0
 # les extraits bruts), ``max_keyword_sets`` borne les ensembles de mots-clés de
 # l'interface et du chat comme le fait chaque outil.
 #
-# ``max_passages_per_url`` vaut 7 pour les trois profils ; délais globaux : 29,
-# 75 et 135 s (le budget client du MCP pour ``fast_search``, un budget plus
-# large pour les deux outils qui produisent une synthèse).
+# ``max_passages_per_url`` vaut 4 / 6 / 7 selon le profil (fast, balanced,
+# extended) ; délais globaux : 29, 75 et 135 s (le budget client du MCP pour
+# ``fast_search``, un budget plus large pour les deux outils qui synthétisent).
 #
 # ``stage_caps`` plafonne **chaque étape** du pipeline, en secondes
 # (``orchestrator._stage_budget``). Sans plafond, la première étape lente
@@ -163,10 +170,15 @@ DEFAULT_LLM_ATTEMPT_TIMEOUT_S = 45.0
 # mangeaient ainsi la deadline de ``fast_search``, la présélection puis le
 # scraping ne recevaient plus rien et la recherche rendait **zéro** passage,
 # à l'échéance, justement quand le client coupait. Les trois étapes de ``fast``
-# (recherche Web 10,5 s, présélection sel_LLM 7,5 s, scraping 10 s) tiennent en
+# (recherche Web 9,5 s, présélection sel_LLM 5,5 s, scraping 13 s) tiennent en
 # 28 s, laissant 1 s de la deadline à la fusion et au reranking : la réponse
 # part avant les 30 s que coupent la plupart des chatbots, avec une seconde de
-# marge pour la sérialisation et le transport.
+# marge pour la sérialisation et le transport. Le scraping reçoit le plus gros
+# (13 s) parce qu'il porte la robustesse de la lecture : c'est lui qui relance
+# les pages de réserve quand une page est refusée (4.md §8.2) ; la présélection
+# est la seule étape qu'un repli par règles remplace sans perte, elle perd donc
+# 2 s quand la recherche Web n'en perd qu'une (son délai client de 8,5 s plus
+# 0,7 s de backoff tient dans 9,5 s).
 #
 # ``stage_share`` fait le même travail en **parts de la deadline**
 # (``balanced`` et ``extended``), pour une raison mesurée : sans plafond, l'étape ``web`` d'une
@@ -178,29 +190,31 @@ DEFAULT_LLM_ATTEMPT_TIMEOUT_S = 45.0
 # 59 s à 135 s), pour une synthèse mesurée entre 10 et 31 s selon le modèle.
 PROFILES: dict[str, dict] = {
     "fast": {
-        "results_per_query": 25,
-        "max_urls": 4,
+        "results_per_query": 24,
+        "max_urls": 8,
+        "reserve_urls": 4,
         "rag_top_k": 15,
-        "max_passages": 28,
-        "max_tokens": 45_000,
+        "max_passages": 26,
+        "max_tokens": 42_000,
         "deadline_s": 29.0,
-        "max_passages_per_url": 7,
+        "max_passages_per_url": 4,
         "use_llm2": True,
         "query_variants": 0,
         "second_pass": False,
         "synthesize": False,
         "max_keyword_sets": 3,
-        "stage_caps": {"search": 10.5, "select": 7.5, "scrape": 10.0},
+        "stage_caps": {"search": 9.5, "select": 5.5, "scrape": 13.0},
         "locks": {"query_variants": 0, "second_pass": False},
     },
     "balanced": {
-        "results_per_query": 20,
+        "results_per_query": 24,
         "max_urls": 8,
+        "reserve_urls": 4,
         "rag_top_k": 15,
         "max_passages": 40,
         "max_tokens": 60_000,
         "deadline_s": 75.0,
-        "max_passages_per_url": 7,
+        "max_passages_per_url": 6,
         "use_llm2": True,
         "query_variants": 0,
         "second_pass": False,
@@ -212,9 +226,10 @@ PROFILES: dict[str, dict] = {
     },
     "extended": {
         "results_per_query": 30,
-        "max_urls": 15,
-        "rag_top_k": 25,
-        "max_passages": 80,
+        "max_urls": 10,
+        "reserve_urls": 6,
+        "rag_top_k": 27,
+        "max_passages": 70,
         "max_tokens": 120_000,
         "deadline_s": 135.0,
         "max_passages_per_url": 7,
@@ -291,6 +306,7 @@ PROFILE_OVERRIDE_KEYS: dict[str, tuple[str, float, float]] = {
     "deadline_s": ("float", 5.0, 600.0),
     "results_per_query": ("int", 1, 100),
     "max_urls": ("int", 1, 50),
+    "reserve_urls": ("int", 0, 20),
     "rag_top_k": ("int", 1, 100),
     "max_passages": ("int", 1, 200),
     "max_tokens": ("int", 1_000, 1_000_000),
@@ -314,8 +330,8 @@ def apply_profile_overrides(overrides: dict) -> list[str]:
     d'accepter un réglage qui casserait le pipeline (une deadline nulle, un
     plafond de passages négatif…).
 
-    Idempotent : appliquer deux fois le même dictionnaire ne change rien de
-    plus. C'est ce que fait l'app ktem avec le fichier ``profiles.json``
+    Idempotent : appliquer deux fois le même dictionnaire ne change rien.
+    C'est ce que fait l'app ktem avec le fichier ``profiles.json``
     (au démarrage, puis après chaque enregistrement depuis la GUI).
     """
     rejected: list[str] = []
@@ -369,6 +385,14 @@ DEFAULT_SEARXNG_CATEGORIES = ("general",)
 # Point d'entrée de l'API LangSearch (second fournisseur Web).
 DEFAULT_LANGSEARCH_URL = "https://api.langsearch.com/v1/web-search"
 
+# API AnySearch (https://www.anysearch.com/docs/api-endpoints) : trois
+# endpoints (recherche, découverte des capacités, extraction), un quota gratuit
+# de **1 000 recherches par jour**, sans arbitrage local — le fournisseur sert
+# donc tous les ensembles de mots-clés. La clé, gratuite, est **requise** :
+# sans elle l'API ne rend que quelques requêtes anonymes par adresse IP avant
+# de répondre ``402``. Elle n'est jamais journalisée.
+DEFAULT_ANYSEARCH_URL = "https://api.anysearch.com/v1/search"
+
 # API OpenAlex (https://docs.openalex.org) : l'index scientifique gratuit et
 # **sans clé** des catégories de :data:`brained_search.categories` qui citent
 # ``openalex``. Aucun quota à arbitrer : le fournisseur ne demande que l'adresse
@@ -381,6 +405,25 @@ DEFAULT_OPENALEX_URL = "https://api.openalex.org/works"
 # Clé facultative (elle relève la limite et isole de la file partagée) ; sans
 # elle, la file publique répond très souvent ``429``.
 DEFAULT_SEMANTIC_SCHOLAR_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
+
+# APIs bibliographiques ajoutées après OpenAlex et Semantic Scholar (4.md
+# §4.38) : toutes **gratuites et sans clé**, donc sans quota à arbitrer — un
+# simple interrupteur et, pour Crossref et Unpaywall, une adresse de contact
+# facultative (la « file polie » du fournisseur).
+#: HAL (https://api.archives-ouvertes.fr/docs) : l'archive ouverte française,
+#: API Solr (``q``, ``fq``, ``fl``, ``rows``).
+DEFAULT_HAL_URL = "https://api.archives-ouvertes.fr/search/"
+#: arXiv (https://info.arxiv.org/help/api) : les préprints, réponse **Atom**.
+DEFAULT_ARXIV_URL = "https://export.arxiv.org/api/query"
+#: Crossref (https://api.crossref.org) : les DOI et leurs métadonnées.
+DEFAULT_CROSSREF_URL = "https://api.crossref.org/works"
+#: DBLP (https://dblp.org/faq/How+to+use+the+dblp+search+API.html) : la
+#: bibliographie de l'informatique.
+DEFAULT_DBLP_URL = "https://dblp.org/search/publ/api"
+#: Unpaywall (https://unpaywall.org/products/api) : le lien **libre** d'un DOI.
+#: Ce n'est pas un moteur de recherche mais un résolveur : il remplace l'URL
+#: d'un DOI par celle de l'article en accès libre, avant le scraping.
+DEFAULT_UNPAYWALL_URL = "https://api.unpaywall.org/v2"
 
 # API SERP de Bright Data (https://api.brightdata.com/request) : depuis le
 # §4.26 elle ne sert plus que **Baidu**, c'est-à-dire le canal chinois (§4.25) —
@@ -406,6 +449,40 @@ DEFAULT_DECODO_LOCALE = "en"
 # fournisseur du créneau ne doit pas rendre l'ensemble muet (§4.23).
 DEFAULT_REEFAPI_URL = "https://api.reefapi.com"
 DEFAULT_REEFAPI_ENGINE = "bing"
+
+# API « search » de Keenable (https://docs.keenable.ai/api-reference/search.md) :
+# un index Web sémantique qui rend des pages classées avec leur extrait. Il
+# occupe le **créneau à quota** comme Decodo, mais il est le seul à fonctionner
+# **sans rien configurer** : sans clé, le chemin ``/public`` est gratuit et
+# limité par adresse IP (l'appel doit alors nommer l'application dans
+# ``X-Keenable-Title``) ; avec une clé, chaque appel réussi est facturé au
+# crédit. C'est le réglage ``light`` / ``frequent`` de §4.24 qui décide de sa
+# fréquence, comme pour les autres fournisseurs du créneau.
+DEFAULT_KEENABLE_URL = "https://api.keenable.ai/v1/search"
+DEFAULT_KEENABLE_PUBLIC_URL = "https://api.keenable.ai/v1/search/public"
+#: Mode de recherche : ``pro`` (récupération plus profonde, meilleur classement)
+#: ou ``realtime`` (le plus rapide). ``realtime`` par défaut : l'appel part dans
+#: un budget d'étape de 9,5 à 30 s, et l'extrait suffit à présélectionner.
+DEFAULT_KEENABLE_MODE = "realtime"
+
+# API Stack Exchange (https://api.stackexchange.com/docs) : les questions d'un
+# site du réseau — Stack Overflow pour l'informatique. Gratuite et sans clé
+# (300 requêtes par jour et par adresse IP) ; une clé donne un quota propre.
+DEFAULT_STACKEXCHANGE_URL = "https://api.stackexchange.com/2.3/search/advanced"
+
+# API de recherche GitHub (https://docs.github.com/rest/search) : les dépôts
+# publics qui répondent à un sujet de code. Gratuite ; un jeton personnel
+# relève la limite de 10 à 30 requêtes par minute.
+DEFAULT_GITHUB_URL = "https://api.github.com/search/repositories"
+
+# API HN Algolia (https://hn.algolia.com/api) : les histoires de Hacker News,
+# sans clé ni quota annoncé. Aucun moteur SearXNG ne porte ce nom.
+DEFAULT_HACKERNEWS_URL = "https://hn.algolia.com/api/v1/search"
+
+# API DOC 2.0 de GDELT (https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/) :
+# la presse mondiale en ligne, plus de 65 langues. Gratuite, sans clé ; GDELT
+# demande **un appel toutes les 5 secondes au plus**.
+DEFAULT_GDELT_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 
 # SerpApi (https://serpapi.com) : **conservé mais hors routage** depuis le
 # §4.26. Il assurait le canal chinois (moteur ``baidu``) ; Bright Data le
@@ -548,6 +625,36 @@ class BrainedSearchConfig:
     langsearch_text_max_chars: int = field(
         default_factory=lambda: _env_int("LANGSEARCH_TEXT_MAX_CHARS", 0)
     )
+    # --- AnySearch : fournisseur Web à **17 domaines** ---
+    # Quota gratuit de 1 000 recherches par jour, traité comme **illimité**
+    # (comme LangSearch) : il est donc interrogé sur **tous** les ensembles de
+    # mots-clés, sans créneau ni compteur. Sans clé, il est ignoré (l'API ne
+    # rend que quelques requêtes anonymes par IP avant un ``402``).
+    anysearch_enabled: bool = field(
+        default_factory=lambda: _env_bool("ANYSEARCH_ENABLED", True)
+    )
+    anysearch_api_key: str = field(
+        default_factory=lambda: _env_str("ANYSEARCH_API_KEY")
+    )
+    anysearch_url: str = field(
+        default_factory=lambda: _env_str("ANYSEARCH_URL", DEFAULT_ANYSEARCH_URL)
+    )
+    # même ordre de grandeur que les autres fournisseurs : l'appel part en
+    # parallèle, un délai plus long ne servirait qu'à retarder la fusion
+    anysearch_timeout_s: float = field(
+        default_factory=lambda: _env_float("ANYSEARCH_TIMEOUT_S", 10.0)
+    )
+    anysearch_max_retries: int = field(
+        default_factory=lambda: _env_int("ANYSEARCH_MAX_RETRIES", 1)
+    )
+    #: Résultats demandés par requête ; 0 = ceux de la requête
+    #: (``results_per_query``). L'API borne à 10 (au-delà : 400).
+    anysearch_max_results: int = field(
+        default_factory=lambda: _env_int("ANYSEARCH_MAX_RESULTS", 0)
+    )
+    #: Zone de l'index : ``cn`` ou ``intl``. Vide = déduite de l'ensemble
+    #: (chinois → cn, sinon intl).
+    anysearch_zone: str = field(default_factory=lambda: _env_str("ANYSEARCH_ZONE"))
     # --- OpenAlex : l'index scientifique, gratuit et sans clé (§4.35) ---
     # Il sert les catégories dont la liste de sources cite ``openalex``
     # (``academic``, ``ai``, ``astronomy``, ``chemistry``, ``economy``,
@@ -607,6 +714,201 @@ class BrainedSearchConfig:
     # la même source entre-temps (§4.36).
     semantic_scholar_cooldown_s: float = field(
         default_factory=lambda: _env_float("SEMANTIC_SCHOLAR_COOLDOWN_S", 900.0)
+    )
+    # --- HAL, arXiv, Crossref, DBLP : quatre index de plus (4.md §4.38) ---
+    # Même règle qu'OpenAlex (§4.35) : un nom de source cité par la liste d'une
+    # catégorie (``hal``, ``arxiv``, ``crossref``, ``dblp``) est servi par l'API
+    # elle-même, qui remplace le moteur SearXNG homonyme — sauf pour ``hal`` et
+    # ``dblp``, qui n'ont pas de moteur d'instance et sont donc servis seuls.
+    # Gratuits et sans clé, ils n'ont rien à arbitrer : un interrupteur chacun.
+    hal_enabled: bool = field(default_factory=lambda: _env_bool("HAL_ENABLED", True))
+    hal_url: str = field(default_factory=lambda: _env_str("HAL_URL", DEFAULT_HAL_URL))
+    # même ordre de grandeur que les autres fournisseurs : l'appel part en
+    # parallèle, un délai plus long ne servirait qu'à retarder la fusion
+    hal_timeout_s: float = field(
+        default_factory=lambda: _env_float("HAL_TIMEOUT_S", 10.0)
+    )
+    hal_max_retries: int = field(
+        default_factory=lambda: _env_int("HAL_MAX_RETRIES", 1)
+    )
+    arxiv_enabled: bool = field(
+        default_factory=lambda: _env_bool("ARXIV_ENABLED", True)
+    )
+    arxiv_url: str = field(
+        default_factory=lambda: _env_str("ARXIV_URL", DEFAULT_ARXIV_URL)
+    )
+    arxiv_timeout_s: float = field(
+        default_factory=lambda: _env_float("ARXIV_TIMEOUT_S", 10.0)
+    )
+    arxiv_max_retries: int = field(
+        default_factory=lambda: _env_int("ARXIV_MAX_RETRIES", 1)
+    )
+    crossref_enabled: bool = field(
+        default_factory=lambda: _env_bool("CROSSREF_ENABLED", True)
+    )
+    # Adresse de contact de la « file polie » : facultative, ni secrète ni
+    # obligatoire. À défaut, celle d'OpenAlex sert (une seule adresse à régler).
+    crossref_mailto: str = field(
+        default_factory=lambda: _env_str("CROSSREF_MAILTO")
+        or _env_str("OPENALEX_MAILTO")
+    )
+    crossref_url: str = field(
+        default_factory=lambda: _env_str("CROSSREF_URL", DEFAULT_CROSSREF_URL)
+    )
+    crossref_timeout_s: float = field(
+        default_factory=lambda: _env_float("CROSSREF_TIMEOUT_S", 10.0)
+    )
+    crossref_max_retries: int = field(
+        default_factory=lambda: _env_int("CROSSREF_MAX_RETRIES", 1)
+    )
+    dblp_enabled: bool = field(
+        default_factory=lambda: _env_bool("DBLP_ENABLED", True)
+    )
+    dblp_url: str = field(default_factory=lambda: _env_str("DBLP_URL", DEFAULT_DBLP_URL))
+    dblp_timeout_s: float = field(
+        default_factory=lambda: _env_float("DBLP_TIMEOUT_S", 10.0)
+    )
+    # DBLP demande une requête par seconde au plus : aucune reprise n'est
+    # ajoutée par défaut (elle ne ferait qu'insister).
+    dblp_max_retries: int = field(
+        default_factory=lambda: _env_int("DBLP_MAX_RETRIES", 0)
+    )
+    # --- Unpaywall : le lien libre d'un DOI (4.md §4.38) ---
+    # Ce n'est pas un moteur mais un **résolveur** : il remplace l'URL d'un DOI
+    # (``doi.org/…``, souvent un péage) par celle de l'article en accès libre,
+    # avant le scraping. L'API exige une adresse de contact : sans elle, le
+    # résolveur n'est pas construit et la recherche n'en sait rien.
+    unpaywall_enabled: bool = field(
+        default_factory=lambda: _env_bool("UNPAYWALL_ENABLED", True)
+    )
+    unpaywall_email: str = field(
+        default_factory=lambda: _env_str("UNPAYWALL_EMAIL")
+        or _env_str("OPENALEX_MAILTO")
+    )
+    unpaywall_url: str = field(
+        default_factory=lambda: _env_str("UNPAYWALL_URL", DEFAULT_UNPAYWALL_URL)
+    )
+    unpaywall_timeout_s: float = field(
+        default_factory=lambda: _env_float("UNPAYWALL_TIMEOUT_S", 5.0)
+    )
+    unpaywall_max_retries: int = field(
+        default_factory=lambda: _env_int("UNPAYWALL_MAX_RETRIES", 0)
+    )
+    #: Nombre de DOI résolus par recherche (un appel réseau chacun).
+    unpaywall_max_dois: int = field(
+        default_factory=lambda: _env_int("UNPAYWALL_MAX_DOIS", 5)
+    )
+    # --- Keenable : l'index Web du créneau à quota, gratuit sans clé ---
+    # Il occupe le créneau des fournisseurs à quota (``paid_web_providers``),
+    # après Decodo et ReefAPI : il sert le premier ensemble quand aucun des deux
+    # n'a de clé, et il relaie leurs pannes. Sans clé, l'appel passe par le
+    # chemin public (/v1/search/public) et ne coûte rien ; avec une clé, chaque
+    # appel réussi est facturé au crédit. La fréquence est celle du réglage
+    # ``quota_mode`` (§4.24), comme pour les autres fournisseurs du créneau.
+    keenable_enabled: bool = field(
+        default_factory=lambda: _env_bool("KEENABLE_ENABLED", True)
+    )
+    #: Clé facultative (https://docs.keenable.ai/auth.md). Jamais journalisée.
+    keenable_api_key: str = field(
+        default_factory=lambda: _env_str("KEENABLE_API_KEY")
+        or _env_str("KEENABLE")
+    )
+    keenable_url: str = field(
+        default_factory=lambda: _env_str("KEENABLE_URL", DEFAULT_KEENABLE_URL)
+    )
+    keenable_public_url: str = field(
+        default_factory=lambda: _env_str(
+            "KEENABLE_PUBLIC_URL", DEFAULT_KEENABLE_PUBLIC_URL
+        )
+    )
+    #: Nom de l'application, exigé par le chemin public (``X-Keenable-Title``).
+    keenable_title: str = field(
+        default_factory=lambda: _env_str("KEENABLE_TITLE", "Brained Search")
+    )
+    #: ``pro`` ou ``realtime`` (une valeur inconnue retombe sur ``realtime``).
+    keenable_mode: str = field(
+        default_factory=lambda: _env_str("KEENABLE_MODE", DEFAULT_KEENABLE_MODE)
+    )
+    keenable_timeout_s: float = field(
+        default_factory=lambda: _env_float("KEENABLE_TIMEOUT_S", 10.0)
+    )
+    keenable_max_retries: int = field(
+        default_factory=lambda: _env_int("KEENABLE_MAX_RETRIES", 1)
+    )
+    # --- Stack Exchange, GitHub, HN Algolia, GDELT : quatre API gratuites ---
+    # Même règle que les index bibliographiques (§4.35, §4.38) : un nom cité par
+    # la liste de sources d'une catégorie (``stackoverflow``, ``github``,
+    # ``hackernews``, ``gdelt``) est servi par l'API elle-même. Gratuites, elles
+    # ne prennent aucun créneau : un interrupteur chacune.
+    stackexchange_enabled: bool = field(
+        default_factory=lambda: _env_bool("STACKEXCHANGE_ENABLED", True)
+    )
+    #: Site du réseau interrogé : ``stackoverflow`` par défaut (les autres —
+    #: ``serverfault``, ``superuser``, ``askubuntu``… — se règlent ici).
+    stackexchange_site: str = field(
+        default_factory=lambda: _env_str("STACKEXCHANGE_SITE", "stackoverflow")
+    )
+    #: Clé facultative : elle donne un quota propre au lieu des 300 requêtes
+    #: par jour et par adresse IP. Jamais journalisée.
+    stackexchange_api_key: str = field(
+        default_factory=lambda: _env_str("STACKEXCHANGE_API_KEY")
+    )
+    stackexchange_url: str = field(
+        default_factory=lambda: _env_str(
+            "STACKEXCHANGE_URL", DEFAULT_STACKEXCHANGE_URL
+        )
+    )
+    stackexchange_timeout_s: float = field(
+        default_factory=lambda: _env_float("STACKEXCHANGE_TIMEOUT_S", 10.0)
+    )
+    stackexchange_max_retries: int = field(
+        default_factory=lambda: _env_int("STACKEXCHANGE_MAX_RETRIES", 1)
+    )
+    #: Veille appliquée quand l'API signale un quota épuisé sans ``backoff`` :
+    #: insister sur un quota à zéro ne rend pas la main plus vite.
+    stackexchange_cooldown_s: float = field(
+        default_factory=lambda: _env_float("STACKEXCHANGE_COOLDOWN_S", 900.0)
+    )
+    github_enabled: bool = field(
+        default_factory=lambda: _env_bool("GITHUB_ENABLED", True)
+    )
+    #: Jeton personnel facultatif : 30 requêtes par minute au lieu de 10.
+    #: Jamais journalisé.
+    github_token: str = field(default_factory=lambda: _env_str("GITHUB_TOKEN"))
+    github_url: str = field(
+        default_factory=lambda: _env_str("GITHUB_URL", DEFAULT_GITHUB_URL)
+    )
+    github_timeout_s: float = field(
+        default_factory=lambda: _env_float("GITHUB_TIMEOUT_S", 10.0)
+    )
+    github_max_retries: int = field(
+        default_factory=lambda: _env_int("GITHUB_MAX_RETRIES", 1)
+    )
+    hackernews_enabled: bool = field(
+        default_factory=lambda: _env_bool("HACKERNEWS_ENABLED", True)
+    )
+    hackernews_url: str = field(
+        default_factory=lambda: _env_str("HACKERNEWS_URL", DEFAULT_HACKERNEWS_URL)
+    )
+    hackernews_timeout_s: float = field(
+        default_factory=lambda: _env_float("HACKERNEWS_TIMEOUT_S", 10.0)
+    )
+    hackernews_max_retries: int = field(
+        default_factory=lambda: _env_int("HACKERNEWS_MAX_RETRIES", 1)
+    )
+    gdelt_enabled: bool = field(default_factory=lambda: _env_bool("GDELT_ENABLED", True))
+    gdelt_url: str = field(
+        default_factory=lambda: _env_str("GDELT_URL", DEFAULT_GDELT_URL)
+    )
+    gdelt_timeout_s: float = field(
+        default_factory=lambda: _env_float("GDELT_TIMEOUT_S", 10.0)
+    )
+    gdelt_max_retries: int = field(
+        default_factory=lambda: _env_int("GDELT_MAX_RETRIES", 1)
+    )
+    #: Espacement minimal entre deux appels GDELT (l'API demande 5 s).
+    gdelt_min_interval_s: float = field(
+        default_factory=lambda: _env_float("GDELT_MIN_INTERVAL_S", 5.0)
     )
     # --- Usage des fournisseurs à quota : ``light`` ou ``frequent`` ---
     # Seul réglage du quota, sans compteur (voir 4.md §4.24) :
@@ -791,9 +1093,11 @@ class BrainedSearchConfig:
     llm_resolver: Optional[
         Callable[..., Optional[Callable[[str], str]]]
     ] = None
-    # juge sémantique des affirmations : (affirmation, passage) -> True (supportée),
-    # False (réfutée) ou None (indéterminé). sel_LLM convient (petit modèle).
-    claim_verifier: Optional[Callable[[str, str], Optional[bool]]] = None
+    # juge sémantique des affirmations : prompt -> réponse brute, interprétée
+    # par ``citations.parse_verifier_verdict``. sel_LLM convient (petit modèle).
+    # Le prompt est construit par l'orchestrateur (``build_verifier_prompt``) :
+    # le juge n'a donc qu'une entrée, comme les autres LLM de la cascade.
+    claim_verifier: Optional[Callable[[str], str]] = None
     search_provider: Any = None  # SearchProvider, construit si None
     rag_backend: Any = None  # RAGBackend
     reranker: Optional[Callable[[str, list], list]] = None

@@ -52,6 +52,7 @@ class FakeOrchestrator:
         self.config = SimpleNamespace(
             plan_timeout_s=45.0,
             langsearch_api_key="",
+            anysearch_api_key="",
             decodo_api_key="",
             brightdata_api_key="",
             brightdata_zone="",
@@ -121,10 +122,17 @@ def kwargs(**overrides):
         langsearch_text=False,
         langsearch_text_chars=5000,
         langsearch_timeout=10,
+        anysearch_enabled=True,
+        anysearch_api_key="",
         quota_mode="light",
         decodo_enabled=True,
         decodo_api_key="",
         decodo_timeout=10,
+        # Keenable occupe le même créneau à quota (§4.39) : désactivé ici pour
+        # que ces tests ne dépendent pas de son appel
+        keenable_enabled=False,
+        keenable_api_key="",
+        keenable_timeout=10,
         brightdata_enabled=True,
         brightdata_api_key="",
         brightdata_zone="",
@@ -315,6 +323,8 @@ def test_langsearch_options_reach_the_request(page):
         langsearch_text=True,
         langsearch_text_chars=2500,
         langsearch_timeout=8,
+        anysearch_enabled=True,
+        anysearch_api_key="",
     )
 
     options = orchestrator.requests[0].options

@@ -51,6 +51,29 @@ class RefusedURLError(ValueError):
     """
 
 
+class HTTPStatusError(ValueError):
+    """Réponse HTTP en erreur (``status >= 400``) pour une page.
+
+    Porte le statut, parce que la politique ne peut pas être la même pour
+    toutes les erreurs : un ``403``/``401``/``429`` n'est pas une page absente
+    mais un **refus** — le rendu tiers (Jina) y a une chance, une seule, et
+    s'il échoue c'est la page suivante de la réserve qui est lue (4.md §8.2).
+    Les autres erreurs gardent le message lisible qui les nomme (``HTTP 404
+    pour https://…``), sans quoi la trace ne disait pas pourquoi une page
+    manquait.
+    """
+
+    def __init__(self, url: str, status: int):
+        super().__init__(f"HTTP {status} pour {url}")
+        self.url = url
+        self.status = int(status)
+
+
+#: Statuts qui sont un **refus** et non une page absente : le rendu tiers y a
+#: une chance (une seule), et sans lui la page suivante de la réserve est lue.
+JINA_REFUSAL_STATUSES = frozenset({401, 403, 429})
+
+
 # Résolution DNS : une recherche web déclenche 10 à 15 fetch (+ redirections),
 # souvent sur les mêmes domaines. Le résultat est mémorisé (succès comme échec),
 # avec la liste des IP validées : une seule résolution par hôte et par fenêtre.
@@ -544,7 +567,7 @@ async def fetch_page(
                 current = normalize_url(urljoin(current, location))
                 continue
             if resp.status >= 400:
-                raise ValueError(f"HTTP {resp.status} pour {current}")
+                raise HTTPStatusError(current, resp.status)
             ctype = _header(resp, "content-type") or ""
             if "html" not in ctype and "text" not in ctype and "xml" not in ctype:
                 raise ValueError(f"type de contenu non supporté: {ctype}")
@@ -697,6 +720,11 @@ async def extract_page_content(
     robots.txt, IP non publique) : envoyer la page à un tiers contournerait la
     décision au lieu de la rattraper.
 
+    Un refus (``401``/``403``/``429``) suit la même règle avec une garantie de
+    plus : **un seul** essai tiers, jamais de nouvelle tentative sur la même
+    page. S'il ne rend rien, l'erreur remonte (le statut y est conservé) et
+    l'appelant lit la page suivante de la réserve (4.md §8.2).
+
     La clé de cache inclut le mode de récupération : ``respect_robots`` et le
     repli Jina changent le contenu obtenu, donc une page mise en cache sans
     robots.txt ne doit pas être resservie à une requête qui l'exige.
@@ -736,10 +764,19 @@ async def extract_page_content(
     except Exception as e:
         # page inaccessible : le repli Jina n'était tenté que sur une page
         # *courte*, donc un 403, un 404, un délai de lecture ou un PDF perdait
-        # la page alors qu'un rendu tiers pouvait la fournir
+        # la page alors qu'un rendu tiers pouvait la fournir.
+        # Politique (4.md §8.2) : **un seul** essai tiers, quel que soit
+        # l'échec — un 403 compris, qui est un refus et non une page absente.
+        # S'il ne rend rien, l'erreur remonte et l'appelant lit la page
+        # suivante de la réserve au lieu de réessayer celle-ci.
+        status = getattr(e, "status", None)
         if not use_jina_fallback:
+            if status in JINA_REFUSAL_STATUSES:
+                raise HTTPStatusError(url, status) from e
             raise
-        logger.info("téléchargement de %s en échec (%s), repli Jina", url, e)
+        logger.info(
+            "lecture de %s en échec (%s), un seul essai via Jina Reader", url, e
+        )
         jina = await extract_via_jina(
             url, jina_base=jina_base,
             jina_api_key=jina_api_key, timeout_s=timeout_s * 2,

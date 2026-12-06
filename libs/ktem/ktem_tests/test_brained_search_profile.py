@@ -51,13 +51,13 @@ def test_the_radio_offers_the_three_tool_names():
 def test_fast_search_presets_match_the_tool():
     updates = _limits("fast_search")
     fast = PROFILES["fast"]
-    assert updates[MAX_URLS]["value"] == fast["max_urls"] == 4
-    assert updates[MAX_PASSAGES]["value"] == fast["max_passages"] == 28
-    assert updates[MAX_TOKENS]["value"] == fast["max_tokens"] == 45_000
+    assert updates[MAX_URLS]["value"] == fast["max_urls"] == 8
+    assert updates[MAX_PASSAGES]["value"] == fast["max_passages"] == 26
+    assert updates[MAX_TOKENS]["value"] == fast["max_tokens"] == 42_000
     assert updates[DEADLINE]["value"] == fast["deadline_s"] == 29.0
-    assert updates[RESULTS]["value"] == fast["results_per_query"] == 25
+    assert updates[RESULTS]["value"] == fast["results_per_query"] == 24
     assert updates[RAG_TOP_K]["value"] == fast["rag_top_k"] == 15
-    assert updates[PER_URL]["value"] == fast["max_passages_per_url"] == 7
+    assert updates[PER_URL]["value"] == fast["max_passages_per_url"] == 4
     # ce que fast_search ne fait pas : variantes, second tour, synthèse
     assert updates[VARIANTS]["value"] == 0
     assert updates[VARIANTS]["interactive"] is False
@@ -85,8 +85,8 @@ def test_brained_search_presets_match_the_tool():
 def test_deep_brained_search_presets_match_the_tool():
     updates = _limits("deep_brained_search")
     deep = PROFILES["extended"]
-    assert updates[MAX_URLS]["value"] == deep["max_urls"] == 15
-    assert updates[MAX_PASSAGES]["value"] == deep["max_passages"] == 80
+    assert updates[MAX_URLS]["value"] == deep["max_urls"] == 10
+    assert updates[MAX_PASSAGES]["value"] == deep["max_passages"] == 70
     assert updates[DEADLINE]["value"] == deep["deadline_s"] == 135.0
     assert updates[VARIANTS]["value"] == deep["query_variants"] == 3
     assert updates[VARIANTS]["interactive"] is True

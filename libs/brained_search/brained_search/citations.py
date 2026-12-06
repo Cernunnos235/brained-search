@@ -55,26 +55,146 @@ def normalize_for_match(text: str) -> str:
     """
     text = unicodedata.normalize("NFKD", (text or "").lower())
     text = "".join(c for c in text if not unicodedata.combining(c))
-    text = "".join(c if c.isalnum() else " " for c in text)
+    # Les séparateurs décimaux sont conservés *entre deux chiffres* avant de
+    # retirer la ponctuation : ``12,5`` et ``12.50`` restent comparables.
+    mark = chr(0xE000)
+    text = re.sub(r"(?<=\d)[.,](?=\d)", mark, text)
+    text = "".join(c if c.isalnum() or c == mark else " " for c in text)
+    text = text.replace(mark, ".")
     return re.sub(r"\s+", " ", text).strip()
 
 
 def _content_tokens(words: list[str]) -> list[str]:
-    """Mots porteurs de sens (hors mots outils et mots très courts)."""
-    return [w for w in words if len(w) > 2 and w not in _STOPWORDS]
+    """Mots porteurs de sens (hors mots outils et mots très courts).
+
+    Les nombres restent probants même quand ils font moins de trois
+    caractères (``12 %``, ``GPT 4``) : les écarter laisserait passer une année
+    ou un chiffre faux. Les marqueurs de négation restent aussi probants, même
+    courts (``ne``, ``no``, ``non``), pour le contrôle de symétrie.
+    """
+    return [
+        w
+        for w in words
+        if (
+            w in _NEGATIONS
+            or len(w) > 2
+            or any(c.isdigit() for c in w)
+        )
+        and w not in _STOPWORDS
+    ]
 
 
 def _has_negation(words) -> bool:
     return any(w in _NEGATIONS for w in words)
 
 
+_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def _numbers(text: str) -> set[str]:
+    """Nombres normalisés (``12,5`` et ``12.50`` deviennent ``12.5``)."""
+    found = set()
+    for raw in _NUMBER_RE.findall(text or ""):
+        value = raw.replace(",", ".")
+        try:
+            number = float(value)
+        except ValueError:
+            found.add(value)
+            continue
+        found.add(str(int(number)) if number.is_integer() else str(number))
+    return found
+
+
+def _sentence_parts(text: str) -> list[str]:
+    """Phrases brutes, sans filtrer les plus pauvres en mots pleins."""
+    flat = re.sub(r"\s+", " ", (text or "").strip())
+    if not flat:
+        return []
+    parts = re.split(r"(?<=[.!?。！？])\s+(?=\D)|\n+", flat)
+    return [part.strip() for part in parts if part.strip()]
+
+
+def claim_segments(text: str) -> list[str]:
+    """Phrases probantes d'une affirmation, contrôlées séparément.
+
+    Une affirmation peut être étayée par plusieurs passages : chaque phrase
+    doit alors trouver son support, au lieu de tronquer le texte aux 200
+    premiers caractères (l'ancienne fin de phrase n'était jamais vérifiée).
+    """
+    return [
+        part
+        for part in _sentence_parts(text)
+        if len(_content_tokens(normalize_for_match(part).split())) >= 2
+    ]
+
+
+def _canonical_number_token(word: str) -> str:
+    """``12.50`` et ``12,50`` deviennent ``12.5`` pour la comparaison."""
+    if not re.fullmatch(r"\d+(?:\.\d+)?", word or ""):
+        return word
+    try:
+        number = float(word)
+    except ValueError:
+        return word
+    return str(int(number)) if number.is_integer() else str(number)
+
+
+def _source_windows(text: str) -> list[str]:
+    """Fenêtres de 1 à 3 phrases normalisées de la source.
+
+    La négation n'a de sens que dans son contexte : comparer une affirmation à
+    un passage entier contenant un « ne…pas » sans rapport produirait un faux
+    rejet. Les fenêtres courtes localisent la phrase probante ; les fenêtres de
+    deux et trois phrases gardent les paraphrases qui enjambent une coupure.
+    """
+    sentences = [normalize_for_match(part) for part in _sentence_parts(text)]
+    sentences = [part for part in sentences if part]
+    if not sentences:
+        return []
+    if len(sentences) == 1:
+        return sentences
+    windows: list[str] = []
+    for size in (1, 2, 3):
+        for index in range(len(sentences) - size + 1):
+            window = " ".join(sentences[index : index + size])
+            if window not in windows:
+                windows.append(window)
+    return windows
+
+
+def _verify_against(q: str, s: str, threshold: float) -> bool:
+    """Compare deux textes déjà normalisés."""
+    q_words = q.split()
+    q_content = _content_tokens(q_words)
+    if len(q_content) < 2:
+        return False
+    if not _numbers(q) <= _numbers(s):
+        return False
+    q_content = [_canonical_number_token(w) for w in q_content]
+    s_words = s.split()
+    s_set = {_canonical_number_token(w) for w in s_words}
+    missing = [w for w in q_content if w not in s_set]
+    coverage = 1.0 - len(missing) / len(q_content)
+    max_missing = max(1, len(q_content) // 4)
+    if coverage < threshold or len(missing) > max_missing:
+        return False
+    if _has_negation(q_words) != _has_negation(s_words):
+        return False
+    present = [w for w in q_content if w in s_set]
+    ratio = SequenceMatcher(None, " ".join(present), " ".join(q_content)).ratio()
+    return ratio >= 0.5
+
+
 def verify_quote(quote: str, source_text: str, threshold: float = 0.85) -> bool:
-    """Vrai si ``quote`` est présente dans ``source_text`` et lexicalement étayée.
+    """Vrai si ``quote`` est lexicalement étayée par ``source_text``.
 
     - copie exacte (après normalisation) → vrai ;
-    - sinon : part des mots pleins de la citation retrouvés dans la source
-      (``threshold``, 0.6 pour une affirmation), avec au plus un mot plein
-      absent par tranche de quatre, et sans inversion de négation.
+    - sinon, chaque fenêtre de 1 à 3 phrases de la source est essayée : une
+      inversion de négation (dans un sens ou dans l'autre) et un nombre de la
+      citation absent de la source sont rédhibitoires ;
+    - la couverture des mots pleins doit atteindre ``threshold`` (0.6 pour une
+      affirmation), avec au plus un mot plein absent par tranche de quatre, et
+      le garde-fou d'ordre ``SequenceMatcher`` doit rester ≥ 0.5.
     """
     q = normalize_for_match(quote)
     s = normalize_for_match(source_text)
@@ -82,26 +202,44 @@ def verify_quote(quote: str, source_text: str, threshold: float = 0.85) -> bool:
         return False
     if q in s:
         return True
-    q_words = q.split()
-    q_content = _content_tokens(q_words)
-    # moins de deux mots pleins : rien de démontrable
-    if len(q_content) < 2:
+    return any(
+        _verify_against(q, window, threshold)
+        for window in _source_windows(source_text)
+    )
+
+
+def supported_segments(claim: str, source: str, threshold: float = 0.6) -> list[str]:
+    """Phrases de ``claim`` que ce passage source étaye réellement.
+
+    Sert à ne créditer que les passages cités qui apportent une preuve, au lieu
+    de marquer vérifiés tous les ids fournis par le modèle.
+    """
+    if not source or not source.strip():
+        return []
+    return [
+        segment
+        for segment in claim_segments(claim)
+        if verify_quote(segment, source, threshold)
+    ]
+
+
+def verify_claim(claim: str, sources: list[str], threshold: float = 0.6) -> bool:
+    """Vrai si **chaque phrase probante** de l'affirmation est étayée.
+
+    ``sources`` contient les textes des passages cités : une phrase peut être
+    soutenue par l'un, une autre par le suivant. Une affirmation sans segment
+    probant (trop courte, vide) n'est pas déclarée vérifiée.
+    """
+    segments = claim_segments(claim)
+    if not segments:
         return False
-    s_words = s.split()
-    s_set = set(s_words)
-    missing = [w for w in q_content if w not in s_set]
-    coverage = 1.0 - len(missing) / len(q_content)
-    max_missing = max(1, len(q_content) // 4)
-    if coverage < threshold or len(missing) > max_missing:
+    texts = [s for s in sources if s and s.strip()]
+    if not texts:
         return False
-    if _has_negation(q_words) and not _has_negation(s_words):
-        return False
-    # garde-fou d'ordre : SequenceMatcher sert de départage sur les mots
-    # présents, sans exiger une quasi-identité (les affirmations sont des
-    # paraphrases réparties sur plusieurs phrases)
-    present = [w for w in q_content if w in s_set]
-    ratio = SequenceMatcher(None, " ".join(present), " ".join(q_content)).ratio()
-    return ratio >= 0.5
+    return all(
+        any(verify_quote(segment, source, threshold) for source in texts)
+        for segment in segments
+    )
 
 
 VERIFIER_PROMPT = """Tu es un juge NLI (implication textuelle). On te donne une AFFIRMATION

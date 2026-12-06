@@ -16,13 +16,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "libs" / "brained_search"))
 
 from brained_search.categories import (  # noqa: E402
+    API_ENGINES,
     BAIDU_CATEGORIES,
     SEARCH_CATEGORIES,
     CategorySourceRegistry,
+    relay_engine,
     route_category,
     without_api_engines,
 )
-from brained_search.routing import LANGUAGES, country_of  # noqa: E402
+from brained_search.routing import LANGUAGES, country_of, serves_language  # noqa: E402
 
 
 def engines_table() -> str:
@@ -54,7 +56,15 @@ def engines_table() -> str:
 
 
 def apis_table() -> str:
-    """Langues en abscisse, API en ordonnée."""
+    """Langues en abscisse, API en ordonnée.
+
+    Les six APIs bibliographiques (4.md §4.35, §4.36, §4.38) sont **calculées**
+    depuis ``routing.serves_language`` : une API dont l'index est anglophone
+    (``semantic scholar``, ``arxiv``, ``dblp``) n'est interrogée que pour un
+    ensemble anglais, ``hal`` pour le français et l'anglais, ``openalex`` et
+    ``crossref`` pour toutes les langues. Le relais SearXNG est nommé quand il
+    existe (``searxng:arxiv``), absent sinon.
+    """
     codes = [lang.code for lang in LANGUAGES]
     rows = [
         ("pays du SERP (`gl`)", [f"`{country_of(code)}`" for code in codes]),
@@ -68,6 +78,17 @@ def apis_table() -> str:
         ),
         ("LangSearch", ["—" if code == "zh" else "oui" for code in codes]),
     ]
+    for name in API_ENGINES:
+        relay = relay_engine(name)
+        cells = []
+        for code in codes:
+            if not serves_language(name, code):
+                cells.append("—")
+            elif relay:
+                cells.append(f"oui (`searxng:{relay}`)")
+            else:
+                cells.append("oui")
+        rows.append((f"`{name}`", cells))
     header = "| API | " + " | ".join(codes) + " |"
     rule = "|---" * (len(codes) + 1) + "|"
     lines = [header, rule]

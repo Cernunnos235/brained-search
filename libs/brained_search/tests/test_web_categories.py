@@ -46,19 +46,42 @@ class CategoryContractTests(unittest.TestCase):
             DEFAULT_CATEGORY_SOURCES,
             {
                 "general": ("brave", "duckduckgo", "google", "startpage"),
-                "news": ("brave.news", "duckduckgo news", "google news"),
-                "it": ("github", "stackoverflow", "wikipedia"),
+                "news": ("brave.news", "duckduckgo news", "google news", "gdelt"),
+                "it": ("github", "stackoverflow", "dblp", "wikipedia"),
+                "legal": (
+                    "openalex", "crossref", "hal", "google scholar", "wikipedia"
+                ),
+                "cybersecurity": ("github", "stackoverflow", "arxiv", "openalex"),
                 "medical": ("europepmc", "pubmed"),
                 "academic": (
-                    "openalex", "google scholar", "semantic scholar", "crossref"
+                    "openalex",
+                    "google scholar",
+                    "semantic scholar",
+                    "crossref",
+                    "hal",
+                    "dblp",
                 ),
                 "ai": ("arxiv", "semantic scholar", "openalex"),
                 "astronomy": ("arxiv", "openalex", "crossref"),
                 "chemistry": ("openalex", "pubmed", "crossref"),
-                "coding": ("stackoverflow", "github", "arxiv"),
-                "economy": ("openalex", "google scholar", "crossref"),
-                "geopolitics": ("brave.news", "google news", "wikipedia"),
-                "history": ("wikipedia", "wikidata", "openalex", "crossref"),
+                "coding": (
+                    "stackoverflow",
+                    "github",
+                    "hackernews",
+                    "arxiv",
+                    "dblp",
+                ),
+                "finance": (
+                    "google news", "brave.news", "duckduckgo news", "wikipedia"
+                ),
+                "economy": ("openalex", "google scholar", "crossref", "hal"),
+                "geopolitics": (
+                    "gdelt",
+                    "brave.news",
+                    "google news",
+                    "wikipedia",
+                ),
+                "history": ("wikipedia", "wikidata", "openalex", "crossref", "hal"),
                 "mythology": ("wikipedia", "wikidata"),
                 "physics": ("arxiv", "openalex", "crossref"),
                 "psychology": ("pubmed", "openalex", "crossref"),
@@ -125,8 +148,9 @@ class CategoryContractTests(unittest.TestCase):
             extra = [name for name in API_ENGINES if name in sources]
             first = [item["provider"] for item in registry.dispatch(query, 0)]
             second = [item["provider"] for item in registry.dispatch(query, 1)]
-            self.assertEqual(first, ["searxng", "decodo"] + extra)
-            self.assertEqual(second, ["searxng", "langsearch"] + extra)
+            # AnySearch (quota gratuit illimité) sert **tous** les ensembles
+            self.assertEqual(first, ["searxng", "decodo", "anysearch"] + extra)
+            self.assertEqual(second, ["searxng", "langsearch", "anysearch"] + extra)
 
     def test_ui_engine_aliases_become_canonical_searxng_names(self):
         self.assertEqual(parse_engine_list("Brave News, DuckDuckGo News"), ["brave.news", "duckduckgo news"])
@@ -198,12 +222,12 @@ class GroupedPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("categories", searx.requests[0])
         self.assertEqual(searx.requests[1]["language"], "en")
         # Indexing is global across keyword groups, including categories :
-        # ``academic`` = openalex, google scholar, semantic scholar, crossref.
-        # Les deux moteurs servis par une API (``openalex`` §4.35,
-        # ``semantic scholar`` §4.36) ne sont plus demandés à l'instance : les
-        # moteurs restants gardent leur ordre, donc groupe 0 → google scholar,
-        # groupe 1 → crossref.
-        self.assertEqual(searx.requests[1]["engines"], "crossref")
+        # ``academic`` = openalex, google scholar, semantic scholar, crossref,
+        # hal, dblp. Les sources servies par une API (``openalex`` §4.35,
+        # ``semantic scholar`` §4.36, arXiv, Crossref, HAL, DBLP §4.38) ne sont
+        # plus demandées à l'instance : il ne reste que Google Scholar, pour les
+        # deux groupes.
+        self.assertEqual(searx.requests[1]["engines"], "google scholar")
         self.assertEqual(searx.requests[1]["time_range"], "year")
         self.assertEqual(len(lang_payloads), 2)
         # Sans SERP configuré (ni clé ni zone), LangSearch sert **aussi** le
@@ -323,12 +347,15 @@ class MCPToolTests(unittest.IsolatedAsyncioTestCase):
                     "general",
                     "news",
                     "it",
+                    "legal",
+                    "cybersecurity",
                     "medical",
                     "academic",
                     "ai",
                     "astronomy",
                     "chemistry",
                     "coding",
+                    "finance",
                     "economy",
                     "geopolitics",
                     "history",

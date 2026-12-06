@@ -145,7 +145,7 @@ class StageCapsTests(unittest.TestCase):
             _request(), bs_config.PROFILES["fast"], bs_config.BrainedSearchConfig()
         )
         self.assertEqual(
-            settings.stage_caps, {"search": 10.5, "select": 7.5, "scrape": 10.0}
+            settings.stage_caps, {"search": 9.5, "select": 5.5, "scrape": 13.0}
         )
 
     def test_stage_budget_takes_the_smallest_of_cap_and_remaining_time(self):
@@ -153,7 +153,7 @@ class StageCapsTests(unittest.TestCase):
             _request(), bs_config.PROFILES["fast"], bs_config.BrainedSearchConfig()
         )
         budget = bs_orch.UnifiedSearchOrchestrator._stage_budget
-        self.assertEqual(budget(settings, "search", lambda: 29.0), 10.5)
+        self.assertEqual(budget(settings, "search", lambda: 29.0), 9.5)
         # moins de temps restant que le plafond : le restant gagne
         self.assertEqual(budget(settings, "search", lambda: 2.0), 2.0)
         # étape sans plafond : tout le temps restant (comportement historique)
