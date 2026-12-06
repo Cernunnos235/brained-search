@@ -3,8 +3,7 @@ name: apply-plugin-patch
 on:
   push:
     branches: [patch/plugins-policy]
-    paths:
-      - '.patches/lot1_plugins.patch'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -21,11 +20,47 @@ jobs:
 
       - name: Appliquer le patch
         run: |
-          git apply --index --whitespace=nowarn -v .patches/lot1_plugins.patch
-
-      - name: Committer et pousser
-        run: |
+          set -u
+          P=.patches/lot1_plugins.patch
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          ok=0
+          echo "=== essai 1 : git apply --recount ==="
+          if git apply --recount --index --whitespace=nowarn -v "$P" 2>&1; then ok=1; fi
+
+          if [ $ok -eq 0 ]; then
+            echo "=== essai 2 : git apply -3 (fusion 3-way) ==="
+            git reset -q --hard HEAD
+            if git apply -3 --whitespace=nowarn -v "$P" 2>&1; then ok=1; fi
+          fi
+
+          if [ $ok -eq 0 ]; then
+            echo "=== essai 3 : patch(1) -F3 ==="
+            git reset -q --hard HEAD
+            if patch -p1 -l -F3 --no-backup-if-mismatch -i "$P" 2>&1; then ok=1; fi
+          fi
+
+          if [ $ok -eq 0 ]; then
+            {
+              echo "### Le patch ne s'applique pas"
+              echo '```'
+              git apply --recount --check -v "$P" 2>&1 | head -40
+              echo '```'
+              echo "État après tentative :"
+              echo '```'
+              git status --porcelain
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Rien à committer (patch déjà appliqué ?)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           git commit -m 'fix(plugins): centralize policy helpers and add MCP languages alias'
           git push origin HEAD:patch/plugins-policy
+          echo "### Patch appliqué et poussé" >> "$GITHUB_STEP_SUMMARY"
+          git show --stat --oneline HEAD >> "$GITHUB_STEP_SUMMARY"
