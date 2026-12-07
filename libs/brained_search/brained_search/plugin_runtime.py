@@ -50,6 +50,7 @@ from .search_plugins import (
     truncate_output,
     validate_output_for_target,
 )
+from .search_plugins.plugin_policy import MAX_TEST_DATA_CHARS, clamp_timeout
 
 if TYPE_CHECKING:  # pragma: no cover - uniquement pour les annotations
     from .orchestrator import EffectiveSettings, UnifiedSearchOrchestrator
@@ -81,7 +82,7 @@ MAX_ERROR_CHARS_PLUGIN = 200
 #: recherche est ``PLUGIN_MAX_DATA_CHARS × nombre de plugins output``. C'est
 #: une limite acceptée : c'est l'administrateur qui décide combien de plugins
 #: sont chargés.
-PLUGIN_MAX_DATA_CHARS = 100_000
+PLUGIN_MAX_DATA_CHARS = MAX_TEST_DATA_CHARS
 
 #: Valeur par défaut du paramètre ``plugin_outputs`` des chemins Web : « non
 #: fourni » (appel direct hors ``_retrieve``) — le chemin charge alors les
@@ -121,17 +122,20 @@ def plugin_languages(request: SearchRequest) -> list[str]:
 # :mod:`brained_search.fetch_service` : le loader peut ainsi l'utiliser pour
 # l'essai d'un plugin sans importer ce module (cycle), et le runtime comme les
 # outils MCP partagent exactement la même construction de ``PluginServices``.
-from .fetch_service import (  # noqa: E402  (réexport après les constantes)
-    PLUGIN_FETCH_DEFAULT_TIMEOUT_S,  # noqa: F401 - réexport public
-    PLUGIN_FETCH_MAX_PASSAGES,  # noqa: F401 - réexport public
-    PLUGIN_FETCH_MAX_TEXT_CHARS,  # noqa: F401 - réexport public
-    PLUGIN_FETCH_MAX_TIMEOUT_S,  # noqa: F401 - réexport public
-    build_plugin_services,  # noqa: F401 - réexport public
-    complete_plugin_services,  # noqa: F401 - réexport public
-    default_plugin_services,  # noqa: F401 - réexport public
-    make_fetch_url,  # noqa: F401 - réexport public
-    plugin_fetch_timeout,  # noqa: F401 - réexport public
+from .fetch_service import (  # noqa: F401 - réexport public
+    PLUGIN_FETCH_DEFAULT_TIMEOUT_S,
 )
+from .fetch_service import PLUGIN_FETCH_MAX_PASSAGES  # noqa: F401 - réexport public
+from .fetch_service import PLUGIN_FETCH_MAX_TEXT_CHARS  # noqa: F401 - réexport public
+from .fetch_service import PLUGIN_FETCH_MAX_TIMEOUT_S  # noqa: F401 - réexport public
+from .fetch_service import build_plugin_services  # noqa: F401 - réexport public
+from .fetch_service import complete_plugin_services  # noqa: F401 - réexport public
+from .fetch_service import default_plugin_services  # noqa: F401 - réexport public
+from .fetch_service import make_fetch_url  # noqa: F401 - réexport public
+from .fetch_service import (  # noqa: E402  (réexport après les constantes); noqa: F401 - réexport public
+    plugin_fetch_timeout,
+)
+
 
 @dataclass
 class PluginBatch:
@@ -223,9 +227,8 @@ class PluginRuntime:
         errors = [str(item)[:MAX_ERROR_CHARS_PLUGIN] for item in (load_errors or [])]
         plugins: list[SearchPlugin] = []
         for item in loaded:
-            if (
-                getattr(item, "target", None) not in TARGETS
-                or not callable(getattr(item, "search", None))
+            if getattr(item, "target", None) not in TARGETS or not callable(
+                getattr(item, "search", None)
             ):
                 errors.append(
                     f"plugin ignoré : contrat invalide ({type(item).__name__})"
@@ -260,15 +263,7 @@ class PluginRuntime:
         deadline intacte.
         """
         wanted = getattr(plugin, "timeout_s", None)
-        try:
-            timeout = (
-                float(wanted) if wanted is not None else PLUGIN_DEFAULT_TIMEOUT_S
-            )
-        except (TypeError, ValueError):
-            timeout = PLUGIN_DEFAULT_TIMEOUT_S
-        if timeout <= 0:
-            timeout = PLUGIN_DEFAULT_TIMEOUT_S
-        timeout = min(timeout, PLUGIN_MAX_TIMEOUT_S)
+        timeout = clamp_timeout(wanted, PLUGIN_DEFAULT_TIMEOUT_S, PLUGIN_MAX_TIMEOUT_S)
         try:
             left = float(remaining())
         except Exception:  # pragma: no cover - remaining() est fourni
@@ -319,9 +314,7 @@ class PluginRuntime:
             declared = getattr(plugin, "profiles", None)
             if declared is not None:
                 allowed = {
-                    self.profile_key(item)
-                    for item in declared
-                    if isinstance(item, str)
+                    self.profile_key(item) for item in declared if isinstance(item, str)
                 }
                 if profile not in allowed:
                     continue

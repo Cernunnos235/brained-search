@@ -48,11 +48,11 @@ from .search_plugins import (
     test_plugin,
     validate_plugin_specs,
 )
+from .search_plugins.plugin_policy import PLUGIN_TOOL_PREFIX, clamp_timeout
 
 logger = logging.getLogger(__name__)
 
-#: Préfixe des outils MCP des plugins (nom stable ``plugin_<name>``).
-PLUGIN_TOOL_PREFIX = "plugin_"
+#: ``PLUGIN_TOOL_PREFIX`` reste réexporté depuis ce module pour compatibilité.
 #: Délai maximal d'un appel d'outil de plugin (secondes), quel que soit le
 #: délai déclaré par le plugin (celui du runtime est plafonné à 60 s).
 MAX_PLUGIN_TOOL_TIMEOUT_S = 30.0
@@ -85,6 +85,11 @@ PLUGIN_TOOL_INPUT_SCHEMA: dict[str, Any] = {
             "type": "array",
             "items": {"type": "string"},
             "description": "Optional BCP 47 language codes (default: none).",
+        },
+        "languages": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Alias for lang; takes precedence when equal.",
         },
     },
     "required": ["query"],
@@ -177,7 +182,6 @@ def list_plugin_tools(
 
     by_name = {entry.get("name"): entry for entry in described}
     specs_out: list[dict[str, Any]] = []
-    seen_tools: set[str] = set()
     for name in valid:
         entry = by_name.get(name)
         if entry is None:
@@ -202,24 +206,17 @@ def list_plugin_tools(
                 f"{name} : nom d'outil {tool} en collision avec un outil fixe"
             )
             continue
-        if tool in seen_tools:  # pragma: no cover - noms de dossier uniques
-            errors.append(f"{name} : nom d'outil {tool} déjà exposé")
-            continue
-        seen_tools.add(tool)
         declared = entry.get("timeout_s")
-        try:
-            timeout = float(declared) if declared is not None else DEFAULT_PLUGIN_TOOL_TIMEOUT_S
-        except (TypeError, ValueError):  # pragma: no cover - manifeste validé
-            timeout = DEFAULT_PLUGIN_TOOL_TIMEOUT_S
-        if not timeout > 0:
-            timeout = DEFAULT_PLUGIN_TOOL_TIMEOUT_S
+        timeout = clamp_timeout(
+            declared, DEFAULT_PLUGIN_TOOL_TIMEOUT_S, MAX_PLUGIN_TOOL_TIMEOUT_S
+        )
         specs_out.append(
             {
                 "plugin": name,
                 "tool": tool,
                 "description": _tool_description(entry),
                 "target": "output",
-                "timeout_s": min(timeout, MAX_PLUGIN_TOOL_TIMEOUT_S),
+                "timeout_s": timeout,
                 "effective_path": entry.get("effective_path"),
                 "input_schema": dict(PLUGIN_TOOL_INPUT_SCHEMA),
             }
@@ -227,9 +224,7 @@ def list_plugin_tools(
     return specs_out, errors
 
 
-def _error_result(
-    name: str, errors: list[str], started: float
-) -> dict[str, Any]:
+def _error_result(name: str, errors: list[str], started: float) -> dict[str, Any]:
     """Compte rendu d'échec, sérialisable et de forme stable."""
     return {
         "ok": False,
@@ -293,7 +288,9 @@ def call_plugin_tool(
             name, root=root, services=services, include_disabled=False
         )
     except Exception as exc:  # pragma: no cover - load_plugin ne lève pas
-        return _error_result(name, [f"chargement impossible ({type(exc).__name__})"], started)
+        return _error_result(
+            name, [f"chargement impossible ({type(exc).__name__})"], started
+        )
     if plugin is None:
         return _error_result(
             name, load_errors or [f"plugin « {name} » : non chargé"], started
@@ -315,7 +312,9 @@ def call_plugin_tool(
             timeout_s=timeout_s,
         )
     except Exception as exc:  # pragma: no cover - test_plugin ne lève pas
-        return _error_result(name, [f"exécution impossible ({type(exc).__name__})"], started)
+        return _error_result(
+            name, [f"exécution impossible ({type(exc).__name__})"], started
+        )
     errors = list(report.get("errors") or [])
     result = {
         "ok": not errors,
@@ -323,7 +322,9 @@ def call_plugin_tool(
         "target": "output",
         "output": report.get("output"),
         "errors": errors[:10],
-        "duration_ms": report.get("duration_ms", round((time.monotonic() - started) * 1000.0, 1)),
+        "duration_ms": report.get(
+            "duration_ms", round((time.monotonic() - started) * 1000.0, 1)
+        ),
     }
     warnings = report.get("warnings")
     if warnings:
@@ -348,13 +349,9 @@ async def call_plugin_tool_async(
     ``{"ok": false, "errors": [...]}`` au lieu de faire tomber le serveur MCP.
     """
     started = time.monotonic()
-    try:
-        budget = float(timeout_s) if timeout_s is not None else DEFAULT_PLUGIN_TOOL_TIMEOUT_S
-    except (TypeError, ValueError):
-        budget = DEFAULT_PLUGIN_TOOL_TIMEOUT_S
-    if not budget > 0:
-        budget = DEFAULT_PLUGIN_TOOL_TIMEOUT_S
-    budget = min(budget, MAX_PLUGIN_TOOL_TIMEOUT_S)
+    budget = clamp_timeout(
+        timeout_s, DEFAULT_PLUGIN_TOOL_TIMEOUT_S, MAX_PLUGIN_TOOL_TIMEOUT_S
+    )
     async with _gate():
         try:
             return await asyncio.wait_for(
@@ -378,6 +375,7 @@ async def call_plugin_tool_async(
             return _error_result(
                 plugin_name, [f"appel impossible ({type(exc).__name__})"], started
             )
+
 
 def run_direct_plugin(
     root: Any = None,

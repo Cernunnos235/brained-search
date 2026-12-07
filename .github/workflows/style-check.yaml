@@ -12,9 +12,25 @@ jobs:
     steps:
       - name: Clone the repo
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Setup python
         uses: actions/setup-python@v4
         with:
           python-version: "3.10"
-      - name: run pre-commit
-        uses: pre-commit/action@v3.0.0
+      - name: Install pre-commit
+        run: python -m pip install pre-commit
+      - name: run pre-commit on changed files for pull requests
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          git fetch origin "${{ github.base_ref }}"
+          mapfile -d '' -t files < <(git diff --name-only --diff-filter=ACMRT -z "origin/${{ github.base_ref }}...HEAD")
+          if ((${#files[@]} == 0)); then
+            echo "No changed files to check; skipping pre-commit."
+            exit 0
+          fi
+          pre-commit run --files "${files[@]}"
+      - name: run pre-commit on all files for pushes
+        if: github.event_name == 'push'
+        run: pre-commit run --all-files

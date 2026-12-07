@@ -22,8 +22,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from brained_search import plugin_tools as tools  # noqa: E402
 from brained_search import search_plugins as sp  # noqa: E402
 from brained_search.config import BrainedSearchConfig  # noqa: E402
+from brained_search.search_plugins.plugin_policy import clamp_timeout  # noqa: E402
 
-OUTPUT_PLUGIN = '''
+OUTPUT_PLUGIN = """
 from brained_search.search_plugins import PluginOutput
 
 
@@ -36,9 +37,9 @@ class Plugin:
         return PluginOutput(
             data={{"brief": ctx.brief, "langs": list(ctx.languages), "sets": ctx.keyword_sets}}
         )
-'''
+"""
 
-ERROR_PLUGIN = '''
+ERROR_PLUGIN = """
 from brained_search.search_plugins import PluginOutput
 
 
@@ -49,9 +50,9 @@ class Plugin:
 
     async def search(self, ctx):
         raise RuntimeError("boum du plugin")
-'''
+"""
 
-SLOW_PLUGIN = '''
+SLOW_PLUGIN = """
 import asyncio
 
 from brained_search.search_plugins import PluginOutput
@@ -65,9 +66,9 @@ class Plugin:
     async def search(self, ctx):
         await asyncio.sleep(5)
         return PluginOutput(data={{"done": True}})
-'''
+"""
 
-HUGE_PLUGIN = '''
+HUGE_PLUGIN = """
 from brained_search.search_plugins import PluginOutput
 
 
@@ -78,10 +79,10 @@ class Plugin:
 
     async def search(self, ctx):
         return PluginOutput(data={{"blob": "z" * 150000}})
-'''
+"""
 
 #: Un ``plugin.py`` qui échoue à l'import : le listing ne doit pas le charger.
-BROKEN_IMPORT_PLUGIN = '''
+BROKEN_IMPORT_PLUGIN = """
 raise RuntimeError("le listing ne doit jamais importer ce module")
 
 
@@ -92,9 +93,9 @@ class Plugin:
 
     async def search(self, ctx):
         raise AssertionError("jamais appelé")
-'''
+"""
 
-SERVICES_PLUGIN = '''
+SERVICES_PLUGIN = """
 from brained_search.search_plugins import PluginOutput
 
 
@@ -112,9 +113,9 @@ class Plugin:
         return PluginOutput(
             data={{"has_fetch": callable(fetch), "threshold": config.get("threshold")}}
         )
-'''
+"""
 
-HITS_PLUGIN = '''
+HITS_PLUGIN = """
 from brained_search.search_plugins import PluginHit, PluginOutput
 
 
@@ -125,7 +126,7 @@ class Plugin:
 
     async def search(self, ctx):
         return PluginOutput(hits=[PluginHit(url="https://example.com/x")])
-'''
+"""
 
 
 def write_plugin(
@@ -177,6 +178,13 @@ class PluginToolsTestCase(unittest.TestCase):
 
 
 class ToolNameTests(PluginToolsTestCase):
+    def test_clamp_timeout_uses_default_and_caps_positive_values(self):
+        self.assertEqual(clamp_timeout("3", 5.0, 10.0), 3.0)
+        self.assertEqual(clamp_timeout(None, 5.0, 10.0), 5.0)
+        self.assertEqual(clamp_timeout("invalid", 5.0, 10.0), 5.0)
+        self.assertEqual(clamp_timeout(0, 5.0, 10.0), 5.0)
+        self.assertEqual(clamp_timeout(20, 5.0, 10.0), 10.0)
+
     def test_names_are_prefixed_and_parsed(self):
         self.assertEqual(tools.plugin_tool_name("demo"), "plugin_demo")
         self.assertEqual(tools.plugin_name_from_tool("plugin_demo"), "demo")
@@ -191,8 +199,12 @@ class ListingTests(PluginToolsTestCase):
     def test_only_active_output_plugins_are_listed(self):
         write_plugin(self.root, "actif")
         write_plugin(self.root, "desactive", config="enabled = false\n")
-        write_plugin(self.root, "hits", source=HITS_PLUGIN.format(name="hits"),
-                     manifest={"target": "llm2"})
+        write_plugin(
+            self.root,
+            "hits",
+            source=HITS_PLUGIN.format(name="hits"),
+            manifest={"target": "llm2"},
+        )
         write_plugin(self.root, "hors_liste")
         self.allow(["actif", "desactive", "hits"])
 
@@ -213,7 +225,9 @@ class ListingTests(PluginToolsTestCase):
         self.assertEqual((specs, errors), ([], []))
 
     def test_listing_never_imports_the_plugin_code(self):
-        write_plugin(self.root, "casse", source=BROKEN_IMPORT_PLUGIN.format(name="casse"))
+        write_plugin(
+            self.root, "casse", source=BROKEN_IMPORT_PLUGIN.format(name="casse")
+        )
         self.allow(["casse"])
 
         specs, errors = tools.list_plugin_tools()
@@ -221,7 +235,9 @@ class ListingTests(PluginToolsTestCase):
         self.assertEqual([spec["tool"] for spec in specs], ["plugin_casse"])
         self.assertEqual(errors, [])
         self.assertNotIn("casse", sys.modules)
-        self.assertFalse(any("_brained_pipeline_plugin_casse" in name for name in sys.modules))
+        self.assertFalse(
+            any("_brained_pipeline_plugin_casse" in name for name in sys.modules)
+        )
 
     def test_missing_plugin_file_is_not_listed(self):
         base = write_plugin(self.root, "sanscode")
@@ -243,7 +259,9 @@ class ListingTests(PluginToolsTestCase):
         self.assertTrue(any("collision" in message for message in errors))
 
     def test_description_comes_from_the_manifest(self):
-        write_plugin(self.root, "decrit", manifest={"description": "Ma page de veille."})
+        write_plugin(
+            self.root, "decrit", manifest={"description": "Ma page de veille."}
+        )
         write_plugin(self.root, "mcp", manifest={"mcp_description": "Depuis mcp."})
         write_plugin(self.root, "muet")
         self.allow(["decrit", "mcp", "muet"])
@@ -279,6 +297,7 @@ class ListingTests(PluginToolsTestCase):
         self.assertEqual(schema["required"], ["query"])
         self.assertIn("keyword_sets", schema["properties"])
         self.assertIn("lang", schema["properties"])
+        self.assertIn("languages", schema["properties"])
 
 
 class CallTests(PluginToolsTestCase):
@@ -306,9 +325,7 @@ class CallTests(PluginToolsTestCase):
 
         result = tools.call_plugin_tool("demo", "une question")
 
-        self.assertEqual(
-            result["output"]["data"]["sets"], [["une question"]]
-        )
+        self.assertEqual(result["output"]["data"]["sets"], [["une question"]])
 
     def test_plugin_error_is_returned_not_raised(self):
         write_plugin(self.root, "casse", source=ERROR_PLUGIN.format(name="casse"))
@@ -341,8 +358,12 @@ class CallTests(PluginToolsTestCase):
         self.assertTrue(any("allowlist" in error for error in result["errors"]))
 
     def test_non_output_target_is_refused(self):
-        write_plugin(self.root, "hits", source=HITS_PLUGIN.format(name="hits"),
-                     manifest={"target": "llm2"})
+        write_plugin(
+            self.root,
+            "hits",
+            source=HITS_PLUGIN.format(name="hits"),
+            manifest={"target": "llm2"},
+        )
         self.allow(["hits"])
 
         result = tools.call_plugin_tool("hits", "x")
@@ -380,9 +401,7 @@ class CallTests(PluginToolsTestCase):
         write_plugin(self.root, "lent", source=SLOW_PLUGIN.format(name="lent"))
         self.allow(["lent"])
 
-        result = asyncio.run(
-            tools.call_plugin_tool_async("lent", "x", timeout_s=0.2)
-        )
+        result = asyncio.run(tools.call_plugin_tool_async("lent", "x", timeout_s=0.2))
 
         self.assertFalse(result["ok"])
         self.assertIn("délai", result["errors"][0])
@@ -433,9 +452,7 @@ class FetchURLTests(PluginToolsTestCase):
             lambda ua, ttl=None: sentinel,
         ):
             fetch = fetch_service.make_fetch_url(BrainedSearchConfig())
-        with mock.patch(
-            "brained_search.fetch_service.extract_page_content", fake
-        ):
+        with mock.patch("brained_search.fetch_service.extract_page_content", fake):
             asyncio.run(fetch("https://example.org/", timeout=2))
 
         self.assertIs(seen["robots"], sentinel)
@@ -465,9 +482,7 @@ class FetchURLTests(PluginToolsTestCase):
             return "Titre de la page", page_text, "2024-01-01"
 
         fetch = self._services()
-        with mock.patch(
-            "brained_search.fetch_service.extract_page_content", fake
-        ):
+        with mock.patch("brained_search.fetch_service.extract_page_content", fake):
             page = asyncio.run(fetch("https://example.org/page", timeout=3))
 
         self.assertEqual(page["url"], "https://example.org/page")
@@ -484,9 +499,7 @@ class FetchURLTests(PluginToolsTestCase):
             raise RefusedURLError("hôte privé")
 
         fetch = self._services()
-        with mock.patch(
-            "brained_search.fetch_service.extract_page_content", refused
-        ):
+        with mock.patch("brained_search.fetch_service.extract_page_content", refused):
             with self.assertRaises(RefusedURLError):
                 asyncio.run(fetch("http://127.0.0.1/x", timeout=2))
 
@@ -604,6 +617,36 @@ class MCPServerTests(PluginToolsTestCase):
         self.assertEqual(payload["plugin"], "demo")
         self.assertEqual(payload["target"], "output")
 
+    def test_tool_call_accepts_languages_alias(self):
+        write_plugin(self.root, "demo")
+        self.allow(["demo"])
+        server = self._server()
+
+        result = asyncio.run(
+            server.call_tool("plugin_demo", {"query": "bonjour", "languages": ["fr"]})
+        )
+        payload = _payload_of(result)
+
+        self.assertTrue(payload["ok"], payload["errors"])
+        self.assertEqual(payload["output"]["data"]["langs"], ["fr"])
+
+    def test_tool_call_rejects_conflicting_language_aliases(self):
+        write_plugin(self.root, "demo")
+        self.allow(["demo"])
+        server = self._server()
+
+        result = asyncio.run(
+            server.call_tool(
+                "plugin_demo",
+                {"query": "bonjour", "lang": ["fr"], "languages": ["en"]},
+            )
+        )
+        payload = _payload_of(result)
+
+        self.assertFalse(payload["ok"])
+        self.assertIn("lang", payload["errors"][0])
+        self.assertIn("languages", payload["errors"][0])
+
     def test_tool_call_on_error_plugin_does_not_break_the_server(self):
         write_plugin(self.root, "casse", source=ERROR_PLUGIN.format(name="casse"))
         self.allow(["casse"])
@@ -620,9 +663,7 @@ class MCPServerTests(PluginToolsTestCase):
         self.allow(["demo", "autre"])
 
         none_selected = asyncio.run(self._names(self._server(plugin_tools=set())))
-        only_demo = asyncio.run(
-            self._names(self._server(plugin_tools={"plugin_demo"}))
-        )
+        only_demo = asyncio.run(self._names(self._server(plugin_tools={"plugin_demo"})))
         unknown = asyncio.run(
             self._names(self._server(plugin_tools={"plugin_inconnu"}))
         )
@@ -659,6 +700,7 @@ class MCPServerTests(PluginToolsTestCase):
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
 
+
 class ServicesPropagationTests(PluginToolsTestCase):
     def test_loader_keeps_fetch_url_when_merging_the_plugin_config(self):
         write_plugin(
@@ -680,9 +722,7 @@ class ServicesPropagationTests(PluginToolsTestCase):
         # configuration fusionnée.
         report = sp.test_plugin(plugin=plugin, brief="x", timeout_s=1.0)
         self.assertTrue(report["ok"], report["errors"])
-        self.assertEqual(
-            report["output"]["data"], {"has_fetch": True, "threshold": 2}
-        )
+        self.assertEqual(report["output"]["data"], {"has_fetch": True, "threshold": 2})
 
     def test_runtime_loader_services_carry_fetch_url(self):
         from brained_search.plugin_runtime import PluginRuntime
@@ -719,9 +759,7 @@ class UrlPluginMCPServerTests(PluginToolsTestCase):
                     "url": url,
                     "title": "Titre",
                     "text": "Texte.",
-                    "passages": [
-                        {"text": "Extrait", "url": url, "title": "Titre"}
-                    ],
+                    "passages": [{"text": "Extrait", "url": url, "title": "Titre"}],
                 }
 
         fetch = _Fetch()

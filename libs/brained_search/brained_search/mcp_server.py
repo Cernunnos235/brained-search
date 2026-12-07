@@ -88,6 +88,7 @@ from typing import Callable, Iterable, Mapping, Optional
 
 from pydantic import Field
 
+from .cascade import DEFAULT_LLM_ATTEMPT_TIMEOUT_S, LLMCascade
 from .categories import (
     ANYSEARCH_CATEGORY_PARAMS,
     ANYSEARCH_CATEGORY_TAGS,
@@ -97,7 +98,6 @@ from .categories import (
     SEARCH_CATEGORIES,
     WebQuery,
 )
-from .cascade import DEFAULT_LLM_ATTEMPT_TIMEOUT_S, LLMCascade
 from .config import BrainedSearchConfig, normalize_quota_mode
 from .models import LLMFallback, SearchOptions, SearchRequest, SearchResult
 from .orchestrator import UnifiedSearchOrchestrator
@@ -107,7 +107,11 @@ from .provider_labels import normalize_provider, strip_provider_prefix
 from .providers.base import normalize_url
 from .providers.searxng import STANDARD_CATEGORIES, SearXNGProvider
 from .rag import RAGBackend, RAGHit
-from .scrape import is_safe_url, scrape_urls as scrape_pages
+from .scrape import is_safe_url
+from .scrape import scrape_urls as scrape_pages
+from .search_plugins.plugin_policy import (  # noqa: F401 - réexport public
+    PLUGIN_TOOL_PREFIX,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -337,9 +341,7 @@ def parse_tools(value: str) -> Optional[set]:
     return names & set(ALL_TOOLS)
 
 
-#: Préfixe des outils MCP dynamiques (un par plugin de pipeline ``output``
-#: actif) : ``plugin_<name>``.
-PLUGIN_TOOL_PREFIX = "plugin_"
+#: ``PLUGIN_TOOL_PREFIX`` reste réexporté depuis ce module pour compatibilité.
 
 
 def plugin_tool_names(specs=None, root=None) -> list[str]:
@@ -376,27 +378,38 @@ def _register_plugin_tool(mcp, spec: dict, orchestrator, annotations) -> None:
         query: str,
         keyword_sets: Optional[list[list[str]]] = None,
         lang: Optional[list[str]] = None,
+        languages: Optional[list[str]] = None,
     ) -> dict:
         """Run the plugin once with the query and return its JSON output."""
+        if lang is not None and languages is not None and lang != languages:
+            return {
+                "ok": False,
+                "plugin": spec["plugin"],
+                "target": "output",
+                "output": None,
+                "errors": [
+                    "Fournissez `lang` ou `languages`, pas deux valeurs différentes."
+                ],
+                "duration_ms": 0.0,
+            }
+        effective_languages = languages if languages is not None else lang
         try:
             services = build_plugin_services(orchestrator)
-        except Exception as exc:  # pragma: no cover - orchestrateur minimal
-            logger.info("services de plugin indisponibles: %s", exc)
+        except Exception:  # pragma: no cover - orchestrateur minimal
+            logger.warning("services de plugin indisponibles", exc_info=True)
             services = None
         return await call_plugin_tool_async(
             spec["plugin"],
             query,
             keyword_sets=keyword_sets,
-            lang=lang,
+            lang=effective_languages,
             services=services,
             timeout_s=spec["timeout_s"],
         )
 
     _tool.__name__ = tool_name
     _tool.__doc__ = description
-    mcp.tool(name=tool_name, description=description, annotations=annotations)(
-        _tool
-    )
+    mcp.tool(name=tool_name, description=description, annotations=annotations)(_tool)
 
 
 async def search_rag(
@@ -896,7 +909,9 @@ def create_server(
         elif raw:
             result = await orchestrator.research(
                 request.model_copy(
-                    update={"options": options.model_copy(update={"output": "extracts"})}
+                    update={
+                        "options": options.model_copy(update={"output": "extracts"})
+                    }
                 )
             )
         else:
@@ -1474,7 +1489,7 @@ def create_server(
                 "and following the group's language, relayed by ReefAPI) serves "
                 "the first keyword set — or every set in light use — and "
                 "LangSearch, which has no quota, the second and later ones. "
-                "Add ONE group in Chinese (language \"zh-Hans\") whenever a "
+                'Add ONE group in Chinese (language "zh-Hans") whenever a '
                 "group uses one of `brightdata.categories`: that group is "
                 "answered by Baidu through the Bright Data SERP API (its own "
                 "paid slot, never Decodo or ReefAPI), which is the only way "
@@ -1620,12 +1635,17 @@ class MCPOAuthConfig:
     token_ttl_s: int = 3600
 
 
-def oauth_config_from_env(environ: Optional[Mapping[str, str]] = None) -> Optional[MCPOAuthConfig]:
+def oauth_config_from_env(
+    environ: Optional[Mapping[str, str]] = None
+) -> Optional[MCPOAuthConfig]:
     """Config OAuth lue dans l'environnement, ou None si le mini AS est inactif."""
     client_id = env_value("MCP_OAUTH_CLIENT_ID", environ).strip()
     client_secret = env_value("MCP_OAUTH_CLIENT_SECRET", environ).strip()
     dcr = env_value("MCP_OAUTH_DCR", environ, "false").strip().lower() in (
-        "1", "true", "yes", "on",
+        "1",
+        "true",
+        "yes",
+        "on",
     )
     if not client_id and not dcr:
         return None
@@ -1656,7 +1676,9 @@ def _signing_key(master_token: str) -> bytes:
     ).digest()
 
 
-def _issue_access_token(master_token: str, issuer: str, client_id: str, ttl_s: int) -> str:
+def _issue_access_token(
+    master_token: str, issuer: str, client_id: str, ttl_s: int
+) -> str:
     """JWT HS256 signé, scope ``mcp``, sub = client_id."""
     now = int(time.time())
     header = {"alg": "HS256", "typ": "JWT"}
@@ -1673,7 +1695,9 @@ def _issue_access_token(master_token: str, issuer: str, client_id: str, ttl_s: i
         f"{_b64url_encode(json.dumps(header, separators=(',', ':')).encode())}"
         f".{_b64url_encode(json.dumps(payload, separators=(',', ':')).encode())}"
     )
-    sig = hmac.new(_signing_key(master_token), signing_input.encode(), hashlib.sha256).digest()
+    sig = hmac.new(
+        _signing_key(master_token), signing_input.encode(), hashlib.sha256
+    ).digest()
     return f"{signing_input}.{_b64url_encode(sig)}"
 
 
@@ -1719,7 +1743,9 @@ class _OAuthState:
         with self._lock:
             self._dynamic_clients[client.client_id] = client
 
-    def find_client(self, client_id: str, config: MCPOAuthConfig) -> Optional[MCPOAuthClient]:
+    def find_client(
+        self, client_id: str, config: MCPOAuthConfig
+    ) -> Optional[MCPOAuthClient]:
         if client_id in config.clients:
             return config.clients[client_id]
         with self._lock:
@@ -1802,7 +1828,14 @@ class _OAuthASGI:
         path, method = scope["path"], scope["method"]
         issuer = self._issuer(scope)
 
-        if path in ("/.well-known/oauth-authorization-server", "/.well-known/openid-configuration") and method == "GET":
+        if (
+            path
+            in (
+                "/.well-known/oauth-authorization-server",
+                "/.well-known/openid-configuration",
+            )
+            and method == "GET"
+        ):
             meta = {
                 "issuer": issuer,
                 "authorization_endpoint": f"{issuer}/oauth/authorize",
@@ -1899,15 +1932,36 @@ class _OAuthASGI:
             return
         parsed = urllib.parse.urlparse(redirect_uri)
         if not _redirect_uri_allowed(parsed):
-            await _respond(send, 400, {"error": "invalid_request", "error_description": "redirect_uri https obligatoire"})
+            await _respond(
+                send,
+                400,
+                {
+                    "error": "invalid_request",
+                    "error_description": "redirect_uri https obligatoire",
+                },
+            )
             return
         if client.redirect_uris and redirect_uri not in client.redirect_uris:
-            await _respond(send, 400, {"error": "invalid_request", "error_description": "redirect_uri non enregistrée"})
+            await _respond(
+                send,
+                400,
+                {
+                    "error": "invalid_request",
+                    "error_description": "redirect_uri non enregistrée",
+                },
+            )
             return
         code_challenge = q("code_challenge")
         if client.client_secret is None and not code_challenge:
             # client public : PKCE obligatoire
-            await _respond(send, 400, {"error": "invalid_request", "error_description": "PKCE requis pour un client public"})
+            await _respond(
+                send,
+                400,
+                {
+                    "error": "invalid_request",
+                    "error_description": "PKCE requis pour un client public",
+                },
+            )
             return
         code = secrets.token_urlsafe(32)
         self.state.add_code(
@@ -1920,7 +1974,9 @@ class _OAuthASGI:
             },
         )
         sep = "&" if "?" in redirect_uri else "?"
-        location = f"{redirect_uri}{sep}code={code}" + (f"&state={state}" if state else "")
+        location = f"{redirect_uri}{sep}code={code}" + (
+            f"&state={state}" if state else ""
+        )
         await send(
             {
                 "type": "http.response.start",
@@ -1969,10 +2025,18 @@ class _OAuthASGI:
 
         grant = params.get("grant_type", "")
         if grant == "client_credentials":
-            token = _issue_access_token(self.master, issuer, client_id, self.config.token_ttl_s)
+            token = _issue_access_token(
+                self.master, issuer, client_id, self.config.token_ttl_s
+            )
             await _respond(
-                send, 200,
-                {"access_token": token, "token_type": "Bearer", "expires_in": self.config.token_ttl_s, "scope": "mcp"},
+                send,
+                200,
+                {
+                    "access_token": token,
+                    "token_type": "Bearer",
+                    "expires_in": self.config.token_ttl_s,
+                    "scope": "mcp",
+                },
             )
             return
 
@@ -2000,10 +2064,18 @@ class _OAuthASGI:
             elif client.client_secret is None:
                 await _respond(send, 400, {"error": "invalid_grant"})
                 return
-            token = _issue_access_token(self.master, issuer, client_id, self.config.token_ttl_s)
+            token = _issue_access_token(
+                self.master, issuer, client_id, self.config.token_ttl_s
+            )
             await _respond(
-                send, 200,
-                {"access_token": token, "token_type": "Bearer", "expires_in": self.config.token_ttl_s, "scope": "mcp"},
+                send,
+                200,
+                {
+                    "access_token": token,
+                    "token_type": "Bearer",
+                    "expires_in": self.config.token_ttl_s,
+                    "scope": "mcp",
+                },
             )
             return
 
@@ -2190,10 +2262,9 @@ def _provider_llm(provider: str, model: str) -> Optional[Callable[[str], str]]:
     if not model or provider not in _PROVIDER_ENDPOINTS:
         return None
     base_var, key_var = _PROVIDER_ENDPOINTS[provider]
-    base_url = (
-        os.getenv(base_var)
-        or _PROVIDER_DEFAULT_BASE.get(provider, "")
-    ).rstrip("/")
+    base_url = (os.getenv(base_var) or _PROVIDER_DEFAULT_BASE.get(provider, "")).rstrip(
+        "/"
+    )
     api_key = os.getenv(key_var, "")
     if not (base_url and api_key):
         logger.info("repli %s/%s ignoré : %s absent", provider, model, key_var)
@@ -2269,11 +2340,10 @@ def build_orchestrator_from_env() -> UnifiedSearchOrchestrator:
     droits utilisateur), passez par l'app ktem, qui héberge ce même serveur via
     ``ktem.mcp.server``.
     """
-    from .local_rag import build_local_rag_from_env
-
     # les réglages (SearXNG, Jina, scraping, cache) viennent de l'environnement
     # via BrainedSearchConfig : un seul endroit à documenter
     from .categories import CategorySourceRegistry
+    from .local_rag import build_local_rag_from_env
 
     llm1_fallbacks = _fallback_specs(env_value("LLM1_FALLBACKS"))
     llm2_fallbacks = _fallback_specs(env_value("LLM2_FALLBACKS"))

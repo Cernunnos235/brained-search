@@ -54,6 +54,7 @@ from __future__ import annotations
 import html
 import importlib
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -67,15 +68,10 @@ from brained_search.search_plugins import (
     TARGETS,
     USES,
 )
-from brained_search.search_plugins import (
-    create_snapshot as _create_snapshot,
-)
-from brained_search.search_plugins import (
-    describe_plugins as _describe_plugins,
-)
-from brained_search.search_plugins import (
-    plugins_root as _plugins_root,
-)
+from brained_search.search_plugins import create_snapshot as _create_snapshot
+from brained_search.search_plugins import describe_plugins as _describe_plugins
+from brained_search.search_plugins import plugins_root as _plugins_root
+
 try:  # constante publique du chargeur, avec repli si le module évolue
     from brained_search.search_plugins.loader import PLUGINS_ENV
 except Exception:  # pragma: no cover - dépend du socle
@@ -113,12 +109,20 @@ class PluginApiUnavailable(RuntimeError):
         self.name = name
 
 
+logger = logging.getLogger(__name__)
+
+
 def _find(name: str):
     """Fonction ``name`` dans le premier module du socle qui la fournit."""
     for module_name in _API_MODULES:
         try:
             module = importlib.import_module(module_name)
-        except Exception:  # module absent ou en cours d'écriture
+        except Exception:
+            logger.warning(
+                "Impossible de charger le module de plugins %s",
+                module_name,
+                exc_info=True,
+            )
             continue
         candidate = getattr(module, name, None)
         if callable(candidate):
@@ -402,7 +406,7 @@ def page_link_html(raw: Any) -> str:
         + "téléchargement : "
         + html.escape(url)
         + "</a></p>"
-        '<p><small>Aucun contenu distant n\'est intégré ; l\'archive se '
+        "<p><small>Aucun contenu distant n'est intégré ; l'archive se "
         "télécharge dans le navigateur puis s'importe avec "
         "« Importer une archive de plugin ».</small></p>"
     )
@@ -470,9 +474,7 @@ def read_plugin_file(root: str | Path, name: str, filename: str) -> str:
     return _require("read_plugin_file")(root, name, filename)
 
 
-def write_plugin_file(
-    root: str | Path, name: str, filename: str, content: str
-):
+def write_plugin_file(root: str | Path, name: str, filename: str, content: str):
     return _require("write_plugin_file")(root, name, filename, content)
 
 
@@ -508,7 +510,9 @@ def test_plugin(
 
 def create_snapshot(root: str | Path, name: str) -> Path:
     function = _find("create_snapshot")
-    return function(root, name) if function is not None else _create_snapshot(root, name)
+    return (
+        function(root, name) if function is not None else _create_snapshot(root, name)
+    )
 
 
 def activate_version(root: str | Path, name: str, version: Optional[str] = None):
