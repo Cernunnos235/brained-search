@@ -197,7 +197,8 @@ def test_non_dict_values_are_ignored():
 
 
 def test_empty_and_odd_inputs_render_nothing():
-    for value in ({}, None, [], "", "pas un dict"):
+    inputs: tuple = ({}, None, [], "", "pas un dict")
+    for value in inputs:
         assert plugin_results_html(value) == ""
     # un plugin sans donnée affichable produit tout de même son bloc
     rendered = _html({"demo": {}})
@@ -225,7 +226,7 @@ def test_nested_data_of_any_shape_does_not_raise():
 
 def test_deeply_nested_data_does_not_raise_and_stays_bounded():
     """``json`` et ``repr`` lèvent sur une structure très profonde : filet requis."""
-    deep = {"feuille": 1}
+    deep: dict = {"feuille": 1}
     for _ in range(2000):
         deep = {"niveau": deep}
     rendered = _html(
@@ -247,7 +248,7 @@ def test_deeply_nested_data_does_not_raise_and_stays_bounded():
 
 
 def test_a_huge_deep_structure_never_escapes_the_helper():
-    deep = {}
+    deep: dict = {}
     for _ in range(2500):
         deep = {"niveau": deep}
     sections = plugin_sections({"profond": {"items": [deep], "extra": {"x": deep}}})

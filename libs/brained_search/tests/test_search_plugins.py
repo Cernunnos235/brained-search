@@ -18,6 +18,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -239,7 +240,9 @@ class ValidatePluginTests(TempRootTestCase):
         self.assertEqual(sp.validate_plugin(self.Good()), [])
 
     def test_invalid_attributes_are_reported(self):
-        class Bad(self.Good):
+        Good: Any = self.Good
+
+        class Bad(Good):
             name = "Bad-Name"
             target = "web"
             uses = "everything"
@@ -259,7 +262,9 @@ class ValidatePluginTests(TempRootTestCase):
             self.assertIn(fragment, errors)
 
     def test_reserved_and_too_large_results_are_reported(self):
-        class Reserved(self.Good):
+        Good: Any = self.Good
+
+        class Reserved(Good):
             name = "searxng"
             max_results = sp.MAX_PLUGIN_RESULTS + 1
 

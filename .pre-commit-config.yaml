@@ -60,11 +60,14 @@ repos:
             "types-cachetools",
             types-tzlocal,
           ]
-        args:
-          [
+        args: [
             "--check-untyped-defs",
             "--ignore-missing-imports",
             "--follow-imports=silent",
+            # Deux paquets nommés `tests` (libs/brained_search, libs/kotaemon) :
+            # sans cette option mypy s'arrête sur « Duplicate module named
+            # "tests" » et n'analyse aucun fichier.
+            "--explicit-package-bases",
           ]
         exclude: "^templates/"
   - repo: https://github.com/codespell-project/codespell

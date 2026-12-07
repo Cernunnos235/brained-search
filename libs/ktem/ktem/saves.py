@@ -240,7 +240,7 @@ def dump_index_sources(app) -> list:
 
     indices = []
     for index in getattr(app.index_manager, "indices", []) or []:
-        entry = {
+        entry: dict = {
             "id": getattr(index, "id", None),
             "name": getattr(index, "name", ""),
             "documents": [],

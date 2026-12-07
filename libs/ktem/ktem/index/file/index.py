@@ -35,6 +35,8 @@ class FileIndex(BaseIndex):
         docstore, and (2) the source and the vector store.
     """
 
+    config: dict
+
     def __init__(self, app, id: int, name: str, config: dict):
         super().__init__(app, id, name, config)
 

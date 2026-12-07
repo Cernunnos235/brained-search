@@ -2422,7 +2422,7 @@ class BrainedSearchPage(BasePage):
         user_id,
         progress=gr.Progress(),
     ):
-        empty = (
+        empty: tuple = (
             # ``""`` et non ``[]`` pour l'answer (gr.Markdown) : Gradio appelle
             # ``expandtabs`` sur la valeur, donc une liste levait AttributeError
             # et la mise à jour d'erreur — y compris la purge du bloc plugin —

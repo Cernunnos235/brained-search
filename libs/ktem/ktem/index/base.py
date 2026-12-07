@@ -53,6 +53,8 @@ class BaseIndex(abc.ABC):
         get_retriever_pipelines: return the retriever pipelines when the user chat
     """
 
+    config: dict
+
     def __init__(self, app, id, name, config):
         self._app = app
         self.id = id

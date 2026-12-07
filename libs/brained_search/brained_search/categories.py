@@ -812,7 +812,7 @@ class CategorySourceRegistry:
         :func:`without_api_engines`; for ``hal`` and ``dblp`` no such engine
         exists, so there is nothing to replace and no relay.
         """
-        requests = [
+        requests: list[dict] = [
             {
                 "provider": "searxng",
                 "query": query.query,

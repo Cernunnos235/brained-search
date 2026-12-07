@@ -371,7 +371,7 @@ async def close_pools() -> None:
     pas libérées par le ramasse-miettes de façon déterministe.
     """
     loop = asyncio.get_running_loop()
-    by_ip = _pools.pop(loop, None) or {}
+    by_ip: dict[str, "httpcore.AsyncConnectionPool"] = _pools.pop(loop, None) or {}
     for pool in by_ip.values():
         await _aclose_quietly(pool)
 
@@ -515,11 +515,13 @@ class RobotsCache:
                     body = await _read_capped(resp, 256 * 1024)
                     rp.parse(body.splitlines())
                 else:
-                    rp.allow_all = True  # pas de robots.txt -> autorisé
+                    # ``typeshed`` ne modélise pas les drapeaux posés par
+                    # ``urllib.robotparser`` (attributs créés par ``parse``).
+                    rp.allow_all = True  # type: ignore[attr-defined]
             else:
-                rp.disallow_all = True
+                rp.disallow_all = True  # type: ignore[attr-defined]
         except Exception:
-            rp.allow_all = True  # fail-open sur robots, fail-closed sur SSRF
+            rp.allow_all = True  # type: ignore[attr-defined]  # fail-open robots
         return rp.can_fetch(self._user_agent, url)
 
 

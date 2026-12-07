@@ -116,7 +116,7 @@ class OrchestratorTraceTests(unittest.TestCase):
 
     def _run(self, provider):
         trace = Trace(queries=[])
-        errors = []
+        errors: list = []
         bs_orch.UnifiedSearchOrchestrator._report_failed_engines(
             provider, [], mock.Mock(query="benchmarks"), trace, errors
         )
@@ -141,7 +141,7 @@ class OrchestratorTraceTests(unittest.TestCase):
 
     def test_no_error_when_some_hits_came_back(self):
         trace = Trace(queries=[])
-        errors = []
+        errors: list = []
         bs_orch.UnifiedSearchOrchestrator._report_failed_engines(
             self._PartialProvider([BLOCKED]),
             [SearchHit(title="A", url="https://a.example/1")],

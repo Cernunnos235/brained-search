@@ -347,7 +347,7 @@ class PartialSearchHitsTests(unittest.IsolatedAsyncioTestCase):
         return config
 
     async def test_hits_rendered_before_the_cut_are_kept(self):
-        called = {"scrape": []}
+        called: dict = {"scrape": []}
         saved = _hits()
 
         class _ProviderThatAnswersThenHangs:

@@ -250,7 +250,7 @@ def test_search_request_carries_the_configured_fallbacks():
 
 
 def test_provider_client_builds_each_provider(monkeypatch):
-    built = {}
+    built: dict = {}
 
     class FakeChat:
         def __init__(self, *, base_url, model, api_key, timeout):
@@ -276,7 +276,7 @@ def test_provider_client_builds_each_provider(monkeypatch):
 
 
 def test_provider_client_ollama_falls_back_to_local_without_key(monkeypatch):
-    built = {}
+    built: dict = {}
 
     class FakeChat:
         def __init__(self, *, base_url, model, api_key, timeout):

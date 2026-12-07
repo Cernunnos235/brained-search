@@ -374,6 +374,7 @@ def _openalex_class(hits, *, error: Exception | None = None):
 
     class _OpenAlex:
         name = "openalex"
+        instances: list
 
         def __init__(
             self, mailto="", api_key="", base_url="", timeout_s=10.0, **kwargs

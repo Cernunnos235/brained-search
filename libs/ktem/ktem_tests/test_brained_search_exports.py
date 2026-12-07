@@ -91,7 +91,7 @@ def test_failure_markdown_survives_an_orchestrator_without_trace():
 
 def _run_kwargs(**overrides) -> dict:
     """Tous les champs du formulaire, comme le câblage des événements les passe."""
-    values = {
+    values: dict = {
         name: "" for name in inspect.signature(page.BrainedSearchPage._run).parameters
     }
     values.update(

@@ -244,7 +244,7 @@ def cap_passages(
     """Applique les plafonds globaux (nombre de passages, tokens)."""
     out = passages[:max_passages]
     total = 0
-    kept = []
+    kept: list = []
     for p in out:
         t = token_of(p.text if hasattr(p, "text") else str(p))
         if total + t > max_tokens and kept:

@@ -918,7 +918,7 @@ class SearXNGTests(unittest.TestCase):
 
     def test_general_category_does_not_widen_the_selection(self):
         """« general » est la portée par défaut de SearXNG, pas une sélection."""
-        defaults = (["brave", "duckduckgo", "google", "startpage", "gmx"], [])
+        defaults: tuple = (["brave", "duckduckgo", "google", "startpage", "gmx"], [])
         self.assertEqual(self.provider.select_scope(None, ["general"]), defaults)
         self.assertEqual(self.provider.select_scope(None, ["General", " "]), defaults)
         self.assertEqual(

@@ -431,7 +431,7 @@ class FingerprintTests(PluginSettingsTestCase):
 
     def test_orchestrator_cache_follows_a_config_change(self):
         self.write_plugin("demo", config="enabled = true\n")
-        built = []
+        built: list = []
 
         def fake_build(app, user_id):
             orchestrator = mock.Mock(name=f"orchestrator-{len(built) + 1}")

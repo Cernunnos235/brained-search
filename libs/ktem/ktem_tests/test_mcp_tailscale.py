@@ -41,7 +41,7 @@ def _status_json(hostname: str = "poste.tailnet-abc.ts.net.") -> str:
 
 def _serve_status_json(allow_funnel: bool, port: int = 443) -> str:
     """Sortie de `tailscale serve status --json` (AllowFunnel = port public)."""
-    data = {"TCP": {str(port): {"HTTPS": True}}, "Web": {}}
+    data: dict = {"TCP": {str(port): {"HTTPS": True}}, "Web": {}}
     if allow_funnel:
         data["AllowFunnel"] = {f"poste.tailnet-abc.ts.net:{port}": True}
     return json.dumps(data)

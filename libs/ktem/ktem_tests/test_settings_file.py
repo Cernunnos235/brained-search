@@ -44,7 +44,7 @@ def _page_stub():
 
 def _form_values(**overrides):
     """Valeurs du formulaire dans l'ordre de ``SAVE_FIELD_COMPONENTS``."""
-    values = {name: "" for name in SAVE_FIELD_COMPONENTS}
+    values: dict = {name: "" for name in SAVE_FIELD_COMPONENTS}
     values.update(
         {
             "brief": "Un brief suffisamment long pour la sauvegarde.",
@@ -324,7 +324,7 @@ def test_plugin_apply_calls_the_socle_and_notes_the_standalone_mcp(
         return {"ok": True, "errors": []}
 
     monkeypatch.setattr(plugins_api, "apply_plugin_settings", fake_apply)
-    saved_urls = {}
+    saved_urls: dict = {}
     monkeypatch.setattr(
         plugins_api,
         "save_download_page_url",
@@ -442,7 +442,7 @@ def test_apply_uses_submitted_root_allowlist_and_page_url(tmp_path, monkeypatch)
     page.plugins_allowlist.value = "stale"
     page.plugins_page_url.value = "https://stale.example"
     captured = {}
-    saved_urls = {}
+    saved_urls: dict = {}
 
     def fake_apply(payload):
         captured.update(payload)
@@ -536,7 +536,7 @@ def _direct_page():
 
 def test_direct_plugin_runs_in_its_own_block(monkeypatch):
     page = _direct_page()
-    seen = {}
+    seen: dict = {}
     monkeypatch.setattr(
         plugins_api,
         "run_direct_plugin",
@@ -592,7 +592,7 @@ def test_direct_plugin_refresh_keeps_a_valid_selection(monkeypatch):
 
 
 def test_run_direct_plugin_wrapper_adapts_socle_signatures(monkeypatch):
-    calls = {}
+    calls: dict = {}
 
     def fake_find(name):
         if name == "run_direct_plugin":
@@ -614,7 +614,7 @@ def test_run_direct_plugin_wrapper_adapts_socle_signatures(monkeypatch):
 
 
 def test_run_direct_plugin_wrapper_uses_name_query_signature(monkeypatch):
-    calls = {}
+    calls: dict = {}
 
     def fake_direct(name=None, query=None):
         calls.update(name=name, query=query)

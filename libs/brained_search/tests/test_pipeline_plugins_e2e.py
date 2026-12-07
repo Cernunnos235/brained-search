@@ -516,8 +516,12 @@ class _IntegrationFixture(_PluginFixture, unittest.IsolatedAsyncioTestCase):
         for call in scrape_calls:
             self.assertLessEqual(len(plugin_urls & set(call)), 5)
         # La présélection ne voit jamais une URL du plugin.
-        for call in select_calls:
-            hits = call.args[2] if len(call.args) > 2 else call.kwargs.get("hits", [])
+        for selected in select_calls:
+            hits = (
+                selected.args[2]
+                if len(selected.args) > 2
+                else selected.kwargs.get("hits", [])
+            )
             self.assertFalse(plugin_urls & {hit.url for hit in hits})
 
     async def test_llm1_plugin_passages_and_document_are_split(self):

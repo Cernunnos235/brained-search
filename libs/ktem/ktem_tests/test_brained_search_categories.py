@@ -18,7 +18,7 @@ def test_saving_category_settings_drops_cached_orchestrators(tmp_path, monkeypat
     monkeypatch.setattr(bridge, "_orchestrators", {"user-1": (float("inf"), object())})
 
     engines = {category: ["google", "brave"] for category in SEARCH_CATEGORIES}
-    providers = {category: [] for category in SEARCH_CATEGORIES}
+    providers: dict = {category: [] for category in SEARCH_CATEGORIES}
     providers["news"] = ["langsearch"]
 
     bridge.save_category_settings(engines, providers)

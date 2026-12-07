@@ -162,7 +162,7 @@ class LocalDirRAGBackend:
     # ------------------------------------------------------------- interface
     def list_collections(self) -> list[dict]:
         self._load()
-        seen = {}
+        seen: dict[str, int] = {}
         for coll, fname, _text, _vec in self._chunks:
             seen.setdefault(coll, 0)
             seen[coll] += 1

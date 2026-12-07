@@ -251,7 +251,7 @@ _PROVIDER_LABELS = {
 # Noms déjà attribués (identiques pour le pool et la carte de renommage) :
 # le premier fournisseur d'un modèle garde le nom nu, un deuxième fournisseur
 # du même modèle reçoit « modèle (Fournisseur) » pour rester distinguishable.
-_p_names: dict[str, str] = {}
+_p_names: dict[tuple[str, str], str] = {}
 
 
 def _p(prefix: str, model: str) -> str:

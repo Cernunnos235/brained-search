@@ -97,6 +97,10 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class ScrapeTestCase(unittest.IsolatedAsyncioTestCase):
+    server: ThreadingHTTPServer
+    thread: threading.Thread
+    base: str
+
     @classmethod
     def setUpClass(cls):
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
@@ -111,7 +115,7 @@ class ScrapeTestCase(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
         _Handler.robots_response = (404, b"")
-        self._patchers = [
+        self._patchers: list = [
             mock.patch.object(scrape, "is_safe_url", _test_is_safe_url),
             mock.patch.object(scrape, "assert_public_host", lambda url: None),
             mock.patch.object(scrape, "resolve_public_ips", lambda url: ("127.0.0.1",)),

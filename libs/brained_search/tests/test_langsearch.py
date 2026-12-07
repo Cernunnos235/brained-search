@@ -283,6 +283,7 @@ def _langsearch_class(hits, *, error: Exception | None = None):
 
     class _Lang:
         name = "langsearch"
+        instances: list
 
         def __init__(self, api_key, base_url, timeout_s, **kwargs):
             self.api_key = api_key

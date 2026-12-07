@@ -309,6 +309,7 @@ def _s2_class(hits, *, error: Exception | None = None):
 
     class _SemanticScholar:
         name = "semantic scholar"
+        instances: list
 
         def __init__(self, api_key="", base_url="", timeout_s=10.0, **kwargs):
             self.api_key = api_key
