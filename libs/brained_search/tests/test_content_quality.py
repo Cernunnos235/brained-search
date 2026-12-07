@@ -102,9 +102,7 @@ class RuleBasedSelectionTests(unittest.TestCase):
                 ' "score": 9}], "rejected": []}'
             )
 
-        sel = asyncio.run(
-            llm2.select_urls(fake_llm, "rust memory safety", hits, 2)
-        )
+        sel = asyncio.run(llm2.select_urls(fake_llm, "rust memory safety", hits, 2))
         urls = [item["url"] for item in sel.selected]
         self.assertEqual(urls[0], "https://www.youtube.com/watch?v=abc")
         self.assertEqual(len(urls), 2)

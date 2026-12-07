@@ -20,11 +20,7 @@ from unittest import mock
 
 from brained_search import orchestrator as bs_orch
 from brained_search.categories import WebQuery
-from brained_search.config import (
-    PROFILES,
-    BrainedSearchConfig,
-    normalize_quota_mode,
-)
+from brained_search.config import PROFILES, BrainedSearchConfig, normalize_quota_mode
 from brained_search.models import SearchOptions, SearchRequest, Trace
 from brained_search.providers.base import SearchHit
 
@@ -40,7 +36,9 @@ class FakeSearx:
 
     async def search(self, query, *, max_results=20, **kwargs):
         self.calls.append(query)
-        return [SearchHit(title=h.title, url=h.url, engine="searxng") for h in self.hits]
+        return [
+            SearchHit(title=h.title, url=h.url, engine="searxng") for h in self.hits
+        ]
 
 
 class FakeSerp:
@@ -116,9 +114,13 @@ TWO_GROUPS = [
 
 
 async def _run(orchestrator, request):
-    settings = bs_orch.effective_settings(request, PROFILES["fast"], orchestrator.config)
+    settings = bs_orch.effective_settings(
+        request, PROFILES["fast"], orchestrator.config
+    )
     with mock.patch.object(bs_orch, "scrape_urls", _scrape):
-        return await orchestrator._run_grouped_web(request, settings, Trace(), lambda: 60.0)
+        return await orchestrator._run_grouped_web(
+            request, settings, Trace(), lambda: 60.0
+        )
 
 
 async def _scrape(urls, **kwargs):

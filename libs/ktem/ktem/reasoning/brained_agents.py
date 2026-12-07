@@ -46,13 +46,7 @@ from ktem.utils import SUPPORTED_LANGUAGE_MAP
 from ktem.utils.plugin_results import plugin_results_html
 from ktem.utils.render import Render
 
-from kotaemon.base import (
-    AIMessage,
-    Document,
-    HumanMessage,
-    SystemMessage,
-    ToolMessage,
-)
+from kotaemon.base import AIMessage, Document, HumanMessage, SystemMessage, ToolMessage
 from kotaemon.llms import ChatLLM
 
 logger = logging.getLogger(__name__)

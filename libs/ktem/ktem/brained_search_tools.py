@@ -24,7 +24,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from brained_search.mcp_local import ToolSpec, ToolResult, call_tool, list_tools
+from brained_search.mcp_local import ToolResult, ToolSpec, call_tool, list_tools
 
 logger = logging.getLogger(__name__)
 

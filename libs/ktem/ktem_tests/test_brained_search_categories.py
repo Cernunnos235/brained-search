@@ -8,7 +8,6 @@ reprennent les nouveaux moteurs.
 import json
 
 import pytest
-
 from brained_search.categories import SEARCH_CATEGORIES
 from ktem import brained_search_bridge as bridge
 

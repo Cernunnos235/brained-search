@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from brained_search import search_plugins as sp  # noqa: E402
 
 #: Plugin ``llm2`` minimal : une URL de test, aucun appel réseau.
-HITS_PLUGIN = '''
+HITS_PLUGIN = """
 from brained_search.search_plugins import PluginHit, PluginOutput
 
 
@@ -45,10 +45,10 @@ class Plugin:
         return PluginOutput(
             hits=[PluginHit(url=f"https://example.com/{{i}}") for i in range({count})]
         )
-'''
+"""
 
 #: Plugin ``output`` qui renvoie une donnée JSON et note le contexte reçu.
-OUTPUT_PLUGIN = '''
+OUTPUT_PLUGIN = """
 from brained_search.search_plugins import PluginOutput
 
 
@@ -64,10 +64,10 @@ class Plugin:
     async def search(self, ctx):
         self.seen = ctx
         return PluginOutput(data={{"brief": ctx.brief, "sets": len(ctx.keyword_sets)}})
-'''
+"""
 
 #: Plugin ``output`` dont la donnée dépasse le plafond de sérialisation.
-HUGE_DATA_PLUGIN = '''
+HUGE_DATA_PLUGIN = """
 from brained_search.search_plugins import PluginOutput
 
 
@@ -78,10 +78,10 @@ class Plugin:
 
     async def search(self, ctx):
         return PluginOutput(data={{"blob": "z" * 150000}})
-'''
+"""
 
 #: Plugin ``output`` qui rend un dictionnaire brut (validé par ``PluginOutput``).
-BAD_DICT_PLUGIN = '''
+BAD_DICT_PLUGIN = """
 class Plugin:
     name = "{name}"
     target = "output"
@@ -89,11 +89,11 @@ class Plugin:
 
     async def search(self, ctx):
         return {{"hits": [{{"url": "pas-une-url"}}]}}
-'''
+"""
 
 
 #: Plugin bloquant : ``search`` est synchrone.
-BLOCKING_PLUGIN = '''
+BLOCKING_PLUGIN = """
 import time
 
 from brained_search.search_plugins import PluginOutput
@@ -108,10 +108,10 @@ class Plugin:
     def search(self, ctx):
         time.sleep(0.01)
         return PluginOutput()
-'''
+"""
 
 #: Plugin lent (asynchrone) : sert au test de délai.
-SLOW_PLUGIN = '''
+SLOW_PLUGIN = """
 import asyncio
 
 from brained_search.search_plugins import PluginOutput
@@ -125,10 +125,10 @@ class Plugin:
     async def search(self, ctx):
         await asyncio.sleep(5)
         return PluginOutput()
-'''
+"""
 
 #: Plugin qui lève : l'essai doit le rapporter, jamais le propager.
-ERROR_PLUGIN = '''
+ERROR_PLUGIN = """
 from brained_search.search_plugins import PluginOutput
 
 
@@ -139,10 +139,10 @@ class Plugin:
 
     async def search(self, ctx):
         raise RuntimeError("boum du plugin")
-'''
+"""
 
 #: Plugin qui ne respecte pas sa cible : ``data`` pour ``llm2``.
-BAD_TARGET_PLUGIN = '''
+BAD_TARGET_PLUGIN = """
 from brained_search.search_plugins import PluginOutput
 
 
@@ -153,10 +153,10 @@ class Plugin:
 
     async def search(self, ctx):
         return PluginOutput(data={{"n": 1}})
-'''
+"""
 
 #: Plugin dont ``search`` n'est pas une coroutine : contrat invalide.
-SYNC_SEARCH_PLUGIN = '''
+SYNC_SEARCH_PLUGIN = """
 from brained_search.search_plugins import PluginOutput
 
 
@@ -167,7 +167,7 @@ class Plugin:
 
     def search(self, ctx):
         return PluginOutput()
-'''
+"""
 
 
 def write_plugin(
@@ -293,7 +293,7 @@ class DescribeStateTests(TempRootTestCase):
 
 class EnabledPersistenceTests(TempRootTestCase):
     def test_disabled_then_enabled_changes_the_loader(self):
-        write_plugin(self.root, "alpha", config='threshold = 3\n')
+        write_plugin(self.root, "alpha", config="threshold = 3\n")
 
         state = sp.set_plugin_enabled(self.root, "alpha", False)
         self.assertFalse(state["enabled"])
@@ -350,7 +350,9 @@ class EnabledPersistenceTests(TempRootTestCase):
         base = write_plugin(self.root, "alpha", config="enabled =\n")
         with self.assertRaises(ValueError):
             sp.set_plugin_enabled(self.root, "alpha", True)
-        self.assertEqual((base / "config.toml").read_text(encoding="utf-8"), "enabled =\n")
+        self.assertEqual(
+            (base / "config.toml").read_text(encoding="utf-8"), "enabled =\n"
+        )
 
 
 class PluginConfigTests(TempRootTestCase):
@@ -385,13 +387,20 @@ class PluginConfigTests(TempRootTestCase):
         sp.set_plugin_config(
             self.root,
             "alpha",
-            {"endpoint": "https://api.example.com/v1", "retries": 3,
-             "ratio": 0.5, "flag": False, "tags": ["a", "b"]},
+            {
+                "endpoint": "https://api.example.com/v1",
+                "retries": 3,
+                "ratio": 0.5,
+                "flag": False,
+                "tags": ["a", "b"],
+            },
         )
 
         plugins, errors = sp.load_plugins("alpha", root=self.root)
         self.assertEqual(errors, [])
-        self.assertEqual(plugins[0].plugin_config["endpoint"], "https://api.example.com/v1")
+        self.assertEqual(
+            plugins[0].plugin_config["endpoint"], "https://api.example.com/v1"
+        )
         self.assertEqual(plugins[0].plugin_config["retries"], 3)
         self.assertEqual(plugins[0].plugin_config["tags"], ["a", "b"])
 
@@ -449,7 +458,9 @@ class PluginConfigTests(TempRootTestCase):
 class VersionTests(TempRootTestCase):
     def test_activate_working_then_snapshot(self):
         base = write_plugin(
-            self.root, "alpha", source=HITS_PLUGIN.format(name="alpha", max_results=5, count=1)
+            self.root,
+            "alpha",
+            source=HITS_PLUGIN.format(name="alpha", max_results=5, count=1),
         )
         sp.create_snapshot(self.root, "alpha")
         # Le code de travail change : sans activation, il ne sert pas.
@@ -557,9 +568,7 @@ class WorkingConfigPriorityTests(TempRootTestCase):
         self.assertEqual(plugins[0].timeout_s, 3.0)
 
     def test_working_free_keys_override_snapshot(self):
-        write_plugin(
-            self.root, "alpha", config='enabled = true\nthreshold = 1\n'
-        )
+        write_plugin(self.root, "alpha", config="enabled = true\nthreshold = 1\n")
         sp.create_snapshot(self.root, "alpha")
         sp.set_plugin_config(self.root, "alpha", {"threshold": 9})
 
@@ -685,9 +694,7 @@ class FileEditorTests(TempRootTestCase):
         with self.assertRaises(ValueError):
             sp.write_plugin_file(self.root, "alpha", "plugin.py", "def (:\n")
 
-        self.assertEqual(
-            (base / "plugin.py").read_text(encoding="utf-8"), before
-        )
+        self.assertEqual((base / "plugin.py").read_text(encoding="utf-8"), before)
 
     def test_manifest_must_match_the_folder_and_be_valid(self):
         write_plugin(self.root, "alpha")
@@ -750,8 +757,12 @@ class ArchiveTests(TempRootTestCase):
 
         self.assertEqual(
             sorted(entries),
-            ["alpha/README.md", "alpha/config.toml", "alpha/manifest.json",
-             "alpha/plugin.py"],
+            [
+                "alpha/README.md",
+                "alpha/config.toml",
+                "alpha/manifest.json",
+                "alpha/plugin.py",
+            ],
         )
         self.assertNotIn(b"s3cr3t", entries["alpha/config.toml"])
         self.assertIn(b"threshold = 2", entries["alpha/config.toml"])
@@ -862,8 +873,12 @@ class ArchiveTests(TempRootTestCase):
                 payload,
                 **{
                     "alpha/manifest.json": json.dumps(
-                        {"name": "alpha", "target": "llm2", "uses": "brief",
-                         "active_version": "v0001"}
+                        {
+                            "name": "alpha",
+                            "target": "llm2",
+                            "uses": "brief",
+                            "active_version": "v0001",
+                        }
                     )
                 },
             ),
@@ -980,7 +995,9 @@ class LoadApiTests(TempRootTestCase):
 class TestPluginTests(TempRootTestCase):
     def test_async_plugin_success_is_serializable(self):
         write_plugin(
-            self.root, "alpha", source=HITS_PLUGIN.format(name="alpha", max_results=5, count=2)
+            self.root,
+            "alpha",
+            source=HITS_PLUGIN.format(name="alpha", max_results=5, count=2),
         )
 
         report = sp.test_plugin(
@@ -1024,9 +1041,7 @@ class TestPluginTests(TempRootTestCase):
         )
         plugin, _ = sp.load_plugin("alpha", root=self.root)
 
-        report = sp.test_plugin(
-            plugin=plugin, brief="question", keyword_sets=[["x"]]
-        )
+        report = sp.test_plugin(plugin=plugin, brief="question", keyword_sets=[["x"]])
 
         self.assertTrue(report["ok"], report["errors"])
         self.assertEqual(report["output"]["data"], {"brief": "question", "sets": 1})
@@ -1179,8 +1194,16 @@ class PublicApiTests(TempRootTestCase):
 
     def test_test_plugin_accepts_named_arguments(self):
         parameters = inspect.signature(sp.test_plugin).parameters
-        for name in ("name", "root", "plugin", "brief", "keyword_sets",
-                     "languages", "services", "timeout_s"):
+        for name in (
+            "name",
+            "root",
+            "plugin",
+            "brief",
+            "keyword_sets",
+            "languages",
+            "services",
+            "timeout_s",
+        ):
             self.assertIn(name, parameters)
         self.assertEqual(parameters["timeout_s"].default, 5.0)
 
@@ -1227,7 +1250,12 @@ class UrlPluginTests(TempRootTestCase):
                 "text": "Texte de page.",
                 "date": None,
                 "passages": [
-                    {"text": f"Extrait {index}", "url": url, "title": "Titre", "date": None}
+                    {
+                        "text": f"Extrait {index}",
+                        "url": url,
+                        "title": "Titre",
+                        "date": None,
+                    }
                     for index in range(20)
                 ],
             }
@@ -1393,7 +1421,9 @@ class UrlPluginTests(TempRootTestCase):
         self.assertIn(b"example.org/page", entries["veille/config.toml"])
         self.assertNotIn(b"s3cr3t", entries["veille/config.toml"])
         other = self.root / "autre"
-        state = sp.import_plugin_archive(other, sp.export_plugin_archive(self.root, "veille"))
+        state = sp.import_plugin_archive(
+            other, sp.export_plugin_archive(self.root, "veille")
+        )
         self.assertFalse(state["enabled"])
 
     def _run(self, name, fetch, brief="x", keyword_sets=None):
@@ -1428,10 +1458,18 @@ class UrlPluginScoringTests(UrlPluginTests):
         fetch, _calls = self._fake_fetch(
             self._page(
                 [
-                    {"text": "Rien à voir avec le sujet.", "url": "https://example.org/a"},
-                    {"text": "Le RAG hybride combine recherche lexicale et vecteurs.",
-                     "url": "https://example.org/b"},
-                    {"text": "Un paragraphe sur la météo.", "url": "https://example.org/c"},
+                    {
+                        "text": "Rien à voir avec le sujet.",
+                        "url": "https://example.org/a",
+                    },
+                    {
+                        "text": "Le RAG hybride combine recherche lexicale et vecteurs.",
+                        "url": "https://example.org/b",
+                    },
+                    {
+                        "text": "Un paragraphe sur la météo.",
+                        "url": "https://example.org/c",
+                    },
                 ]
             )
         )
@@ -1456,13 +1494,21 @@ class UrlPluginScoringTests(UrlPluginTests):
         fetch, _calls = self._fake_fetch(
             self._page(
                 [
-                    {"text": "Le rag hybride combine tout.", "url": "https://example.org/a"},
-                    {"text": "Le rag hybride combine recherche.", "url": "https://example.org/b"},
+                    {
+                        "text": "Le rag hybride combine tout.",
+                        "url": "https://example.org/a",
+                    },
+                    {
+                        "text": "Le rag hybride combine recherche.",
+                        "url": "https://example.org/b",
+                    },
                 ]
             )
         )
 
-        report = self._run("veille", fetch, brief="", keyword_sets=[["rag", "recherche"]])
+        report = self._run(
+            "veille", fetch, brief="", keyword_sets=[["rag", "recherche"]]
+        )
 
         data = report["output"]["data"]
         # 2 termes communs pour b (rag + recherche), 1 seul pour a.
@@ -1521,9 +1567,7 @@ class UrlPluginScoringTests(UrlPluginTests):
 
 class UrlPluginWarningTests(UrlPluginTests):
     def test_query_parameters_are_flagged_in_the_tool_description(self):
-        state = sp.create_url_plugin(
-            self.root, "q", "https://example.org/s?q={query}"
-        )
+        state = sp.create_url_plugin(self.root, "q", "https://example.org/s?q={query}")
         manifest = json.loads(
             (self.root / "q" / "manifest.json").read_text(encoding="utf-8")
         )

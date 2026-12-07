@@ -3,7 +3,6 @@ import threading
 from textwrap import dedent
 from typing import Generator
 
-from decouple import config
 from ktem.embeddings.manager import embedding_models_manager as embeddings
 from ktem.llms.manager import llms
 from ktem.reasoning.prompt_optimization import (

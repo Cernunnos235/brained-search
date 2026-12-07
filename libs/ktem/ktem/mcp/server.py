@@ -118,9 +118,7 @@ def selected_plugin_tools(selection=_SELECTION_UNSET) -> Optional[set]:
         selection = selected_tools()
     if selection is None:
         return None
-    return {
-        str(name) for name in selection if str(name).startswith(PLUGIN_TOOL_PREFIX)
-    }
+    return {str(name) for name in selection if str(name).startswith(PLUGIN_TOOL_PREFIX)}
 
 
 def selected_fixed_tools(selection) -> Optional[set]:
@@ -133,9 +131,7 @@ def selected_fixed_tools(selection) -> Optional[set]:
     if selection is None:
         return None
     return {
-        str(name)
-        for name in selection
-        if not str(name).startswith(PLUGIN_TOOL_PREFIX)
+        str(name) for name in selection if not str(name).startswith(PLUGIN_TOOL_PREFIX)
     }
 
 
@@ -167,7 +163,6 @@ def build_mcp_server(app, user_id: str = DEFAULT_MCP_USER):
     contient. Les outils fixes ne sont pas affectés.
     """
     from brained_search.mcp_server import create_server
-
     from ktem.brained_search_bridge import get_orchestrator
 
     selection = selected_tools()
@@ -187,7 +182,6 @@ def _serve(app, settings, user_id: str) -> None:
     manuellement pour permettre l'arrêt à chaud (``restart_mcp_server``).
     """
     import uvicorn
-
     from brained_search.mcp_server import http_app, oauth_config_from_env
 
     from . import tailscale

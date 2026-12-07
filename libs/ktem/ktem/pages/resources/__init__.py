@@ -28,11 +28,7 @@ from ktem.mcp.server import (
 )
 from ktem.mcp.ui import MCPManagement
 from ktem.rerankings.ui import RerankingManagement
-from ktem.saves import (
-    add_export_control,
-    save_part,
-    saved_message_many,
-)
+from ktem.saves import add_export_control, save_part, saved_message_many
 from ktem.utils import plugins as plugins_api
 from sqlmodel import Session, select
 
@@ -210,9 +206,7 @@ class ResourcesTab(BasePage):
         )
         state = plugins_api.safe_dashboard_state()
         first_plugin = state["plugins"][0] if state["plugins"] else {}
-        first_versions = [
-            str(item) for item in first_plugin.get("versions") or []
-        ]
+        first_versions = [str(item) for item in first_plugin.get("versions") or []]
         first_active = first_plugin.get("active_version")
         first_version = (
             first_active
@@ -234,9 +228,7 @@ class ResourcesTab(BasePage):
                 interactive=False,
                 scale=3,
             )
-            self.btn_plugins_refresh = gr.Button(
-                "Rafraîchir", size="sm", scale=0
-            )
+            self.btn_plugins_refresh = gr.Button("Rafraîchir", size="sm", scale=0)
         self.plugin_allowlist_display = gr.Textbox(
             label="Liste d'autorisation effective (ordonnée)",
             value=", ".join(state["allowlist"]),
@@ -256,9 +248,7 @@ class ResourcesTab(BasePage):
             wrap=True,
         )
         if state["errors"]:
-            gr.Markdown(
-                "⚠️ " + " | ".join(str(item) for item in state["errors"])
-            )
+            gr.Markdown("⚠️ " + " | ".join(str(item) for item in state["errors"]))
         if state.get("mcp"):
             gr.Markdown(f"*{state['mcp']}*")
         self.plugins_status = gr.Markdown()
@@ -330,12 +320,8 @@ class ResourcesTab(BasePage):
                 self.btn_url_plugin_create = gr.Button(
                     "Créer", size="sm", variant="primary"
                 )
-                self.btn_url_plugin_test = gr.Button(
-                    "Tester", size="sm"
-                )
-                self.btn_url_plugin_activate = gr.Button(
-                    "Activer", size="sm"
-                )
+                self.btn_url_plugin_test = gr.Button("Tester", size="sm")
+                self.btn_url_plugin_activate = gr.Button("Activer", size="sm")
             self.url_plugin_status = gr.Markdown()
 
         with gr.Accordion("Configuration (config.toml)", open=False):
@@ -403,9 +389,7 @@ class ResourcesTab(BasePage):
                     value="plugin.py",
                     allow_custom_value=True,
                 )
-                self.btn_plugin_file_open = gr.Button(
-                    "Ouvrir", size="sm", scale=0
-                )
+                self.btn_plugin_file_open = gr.Button("Ouvrir", size="sm", scale=0)
             self.plugin_file_content = gr.Code(
                 label="Contenu", language="python", lines=18
             )
@@ -504,9 +488,7 @@ class ResourcesTab(BasePage):
                 "une URL »."
             )
             with gr.Row():
-                self.new_plugin_name = gr.Textbox(
-                    label="Nom", placeholder="mon_plugin"
-                )
+                self.new_plugin_name = gr.Textbox(label="Nom", placeholder="mon_plugin")
                 self.new_plugin_target = gr.Dropdown(
                     label="Cible",
                     choices=list(plugins_api.TARGETS),
@@ -517,9 +499,7 @@ class ResourcesTab(BasePage):
                     choices=list(plugins_api.USES),
                     value="brief",
                 )
-            self.btn_plugin_create = gr.Button(
-                "Créer", size="sm", variant="primary"
-            )
+            self.btn_plugin_create = gr.Button("Créer", size="sm", variant="primary")
             self.plugin_create_status = gr.Markdown()
 
         with gr.Accordion("Page de téléchargement des plugins", open=False):
@@ -536,12 +516,8 @@ class ResourcesTab(BasePage):
                 placeholder="https://exemple.org/plugins",
             )
             with gr.Row():
-                self.btn_plugins_save_url = gr.Button(
-                    "Enregistrer l'URL", size="sm"
-                )
-                self.btn_plugins_open_page = gr.Button(
-                    "Ouvrir la page", size="sm"
-                )
+                self.btn_plugins_save_url = gr.Button("Enregistrer l'URL", size="sm")
+                self.btn_plugins_open_page = gr.Button("Ouvrir la page", size="sm")
             self.plugins_page_html = gr.HTML("")
             self.plugin_archive_url = gr.Textbox(
                 label="URL d'archive (à télécharger dans le navigateur, puis importer)",
@@ -621,9 +597,7 @@ class ResourcesTab(BasePage):
             versions = [str(item) for item in plugin.get("versions") or []]
             active = plugin.get("active_version")
             version_value = (
-                active
-                if active in versions
-                else (versions[0] if versions else None)
+                active if active in versions else (versions[0] if versions else None)
             )
         return (
             gr.update(value=state["root"]),
@@ -752,9 +726,7 @@ class ResourcesTab(BasePage):
         if not name:
             return "Sélectionnez d'abord un plugin."
         try:
-            plugins_api.set_plugin_enabled(
-                self._plugin_root_value(), name, False
-            )
+            plugins_api.set_plugin_enabled(self._plugin_root_value(), name, False)
         except Exception as exc:  # noqa: BLE001
             return f"❌ `{name}` n'a pas pu être désactivé : {exc}"
         message = (
@@ -773,9 +745,7 @@ class ResourcesTab(BasePage):
         state = plugins_api.safe_dashboard_state()
         allowlist = [item for item in state["allowlist"] if item != name]
         try:
-            plugins_api.apply_plugin_settings(
-                {"root": root, "allowlist": allowlist}
-            )
+            plugins_api.apply_plugin_settings({"root": root, "allowlist": allowlist})
         except plugins_api.PluginApiUnavailable:
             try:
                 plugins_api.set_pipeline_plugin_allowlist(allowlist)
@@ -823,9 +793,7 @@ class ResourcesTab(BasePage):
         if errors:
             return "❌ " + "; ".join(errors)
         try:
-            plugins_api.set_plugin_config(
-                self._plugin_root_value(), name, values
-            )
+            plugins_api.set_plugin_config(self._plugin_root_value(), name, values)
         except Exception as exc:  # noqa: BLE001
             return f"❌ Configuration de `{name}` non enregistrée : {exc}"
         return (
@@ -942,9 +910,7 @@ class ResourcesTab(BasePage):
                 "version sélectionnée."
             )
         try:
-            plugins_api.activate_version(
-                self._plugin_root_value(), name, version
-            )
+            plugins_api.activate_version(self._plugin_root_value(), name, version)
         except Exception as exc:  # noqa: BLE001
             return f"❌ Version `{version}` non activée : {exc}"
         return f"✅ `{name}` exécute maintenant la version `{version}`."
@@ -958,9 +924,7 @@ class ResourcesTab(BasePage):
                 "fichiers de travail au lieu de l'instantané actif."
             )
         try:
-            plugins_api.activate_version(
-                self._plugin_root_value(), name, None
-            )
+            plugins_api.activate_version(self._plugin_root_value(), name, None)
         except Exception as exc:  # noqa: BLE001
             return f"❌ Fichiers de travail non restaurés : {exc}"
         return f"✅ `{name}` exécute maintenant ses fichiers de travail."
@@ -969,9 +933,7 @@ class ResourcesTab(BasePage):
         if not name:
             return "Sélectionnez d'abord un plugin.", gr.update()
         try:
-            path = plugins_api.export_plugin_archive(
-                self._plugin_root_value(), name
-            )
+            path = plugins_api.export_plugin_archive(self._plugin_root_value(), name)
         except Exception as exc:  # noqa: BLE001
             return f"❌ Export de `{name}` échoué : {exc}", gr.update()
         return (
@@ -1008,9 +970,7 @@ class ResourcesTab(BasePage):
         if not name:
             return "Saisissez d'abord un nom de plugin."
         try:
-            plugins_api.create_plugin(
-                self._plugin_root_value(), name, target, uses
-            )
+            plugins_api.create_plugin(self._plugin_root_value(), name, target, uses)
         except Exception as exc:  # noqa: BLE001
             return f"❌ Plugin `{name}` non créé : {exc}"
         return (
@@ -1048,9 +1008,7 @@ class ResourcesTab(BasePage):
                 message = f"⚠️ {warning}\n\n{message}"
             return message, gr.update()
         elif name in reserved:
-            message = (
-                f"❌ Nom de plugin réservé : `{name}`. Choisissez un autre nom."
-            )
+            message = f"❌ Nom de plugin réservé : `{name}`. Choisissez un autre nom."
             if warning:
                 message = f"⚠️ {warning}\n\n{message}"
             return message, gr.update()
@@ -1176,7 +1134,8 @@ class ResourcesTab(BasePage):
             "mcp_tools.json",
             "MCP tools",
             lambda: {
-                "selection": None if selected_tools() is None
+                "selection": None
+                if selected_tools() is None
                 else sorted(selected_tools()),
                 "selection_meaning": "null = all tools",
                 "labels": dict(MCP_TOOL_LABELS),
@@ -1207,12 +1166,8 @@ class ResourcesTab(BasePage):
                 "server": "brained_search MCP endpoint hosted by the app",
             }
             if tool in SEARCH_TOOLS:
-                data["settings"] = dict(
-                    PROFILES.get(resolve_profile(tool), {})
-                )
-            paths.append(
-                save_part(f"tools/{tool}.json", f"MCP tool {tool}", data)
-            )
+                data["settings"] = dict(PROFILES.get(resolve_profile(tool), {}))
+            paths.append(save_part(f"tools/{tool}.json", f"MCP tool {tool}", data))
         settings = load_profile_settings()
         paths.append(
             save_part(
@@ -1521,9 +1476,7 @@ class ResourcesTab(BasePage):
 
     def apply_mcp_tools(self, *checked):
         """Enregistre la sélection cochée puis relance l'endpoint MCP."""
-        tools = {
-            tool for tool, on in zip(MCP_TOOL_LABELS, checked) if on
-        }
+        tools = {tool for tool, on in zip(MCP_TOOL_LABELS, checked) if on}
         write_tools_selection(tools)
         return restart_mcp_server(self._app)
 

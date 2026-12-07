@@ -268,15 +268,11 @@ class FileIndexPage(BasePage):
         # Sauvegarde de la partie « Files » (export, jamais relu) : les
         # documents indexés de **tous** les index de l'application.
         with gr.Row():
-            self.btn_files_save = gr.Button(
-                "Save indexed documents to file", size="sm"
-            )
+            self.btn_files_save = gr.Button("Save indexed documents to file", size="sm")
         self.files_save_status = gr.Markdown()
         self.btn_files_save.click(
             lambda: saved_message(
-                save_part(
-                    "files.json", "Files", dump_index_sources(self._app)
-                )
+                save_part("files.json", "Files", dump_index_sources(self._app))
             ),
             inputs=[],
             outputs=[self.files_save_status],

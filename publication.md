@@ -3,10 +3,10 @@
 Complément de [`1.md`](1.md) §8.7 : à lire avant toute publication, ou quand il
 faut retrouver où est un jeton. Les numéros de section sont ceux de `1.md`.
 
-| § | Sujet |
-|---|---|
+| §     | Sujet                                                            |
+| ----- | ---------------------------------------------------------------- |
 | §4.26 | nouveau dépôt GitHub : un commit racine, sans l'historique local |
-| §8.7 | où stocker les jetons (jamais dans le dépôt) |
+| §8.7  | où stocker les jetons (jamais dans le dépôt)                     |
 
 Retour : [`1.md`](1.md) · [`fournisseurs-web.md`](fournisseurs-web.md) ·
 [`mcp.md`](mcp.md) · [`diagnostics.md`](diagnostics.md)
@@ -29,14 +29,14 @@ un objet publié.
 **Ce qui est publié.** Branche locale `publication-github`, commit **`d454048`**
 (« Publication initiale de Brained Search ») :
 
-| Élément | Valeur |
-|---|---|
-| arbre source | `master` = `171fd5d` (494 fichiers) |
-| retiré | `AGENTS.md` (instructions locales + jeton) |
-| ajouté | bloc en fin de `.gitignore` : `AGENTS.md`, `github-token/`, `pannes.md`, `<MagicMock*` |
-| fichiers publiés | **493** |
-| `docs/images/` | **publié** (24 images, 13 Mo) — c'est un changement : les publications précédentes l'excluaient, or `README.md:14` et `README.fr.md:14` affichent `docs/images/preview.png` |
-| total arbre | 21 Mo |
+| Élément          | Valeur                                                                                                                                                                      |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| arbre source     | `master` = `171fd5d` (494 fichiers)                                                                                                                                         |
+| retiré           | `AGENTS.md` (instructions locales + jeton)                                                                                                                                  |
+| ajouté           | bloc en fin de `.gitignore` : `AGENTS.md`, `github-token/`, `pannes.md`, `<MagicMock*`                                                                                      |
+| fichiers publiés | **493**                                                                                                                                                                     |
+| `docs/images/`   | **publié** (24 images, 13 Mo) — c'est un changement : les publications précédentes l'excluaient, or `README.md:14` et `README.fr.md:14` affichent `docs/images/preview.png` |
+| total arbre      | 21 Mo                                                                                                                                                                       |
 
 `git diff --stat master publication-github` ne rend donc que **deux lignes**
 (`.gitignore` +10, `AGENTS.md` −3) : le contenu publié est, au fichier près,
@@ -86,11 +86,11 @@ parent).
 
 ### Sauvegarde locale puis GitHub du 2026-12-04 (20ᵉ passe)
 
-| Étape | Résultat |
-|---|---|
-| sauvegarde locale | commit **`66d3601`** sur `master` — `mcp.md` §4.31 et sa ligne de renvoi dans `1.md` ; **aucun code applicatif touché**, suites non relancées (**436** `libs/brained_search`, **151/152** `libs/ktem`, chiffres de §4.29) |
-| branche publiée | `publication-github` reconstruite en commit **racine `259d2da`** depuis `master` `66d3601` : arbre de `master` moins `AGENTS.md` et `6.md`, plus le bloc d'exclusions de `.gitignore` — **499 fichiers**, 19,7 Mio de blobs |
-| push | `--force-with-lease github publication-github:main` → `+ 1c3d293...259d2da (forced update)` ; `refs/heads/main` distant vérifié à `259d2da` |
+| Étape             | Résultat                                                                                                                                                                                                                    |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| sauvegarde locale | commit **`66d3601`** sur `master` — `mcp.md` §4.31 et sa ligne de renvoi dans `1.md` ; **aucun code applicatif touché**, suites non relancées (**436** `libs/brained_search`, **151/152** `libs/ktem`, chiffres de §4.29)   |
+| branche publiée   | `publication-github` reconstruite en commit **racine `259d2da`** depuis `master` `66d3601` : arbre de `master` moins `AGENTS.md` et `6.md`, plus le bloc d'exclusions de `.gitignore` — **499 fichiers**, 19,7 Mio de blobs |
+| push              | `--force-with-lease github publication-github:main` → `+ 1c3d293...259d2da (forced update)` ; `refs/heads/main` distant vérifié à `259d2da`                                                                                 |
 
 `git diff --stat master publication-github` rend toujours **trois lignes**
 (`.gitignore` +12, `6.md` −259, `AGENTS.md` −3) : le contenu publié reste, au
@@ -100,8 +100,7 @@ Deux constats de cette passe :
 
 - **Le push a pris ~45 min pour un pack de 12,9 Mio** (≈ 4-7 Kio/s, mesuré aussi hors de git :
   `curl` sur `api.github.com` plafonne à 8 Kio/s). Un push coupé par un délai
-  d'attente n'est pas perdu mais n'aboutit pas : `git ls-remote github
-  refs/heads/main` reste l'ancien SHA tant que le `receive-pack` n'est pas
+  d'attente n'est pas perdu mais n'aboutit pas : `git ls-remote github refs/heads/main` reste l'ancien SHA tant que le `receive-pack` n'est pas
   terminé. Relancer le push dans un processus de fond est donc la bonne façon de
   faire ici, pas un appel borné à 2 minutes.
 - **`4.md` existe dans l'arbre de travail mais n'est suivi par personne** : c'est
@@ -116,11 +115,11 @@ reconstruire la branche publiée depuis `master` par le même procédé.
 
 ### Sauvegarde locale puis GitHub du 2026-12-05 (21ᵉ passe)
 
-| Étape | Résultat |
-|---|---|
+| Étape             | Résultat                                                                                                                                                                                                                                                                                                                                             |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | sauvegarde locale | commit **`1838a2e`** sur `master` — 24ᵉ passe : `fast_search` à 3 groupes (`max_keyword_sets` 2 → 3) et descriptions des trois outils de recherche réécrites, plus les tests et la doc qui vont avec ; suites relancées : **471** `libs/brained_search`, **180/181** `libs/ktem` (échec antérieur `test_optimizer_prompt_comes_from_the_repository`) |
-| branche publiée | `publication-github` reconstruite en commit **racine `c855ba6`** depuis `master` `1838a2e` : arbre de `master` moins `AGENTS.md`, `4.md`, `6.md` et `pannes.md`, plus le bloc d'exclusions de `.gitignore` — **511 fichiers**, 13,0 Mio de pack |
-| push | `--force-with-lease=refs/heads/main:259d2da… github publication-github:main` → `+ 259d2da...c855ba6 (forced update)` ; `refs/heads/main` distant vérifié à `c855ba6` |
+| branche publiée   | `publication-github` reconstruite en commit **racine `c855ba6`** depuis `master` `1838a2e` : arbre de `master` moins `AGENTS.md`, `4.md`, `6.md` et `pannes.md`, plus le bloc d'exclusions de `.gitignore` — **511 fichiers**, 13,0 Mio de pack                                                                                                      |
+| push              | `--force-with-lease=refs/heads/main:259d2da… github publication-github:main` → `+ 259d2da...c855ba6 (forced update)` ; `refs/heads/main` distant vérifié à `c855ba6`                                                                                                                                                                                 |
 
 `git diff --stat master publication-github` rend **cinq lignes** (`.gitignore`
 +12, `4.md` −3222, `6.md` −259, `AGENTS.md` −3, `pannes.md` −1) : le contenu
@@ -131,12 +130,10 @@ Trois constats de cette passe :
 - **`4.md` est désormais suivi par `master`** (contrairement à ce qui est écrit
   plus haut) : c'est la copie de travail de l'archive `1+.md`, enrichie du
   journal des passes. Il reste **hors de la branche publiée**, comme `AGENTS.md`,
-  `6.md` et `pannes.md` : le retrait est explicite (`update-index
-  --force-remove`), pas une conséquence du `.gitignore`.
+  `6.md` et `pannes.md` : le retrait est explicite (`update-index --force-remove`), pas une conséquence du `.gitignore`.
 - **Le push est passé en 67 Kio/s** (4 min 30 pour 13,0 Mio), contre 4-7 Kio/s
   la veille : la lenteur du 2026-12-04 n'était pas une constante du réseau. Le
-  push est tout de même lancé en tâche de fond (`setsid nohup … >
-  /tmp/push_github.log`) puis surveillé par `git ls-remote`, seul juge de
+  push est tout de même lancé en tâche de fond (`setsid nohup … > /tmp/push_github.log`) puis surveillé par `git ls-remote`, seul juge de
   l'arrivée du `receive-pack`.
 - **Le jeton n'est jamais sur la ligne de commande** : le helper éphémère lit
   `github-token/github-token` (§8.7), et l'arbre publié a été vérifié sans
@@ -148,11 +145,11 @@ ne le contient pas. Pour l'aligner, reconstruire la branche publiée depuis
 
 ### Sauvegarde locale puis GitHub du 2026-12-05 (26ᵉ passe — APIs OpenAlex et Semantic Scholar)
 
-| Étape | Résultat |
-|---|---|
+| Étape             | Résultat                                                                                                                                                                                                                                                                                                                                                                                |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | sauvegarde locale | commits **`d104ff4`** sur `master` (les deux APIs scientifiques, leurs tests, `tests/conftest.py`, `.env.example`, `routage-langues.md`, 4.md §4.35–4.36) puis **`652858b`** (descriptions MCP et aide de l'onglet) ; suites relancées avant chaque commit : **523** `libs/brained_search`, **180/181** `libs/ktem` (échec antérieur `test_optimizer_prompt_comes_from_the_repository`) |
-| branche publiée | `publication-github` reconstruite **deux fois** en commit **racine** depuis `master` : `ac2976f` après `d104ff4`, puis **`33f2b42`** après `652858b` — arbre de `master` moins `AGENTS.md`, `4.md`, `6.md` et `pannes.md`, plus le bloc d'exclusions de `.gitignore` (blob **réutilisé** de la branche précédente, jamais réécrit) — **516 fichiers** |
-| push | `--force-with-lease=refs/heads/main:<ancien> github publication-github:main`, deux fois : `+ c855ba6...ac2976f` puis `+ ac2976f...33f2b42` (forced update) ; `refs/heads/main` distant vérifié à **`33f2b42`** |
+| branche publiée   | `publication-github` reconstruite **deux fois** en commit **racine** depuis `master` : `ac2976f` après `d104ff4`, puis **`33f2b42`** après `652858b` — arbre de `master` moins `AGENTS.md`, `4.md`, `6.md` et `pannes.md`, plus le bloc d'exclusions de `.gitignore` (blob **réutilisé** de la branche précédente, jamais réécrit) — **516 fichiers**                                   |
+| push              | `--force-with-lease=refs/heads/main:<ancien> github publication-github:main`, deux fois : `+ c855ba6...ac2976f` puis `+ ac2976f...33f2b42` (forced update) ; `refs/heads/main` distant vérifié à **`33f2b42`**                                                                                                                                                                          |
 
 `git diff --stat master publication-github` rend **cinq lignes** (`.gitignore`
 +12, `4.md` −3478, `6.md` −259, `AGENTS.md` −3, `pannes.md` −1) : le contenu
@@ -181,11 +178,11 @@ ne le contient pas. Pour l'aligner, reconstruire la branche publiée depuis
 
 ### Sauvegarde locale puis GitHub du 2026-12-06 (37ᵉ passe — passes 32 à 34)
 
-| Étape | Résultat |
-|---|---|
+| Étape             | Résultat                                                                                                                                                                                                                                                                                                                                                              |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | sauvegarde locale | commit **`52f6d21`** sur `master` — 48 fichiers : affirmations vérifiées phrase par phrase (32ᵉ), socle `providers/api_base.py` et onze fournisseurs avec leurs tests (33ᵉ), outil MCP `scrape_urls` (34ᵉ) ; suites relancées : **661** `libs/brained_search` (24,8 s), **181/182** `libs/ktem` (l'échec antérieur `test_optimizer_prompt_comes_from_the_repository`) |
-| branche publiée | `publication-github` = **`781bfa6`** : arbre de `master` `52f6d21` moins `AGENTS.md`, `4.md`, `6.md` et `pannes.md`, plus le bloc d'exclusions de `.gitignore` (blob `abe6efc` réutilisé) — **533 fichiers** |
-| push | `--force-with-lease=refs/heads/main:33f2b42… github publication-github:main` → `33f2b42..781bfa6` ; `refs/heads/main` distant vérifié à **`781bfa6`** |
+| branche publiée   | `publication-github` = **`781bfa6`** : arbre de `master` `52f6d21` moins `AGENTS.md`, `4.md`, `6.md` et `pannes.md`, plus le bloc d'exclusions de `.gitignore` (blob `abe6efc` réutilisé) — **533 fichiers**                                                                                                                                                          |
+| push              | `--force-with-lease=refs/heads/main:33f2b42… github publication-github:main` → `33f2b42..781bfa6` ; `refs/heads/main` distant vérifié à **`781bfa6`**                                                                                                                                                                                                                 |
 
 `git diff --stat master publication-github` rend **cinq lignes** (`.gitignore`
 +12, `4.md` −4213, `6.md` −259, `AGENTS.md` −3, `pannes.md` −1) : le contenu
@@ -195,10 +192,8 @@ Trois constats de cette passe :
 
 - **Le commit publié n'est plus un commit racine** (écart assumé avec §4.26
   ci-dessus). Un commit racine fait ré-envoyer tout l'arbre : **13 Mio**,
-  mesurés à **27 Kio/s** (`Écriture des objets: 8% (49/610), 1.91 Mio |
-  27.00 Kio/s`), soit ~8 min, alors qu'une commande lancée par l'agent est
-  coupée à 295 s — deux tentatives se sont terminées en `send-pack: unexpected
-  disconnect while reading sideband packet`, une troisième n'a pas été
+  mesurés à **27 Kio/s** (`Écriture des objets: 8% (49/610), 1.91 Mio | 27.00 Kio/s`), soit ~8 min, alors qu'une commande lancée par l'agent est
+  coupée à 295 s — deux tentatives se sont terminées en `send-pack: unexpected disconnect while reading sideband packet`, une troisième n'a pas été
   approuvée. Le commit publié garde donc pour **parent** le commit publié
   précédent (`33f2b42`) : seuls **53 blobs**, **1,3 Mio**, manquaient au dépôt
   distant, et le push est passé en quelques secondes. L'arbre publié est celui
@@ -222,11 +217,11 @@ ne le contient pas.
 
 ### Sauvegarde locale puis GitHub du 2026-12-06 (39ᵉ passe — passes 35, 36 et 38)
 
-| Étape | Résultat |
-|---|---|
+| Étape             | Résultat                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | sauvegarde locale | commit **`4b6ed50`** sur `master` — 49 fichiers : départage déterministe du RRF (35ᵉ), `SearXNGProvider` unique par orchestrateur (36ᵉ), plugins de pipeline (38ᵉ : `search_plugins/`, `plugin_runtime.py`, `plugin_tools.py`, `fetch_service.py`, `ktem/utils/{plugins,plugin_results}.py`, `plugins-api.md`, `examples/brained_plugins/demo_echo/`) et `.gitignore` (+3, `github-token/`) ; suites relancées : **976** `libs/brained_search` (32,5 s), **291/292** `libs/ktem` (l'échec antérieur `test_optimizer_prompt_comes_from_the_repository`) |
-| branche publiée | `publication-github` = **`120faea`** (parent `781bfa6`) : arbre de `master` `4b6ed50` moins `AGENTS.md`, `4.md`, `6.md` et `pannes.md`, plus le bloc d'exclusions de `.gitignore` (blob `abe6efc` réutilisé) — **560 fichiers** |
-| push | `--force-with-lease=refs/heads/main:781bfa6… github publication-github:main` → `781bfa6..120faea` en quelques secondes ; `refs/heads/main` distant vérifié à **`120faea`** |
+| branche publiée   | `publication-github` = **`120faea`** (parent `781bfa6`) : arbre de `master` `4b6ed50` moins `AGENTS.md`, `4.md`, `6.md` et `pannes.md`, plus le bloc d'exclusions de `.gitignore` (blob `abe6efc` réutilisé) — **560 fichiers**                                                                                                                                                                                                                                                                                                                        |
+| push              | `--force-with-lease=refs/heads/main:781bfa6… github publication-github:main` → `781bfa6..120faea` en quelques secondes ; `refs/heads/main` distant vérifié à **`120faea`**                                                                                                                                                                                                                                                                                                                                                                             |
 
 `git diff --stat master publication-github` rend **cinq lignes** (`.gitignore`
 +10/−1, `4.md` −4601, `6.md` −259, `AGENTS.md` −3, `pannes.md` −1) : le contenu
@@ -236,13 +231,12 @@ Deux constats de cette passe :
 
 - **L'arbre publié se construit désormais dans un worktree temporaire** :
   `git worktree add --detach /tmp/pubtree master`, retrait des fichiers privés
-  **dans cette copie**, `.gitignore` remplacé par le blob publié, `git
-  write-tree`, puis `git worktree remove`. L'index réel n'est plus modifié par
+  **dans cette copie**, `.gitignore` remplacé par le blob publié, `git write-tree`, puis `git worktree remove`. L'index réel n'est plus modifié par
   des `update-index --force-remove` : une erreur de manipulation ne peut plus
   toucher l'arbre de travail.
 - **L'échec ktem n'est plus une omission de `git add`** :
   `optimization-agent-system-prompt.md` **n'existe plus** dans l'arbre (absent
-  de `git ls-files` *et* du disque), donc `optimizer_system_prompt()` sert le
+  de `git ls-files` _et_ du disque), donc `optimizer_system_prompt()` sert le
   repli interne, qui ne contient pas « MCP tools ». Le prompt est à retrouver ;
   le test reste le seul rouge de `libs/ktem`.
 
@@ -264,13 +258,13 @@ commits antérieurs (dont `171fd5d`).
 
 Emplacements corrects, tous **hors** de l'arbre de travail :
 
-| Mécanisme | Où le jeton atterrit | Remarque |
-|---|---|---|
-| `gh auth login` | `~/.config/gh/hosts.yml` (0600) | le plus simple, gère aussi `git push` |
-| `git config --global credential.helper store` | `~/.git-credentials` (0600) | écrit en clair, mais hors dépôt et hors historique |
-| `git credential-cache` | mémoire / socket temporaire | rien sur disque, expiration |
-| `~/.netrc` (`machine github.com login … password …`, 0600) | hors dépôt | lisible par `curl`, pas par `git` sans helper |
-| variable d'environnement au moment du push | nulle part | `GITHUB_TOKEN` + `credential.helper` éphémère |
+| Mécanisme                                                  | Où le jeton atterrit            | Remarque                                           |
+| ---------------------------------------------------------- | ------------------------------- | -------------------------------------------------- |
+| `gh auth login`                                            | `~/.config/gh/hosts.yml` (0600) | le plus simple, gère aussi `git push`              |
+| `git config --global credential.helper store`              | `~/.git-credentials` (0600)     | écrit en clair, mais hors dépôt et hors historique |
+| `git credential-cache`                                     | mémoire / socket temporaire     | rien sur disque, expiration                        |
+| `~/.netrc` (`machine github.com login … password …`, 0600) | hors dépôt                      | lisible par `curl`, pas par `git` sans helper      |
+| variable d'environnement au moment du push                 | nulle part                      | `GITHUB_TOKEN` + `credential.helper` éphémère      |
 
 À l'inverse, ne jamais écrire un jeton dans : un fichier suivi (`AGENTS.md`,
 `README`, `PUBLIER-SUR-GITLAB.md` — supprimé pour cette raison), une ligne de
@@ -286,8 +280,7 @@ un jeton qui a circulé doit être **révoqué puis régénéré** sur GitHub
 (Settings → Developer settings → Personal access tokens).
 
 Constat du 2026-12-02 : le jeton d'`AGENTS.md` est **révoqué** — un push avec
-lui rend `remote: Invalid username or token. Password authentication is not
-supported for Git operations`. La publication GitHub est restée bloquée tant
+lui rend `remote: Invalid username or token. Password authentication is not supported for Git operations`. La publication GitHub est restée bloquée tant
 qu'aucun identifiant valide n'était installé.
 
 Constat du 2026-12-04 (dépôt recréé, §4.26) : le jeton de

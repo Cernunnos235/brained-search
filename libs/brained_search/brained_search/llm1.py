@@ -211,7 +211,9 @@ def build_passages_block(passages: list[Passage]) -> str:
             )
         else:
             loc = p.source + (f" (page {p.page_label})" if p.page_label else "")
-            blocks.append(f'<rag_source id="{p.id}" source="{loc}">\n{p.text}\n</rag_source>')
+            blocks.append(
+                f'<rag_source id="{p.id}" source="{loc}">\n{p.text}\n</rag_source>'
+            )
     return "\n\n".join(blocks)
 
 
@@ -265,8 +267,14 @@ def _as_bool(value) -> Optional[bool]:
     if isinstance(value, bool):
         return value
     if isinstance(value, str):
-        return {"true": True, "vrai": True, "oui": True, "false": False,
-                "faux": False, "non": False}.get(value.strip().lower())
+        return {
+            "true": True,
+            "vrai": True,
+            "oui": True,
+            "false": False,
+            "faux": False,
+            "non": False,
+        }.get(value.strip().lower())
     return None
 
 
@@ -328,7 +336,9 @@ def followup_plan(parsed: dict, max_sets: int = 0) -> FollowUpPlan:
     return plan
 
 
-def to_claims(parsed: dict, passages: list[Passage]) -> tuple[list[Claim], list[Contradiction], list[str]]:
+def to_claims(
+    parsed: dict, passages: list[Passage]
+) -> tuple[list[Claim], list[Contradiction], list[str]]:
     """Convertit le JSON de sum_LLM en modèles Pydantic."""
     by_id = {p.id: p for p in passages}
     claims: list[Claim] = []
@@ -339,8 +349,12 @@ def to_claims(parsed: dict, passages: list[Passage]) -> tuple[list[Claim], list[
         claims.append(
             Claim(
                 text=str(c["text"]),
-                type=c.get("type", "fact") if c.get("type") in ("fact", "opinion", "contradiction") else "fact",
-                confidence=c.get("confidence", "medium") if c.get("confidence") in ("high", "medium", "low") else "medium",
+                type=c.get("type", "fact")
+                if c.get("type") in ("fact", "opinion", "contradiction")
+                else "fact",
+                confidence=c.get("confidence", "medium")
+                if c.get("confidence") in ("high", "medium", "low")
+                else "medium",
                 evidence=evidence,
             )
         )

@@ -75,11 +75,7 @@ def _content_tokens(words: list[str]) -> list[str]:
     return [
         w
         for w in words
-        if (
-            w in _NEGATIONS
-            or len(w) > 2
-            or any(c.isdigit() for c in w)
-        )
+        if (w in _NEGATIONS or len(w) > 2 or any(c.isdigit() for c in w))
         and w not in _STOPWORDS
     ]
 
@@ -203,8 +199,7 @@ def verify_quote(quote: str, source_text: str, threshold: float = 0.85) -> bool:
     if q in s:
         return True
     return any(
-        _verify_against(q, window, threshold)
-        for window in _source_windows(source_text)
+        _verify_against(q, window, threshold) for window in _source_windows(source_text)
     )
 
 
@@ -262,7 +257,9 @@ def build_verifier_prompt(claim: str, passage: str) -> str:
     return VERIFIER_PROMPT.format(claim=claim, passage=passage[:4000])
 
 
-_VERDICT_RE = re.compile(r"\b(SUPPORTED|REFUTED|UNKNOWN|NOT SUPPORTED|UNSUPPORTED|UNCLEAR)\b", re.IGNORECASE)
+_VERDICT_RE = re.compile(
+    r"\b(SUPPORTED|REFUTED|UNKNOWN|NOT SUPPORTED|UNSUPPORTED|UNCLEAR)\b", re.IGNORECASE
+)
 
 
 def parse_verifier_verdict(raw: str) -> Optional[bool]:

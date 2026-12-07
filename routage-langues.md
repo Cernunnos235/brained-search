@@ -32,15 +32,15 @@ requête, et le code de langue envoyé reste le sien.
 Ajouter une langue = **une ligne** dans `LANGUAGE_COUNTRIES` (pays) et, si elle a
 un moteur dédié, dans `LANGUAGES` + `ENGINE_LANGUAGES`.
 
-| # | Langue | Code | Pays du SERP | Moteurs natifs de la langue |
-|---|---|---|---|---|
-| 1 | English | `en` | `US` | *(agrégateurs seuls : c'est la langue de référence)* |
-| 2 | Chinese | `zh` | `CN` | `baidu` |
-| 3 | French | `fr` | `FR` | `qwant` |
-| 4 | German | `de` | `DE` | `gmx` |
-| 5 | Russian | `ru` | `RU` | `yandex` (sert aussi `uk`, `be`) |
-| 6 | Korean | `ko` | `KR` | `naver` |
-| 7 | Czech | `cs` | `CZ` | `seznam` |
+| #   | Langue  | Code | Pays du SERP | Moteurs natifs de la langue                          |
+| --- | ------- | ---- | ------------ | ---------------------------------------------------- |
+| 1   | English | `en` | `US`         | _(agrégateurs seuls : c'est la langue de référence)_ |
+| 2   | Chinese | `zh` | `CN`         | `baidu`                                              |
+| 3   | French  | `fr` | `FR`         | `qwant`                                              |
+| 4   | German  | `de` | `DE`         | `gmx`                                                |
+| 5   | Russian | `ru` | `RU`         | `yandex` (sert aussi `uk`, `be`)                     |
+| 6   | Korean  | `ko` | `KR`         | `naver`                                              |
+| 7   | Czech   | `cs` | `CZ`         | `seznam`                                             |
 
 Sept langues suffisent donc à décrire les moteurs non anglophones du catalogue
 SearXNG. **Chaque moteur cité a été vérifié dans le catalogue amont** :
@@ -104,6 +104,7 @@ moteur de ce nom (option C, trace `searxng:<moteur>`) ; `hal` et `dblp` n'ayant
 pas de moteur d'instance, leur échec est nommé tel quel, sans relais.
 
 <!-- table:engines -->
+<!-- prettier-ignore -->
 | Catégorie | en | zh | fr | de | ru | ko | cs |
 |---|---|---|---|---|---|---|---|
 | `general` | brave | brave | brave | brave | brave | brave | brave |
@@ -127,6 +128,7 @@ pas de moteur d'instance, leur échec est nommé tel quel, sans relais.
 | `mathematics` | → brave | baidu | → qwant | → gmx | → yandex | → naver | → seznam |
 | `science_other` | → brave | baidu | → qwant | → gmx | → yandex | → naver | → seznam |
 | `social_media` | reddit | mastodon | mastodon | mastodon | mastodon | mastodon | mastodon |
+
 <!-- /table:engines -->
 
 Trois conséquences à connaître :
@@ -160,6 +162,7 @@ qu'ils remplacent), `hal` couvre le français et l'anglais, `openalex` et
 `crossref` toutes les langues. Aucune ne consomme de quota.
 
 <!-- table:apis -->
+<!-- prettier-ignore -->
 | API | en | zh | fr | de | ru | ko | cs |
 |---|---|---|---|---|---|---|---|
 | pays du SERP (`gl`) | `US` | `CN` | `FR` | `DE` | `RU` | `KR` | `CZ` |
@@ -176,6 +179,7 @@ qu'ils remplacent), `hal` couvre le français et l'anglais, `openalex` et
 | `github` | oui (`searxng:github`) | — | — | — | — | — | — |
 | `hackernews` | oui | — | — | — | — | — | — |
 | `gdelt` | oui | oui | oui | oui | oui | oui | oui |
+
 <!-- /table:apis -->
 
 **Quatre décisions de routage** (`categories.route_category`) :
@@ -197,6 +201,7 @@ qu'ils remplacent), `hal` couvre le français et l'anglais, `openalex` et
 Catégories qui ouvrent le canal chinois (`BAIDU_CATEGORIES`) :
 
 <!-- table:baidu -->
+<!-- prettier-ignore -->
 - `it`
 - `academic`
 - `ai`
@@ -212,14 +217,14 @@ Catégories qui ouvrent le canal chinois (`BAIDU_CATEGORIES`) :
 
 ## 4. Où le routage s'applique
 
-| Couche | Ce qu'elle reçoit | Effet |
-|---|---|---|
-| `providers/searxng.py` (`search`) | la liste `engines` et **chaque** langue qu'elle interroge | un jeu de moteurs **par langue** dans une même recherche, et une clé de cache qui les distingue |
-| `categories.CategorySourceRegistry.searxng_engines` | catégorie, index de l'ensemble, langue | moteur *N* de la liste **filtrée**, repli si elle est vide |
-| `categories.route_category` | catégorie, langue | moteurs, canal chinois, SERP, LangSearch — la décision que lit aussi cette page |
-| `orchestrator._run_grouped_web` | `WebQuery` (mots-clés, langue, catégorie) | une requête SearXNG par ensemble, avec son moteur et sa langue |
-| `orchestrator._run_web` (l'onglet) | `options.lang` | une requête SearXNG par langue, moteurs filtrés dans le fournisseur |
-| second tour (`_second_pass_plan`) | ensembles écrits par sum_LLM, langue et catégorie comprises | voie **groupée**, donc le même routage que le premier tour |
+| Couche                                              | Ce qu'elle reçoit                                           | Effet                                                                                           |
+| --------------------------------------------------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `providers/searxng.py` (`search`)                   | la liste `engines` et **chaque** langue qu'elle interroge   | un jeu de moteurs **par langue** dans une même recherche, et une clé de cache qui les distingue |
+| `categories.CategorySourceRegistry.searxng_engines` | catégorie, index de l'ensemble, langue                      | moteur _N_ de la liste **filtrée**, repli si elle est vide                                      |
+| `categories.route_category`                         | catégorie, langue                                           | moteurs, canal chinois, SERP, LangSearch — la décision que lit aussi cette page                 |
+| `orchestrator._run_grouped_web`                     | `WebQuery` (mots-clés, langue, catégorie)                   | une requête SearXNG par ensemble, avec son moteur et sa langue                                  |
+| `orchestrator._run_web` (l'onglet)                  | `options.lang`                                              | une requête SearXNG par langue, moteurs filtrés dans le fournisseur                             |
+| second tour (`_second_pass_plan`)                   | ensembles écrits par sum_LLM, langue et catégorie comprises | voie **groupée**, donc le même routage que le premier tour                                      |
 
 Le **repli** de la règle 3 est visible dans la trace : la ligne
 `web: … ; search engines engines=qwant …` nomme le moteur réellement

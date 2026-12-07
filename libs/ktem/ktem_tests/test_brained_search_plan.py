@@ -17,7 +17,6 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pytest
-
 from brained_search import SearchRequest, SearchResult
 from brained_search.planner import ResearchPlan
 from ktem.pages.brained_search import BrainedSearchPage

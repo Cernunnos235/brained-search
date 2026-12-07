@@ -16,7 +16,6 @@ from types import SimpleNamespace
 
 import gradio as gr
 import pytest
-
 from ktem.pages import resources
 from ktem.utils import plugins as plugin_api
 
@@ -272,9 +271,7 @@ def test_plugin_config_is_written_through_the_agreed_api(tab, monkeypatch):
         "local": True,
         "api_url": "https://example.org/search",
     }
-    bad = tab.save_plugin_config(
-        "demo", 5, 2.5, 0.7, "fast", False, "ligne sans égal"
-    )
+    bad = tab.save_plugin_config("demo", 5, 2.5, 0.7, "fast", False, "ligne sans égal")
     assert bad.startswith("❌")
 
 
@@ -362,8 +359,7 @@ def test_snapshot_activate_and_restore_call_the_agreed_api(tab, monkeypatch):
     monkeypatch.setattr(
         plugin_api,
         "create_snapshot",
-        lambda root, name: calls.append(("snapshot", name))
-        or Path("/tmp/v0002"),
+        lambda root, name: calls.append(("snapshot", name)) or Path("/tmp/v0002"),
     )
     monkeypatch.setattr(
         plugin_api,
@@ -388,9 +384,7 @@ def test_snapshot_activate_and_restore_call_the_agreed_api(tab, monkeypatch):
 def test_export_and_import_archives(tab, monkeypatch, tmp_path):
     archive = tmp_path / "demo.zip"
     archive.write_bytes(b"PK")
-    monkeypatch.setattr(
-        plugin_api, "export_plugin_archive", lambda root, name: archive
-    )
+    monkeypatch.setattr(plugin_api, "export_plugin_archive", lambda root, name: archive)
     imported = {}
     monkeypatch.setattr(
         plugin_api,
@@ -518,9 +512,7 @@ def test_url_plugin_name_collision_gets_a_suffix(tab, monkeypatch):
         },
     )
 
-    _message, name_update = tab.create_url_plugin(
-        "", "https://exemple.org/page", ""
-    )
+    _message, name_update = tab.create_url_plugin("", "https://exemple.org/page", "")
 
     assert created["name"] == "page_exemple_org_page_2"
     assert name_update["value"] == created["name"]

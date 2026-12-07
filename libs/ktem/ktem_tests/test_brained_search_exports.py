@@ -13,8 +13,7 @@ from pathlib import Path
 
 import gradio as gr
 import pytest
-
-from brained_search.models import SearchRequest, SearchOptions, SearchResult, Trace
+from brained_search.models import SearchOptions, SearchRequest, SearchResult, Trace
 from ktem.pages import brained_search as page
 
 
@@ -136,7 +135,9 @@ def _run_kwargs(**overrides) -> dict:
 @pytest.fixture
 def failing_orchestrator(monkeypatch):
     class _Orchestrator:
-        config = type("_Config", (), {"langsearch_api_key": None, "anysearch_api_key": None})()
+        config = type(
+            "_Config", (), {"langsearch_api_key": None, "anysearch_api_key": None}
+        )()
         last_trace = Trace(queries=["searxng délai"], stages={"web": 0.5})
 
         async def research(self, request):

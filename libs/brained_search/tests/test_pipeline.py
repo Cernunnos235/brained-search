@@ -51,8 +51,8 @@ from brained_search.llm2 import (  # noqa: E402
     select_urls,
 )
 from brained_search.models import (  # noqa: E402
-    LLMFallback,
     MAX_LANGUAGES,
+    LLMFallback,
     Passage,
     SearchOptions,
     SearchRequest,
@@ -61,9 +61,8 @@ from brained_search.models import (  # noqa: E402
 from brained_search.providers.base import SearchHit  # noqa: E402
 from brained_search.providers.searxng import (  # noqa: E402
     MAX_LANGUAGES as searxng_max_languages,
-    STANDARD_CATEGORIES,
-    SearXNGProvider,
 )
+from brained_search.providers.searxng import STANDARD_CATEGORIES, SearXNGProvider
 
 
 def _request(**options) -> SearchRequest:
@@ -77,12 +76,33 @@ def _request(**options) -> SearchRequest:
 
 def _hits() -> list[SearchHit]:
     return [
-        SearchHit(title="A", url="https://alpha.example/a", snippet="rag hybride", engine="bing"),
-        SearchHit(title="B", url="https://beta.example/b", snippet="fusion rrf", engine="google"),
-        SearchHit(title="C", url="https://gamma.example/c", snippet="autre", engine="mojeek"),
-        SearchHit(title="D", url="https://www.alpha.example/d", snippet="alpha bis", engine="bing"),
-        SearchHit(title="E", url="https://alpha.example/e", snippet="alpha ter", engine="bing"),
-        SearchHit(title="F", url="https://delta.example/f", snippet="delta", engine="brave"),
+        SearchHit(
+            title="A",
+            url="https://alpha.example/a",
+            snippet="rag hybride",
+            engine="bing",
+        ),
+        SearchHit(
+            title="B",
+            url="https://beta.example/b",
+            snippet="fusion rrf",
+            engine="google",
+        ),
+        SearchHit(
+            title="C", url="https://gamma.example/c", snippet="autre", engine="mojeek"
+        ),
+        SearchHit(
+            title="D",
+            url="https://www.alpha.example/d",
+            snippet="alpha bis",
+            engine="bing",
+        ),
+        SearchHit(
+            title="E", url="https://alpha.example/e", snippet="alpha ter", engine="bing"
+        ),
+        SearchHit(
+            title="F", url="https://delta.example/f", snippet="delta", engine="brave"
+        ),
     ]
 
 
@@ -130,7 +150,9 @@ class OptionsTests(unittest.TestCase):
         self.assertTrue(settings.second_pass)
 
     def test_config_supplies_scraping_defaults(self):
-        config = bs_config.BrainedSearchConfig(max_page_bytes=123_456, use_jina_fallback=False)
+        config = bs_config.BrainedSearchConfig(
+            max_page_bytes=123_456, use_jina_fallback=False
+        )
         settings = bs_orch.effective_settings(
             _request(), bs_config.PROFILES["balanced"], config
         )
@@ -249,7 +271,9 @@ class PresetAndToggleTests(unittest.TestCase):
             settings = bs_orch.effective_settings(
                 _request(), bs_config.PROFILES[profile], bs_config.BrainedSearchConfig()
             )
-            self.assertEqual(settings.deadline_s, bs_config.PROFILES[profile]["deadline_s"])
+            self.assertEqual(
+                settings.deadline_s, bs_config.PROFILES[profile]["deadline_s"]
+            )
 
     def test_explicit_deadline_still_wins(self):
         settings = bs_orch.effective_settings(
@@ -312,11 +336,15 @@ class RerankerToggleTests(unittest.TestCase):
 
 class ConfigEnvTests(unittest.TestCase):
     def test_new_prefix_is_read(self):
-        with mock.patch.dict("os.environ", {"BRAINED_MAX_PAGE_BYTES": "1500"}, clear=False):
+        with mock.patch.dict(
+            "os.environ", {"BRAINED_MAX_PAGE_BYTES": "1500"}, clear=False
+        ):
             self.assertEqual(bs_config._env_int("MAX_PAGE_BYTES", 2_000_000), 1500)
 
     def test_legacy_prefix_still_accepted(self):
-        with mock.patch.dict("os.environ", {"BRAINDED_JINA_FALLBACK": "false"}, clear=False):
+        with mock.patch.dict(
+            "os.environ", {"BRAINDED_JINA_FALLBACK": "false"}, clear=False
+        ):
             self.assertFalse(bs_config._env_bool("JINA_FALLBACK", True))
 
     def test_documented_env_vars_are_actually_read(self):
@@ -407,7 +435,9 @@ class FusionTests(unittest.TestCase):
                 [hit.url for hit, _score in fused],
                 [hits[0].url, hits[1].url, hits[2].url],
             )
-            self.assertEqual({hit.url for hit, _ in fused}, {hits[i].url for i in permutation})
+            self.assertEqual(
+                {hit.url for hit, _ in fused}, {hits[i].url for i in permutation}
+            )
 
     def test_rrf_tie_breaks_on_alphabetical_url(self):
         hits = _hits()
@@ -456,7 +486,9 @@ class FusionTests(unittest.TestCase):
         item, score = fused[0]
         self.assertIs(item, first)
         self.assertIs(item, fused[0][0])
-        self.assertEqual((item.title, item.snippet, item.engine), ("A", "rag hybride", "bing"))
+        self.assertEqual(
+            (item.title, item.snippet, item.engine), ("A", "rag hybride", "bing")
+        )
         self.assertAlmostEqual(score, 1 / 61 + 1 / 61)
 
     def test_rrf_mixed_identifiers_do_not_raise(self):
@@ -472,7 +504,12 @@ class FusionTests(unittest.TestCase):
         items = [
             Passage(id="w1", kind="web", text=base, source="https://a"),
             Passage(id="w2", kind="web", text=base + " copie", source="https://b"),
-            Passage(id="w3", kind="web", text="sujet totalement différent sur la météo", source="https://c"),
+            Passage(
+                id="w3",
+                kind="web",
+                text="sujet totalement différent sur la météo",
+                source="https://c",
+            ),
         ]
         kept = dedupe_near_duplicates(items)
         self.assertEqual([p.id for p in kept], ["w1", "w3"])
@@ -489,10 +526,22 @@ class FusionTests(unittest.TestCase):
 
     def test_cap_per_source_limits_url_and_domain(self):
         passages = [
-            Passage(id=f"w{i}", kind="web", text=f"t{i}", source=f"https://a.example/{i % 2}", url=f"https://a.example/{i % 2}")
+            Passage(
+                id=f"w{i}",
+                kind="web",
+                text=f"t{i}",
+                source=f"https://a.example/{i % 2}",
+                url=f"https://a.example/{i % 2}",
+            )
             for i in range(8)
         ] + [
-            Passage(id="w9", kind="web", text="t9", source="https://b.example/x", url="https://b.example/x"),
+            Passage(
+                id="w9",
+                kind="web",
+                text="t9",
+                source="https://b.example/x",
+                url="https://b.example/x",
+            ),
         ]
         kept = cap_per_source(passages, max_per_url=2, max_per_domain=3)
         by_url: dict[str, int] = {}
@@ -567,13 +616,17 @@ class LLM2Tests(unittest.TestCase):
             select_urls(llm2, "rag hybride", _hits(), 3, llm2_timeout_s=2)
         )
         self.assertEqual(len(selection.selected), 3)
-        self.assertNotIn("https://invente.example/x", [s["url"] for s in selection.selected])
+        self.assertNotIn(
+            "https://invente.example/x", [s["url"] for s in selection.selected]
+        )
         self.assertTrue(selection.used_fallback)
         self.assertTrue(any("inconnue" in r["reason"] for r in selection.rejected))
 
     def test_partial_llm2_selection_is_completed(self):
         def llm2(prompt: str) -> str:
-            return json.dumps({"selected": [{"url": "https://alpha.example/a", "reason": "ok"}]})
+            return json.dumps(
+                {"selected": [{"url": "https://alpha.example/a", "reason": "ok"}]}
+            )
 
         selection = asyncio.run(
             select_urls(llm2, "rag hybride", _hits(), 3, llm2_timeout_s=2)
@@ -592,14 +645,27 @@ class LLM2Tests(unittest.TestCase):
         """Régression : domain_count utilisait « www.alpha » alors que le filtre
         utilisait « alpha »."""
         selection = rule_based_select(_hits(), "rag hybride", 6, max_per_domain=1)
-        roots = [hit.split("//")[1].split("/")[0].removeprefix("www.") for hit in [s["url"] for s in selection.selected]]
+        roots = [
+            hit.split("//")[1].split("/")[0].removeprefix("www.")
+            for hit in [s["url"] for s in selection.selected]
+        ]
         self.assertEqual(len(roots), len(set(roots)), roots)
 
     def test_rule_based_select_uses_freshness(self):
         recent = (date.today() - timedelta(days=3)).isoformat()
         hits = [
-            SearchHit(title="vieux", url="https://a.example/1", snippet="rag hybride", published="2015-01-01"),
-            SearchHit(title="récent", url="https://b.example/2", snippet="rag hybride", published=recent),
+            SearchHit(
+                title="vieux",
+                url="https://a.example/1",
+                snippet="rag hybride",
+                published="2015-01-01",
+            ),
+            SearchHit(
+                title="récent",
+                url="https://b.example/2",
+                snippet="rag hybride",
+                published=recent,
+            ),
         ]
         selection = rule_based_select(hits, "rag hybride", 1, freshness="month")
         self.assertEqual(selection.selected[0]["url"], "https://b.example/2")
@@ -612,7 +678,9 @@ class LLM2Tests(unittest.TestCase):
 
     def test_expand_queries_cleans_variants(self):
         def llm2(prompt: str) -> str:
-            return json.dumps({"variants": ["after:2024 rag hybride", "hybrid retrieval"]})
+            return json.dumps(
+                {"variants": ["after:2024 rag hybride", "hybrid retrieval"]}
+            )
 
         variants = asyncio.run(expand_queries(llm2, "brief", ["rag hybride"], 2))
         # la variante nettoyée retombe sur la requête d'origine (doublon écarté)
@@ -660,8 +728,15 @@ class LLM2Tests(unittest.TestCase):
             ),
             [],
         )
-        self.assertEqual(asyncio.run(queries_for_gaps(None, "brief", ["manque X"], 3)), [])
-        self.assertEqual(asyncio.run(queries_for_gaps(lambda p: '{"queries": []}', "brief", ["manque X"], 3)), [])
+        self.assertEqual(
+            asyncio.run(queries_for_gaps(None, "brief", ["manque X"], 3)), []
+        )
+        self.assertEqual(
+            asyncio.run(
+                queries_for_gaps(lambda p: '{"queries": []}', "brief", ["manque X"], 3)
+            ),
+            [],
+        )
 
 
 class TodayDateTests(unittest.IsolatedAsyncioTestCase):
@@ -752,12 +827,21 @@ class SearXNGTests(unittest.TestCase):
         """Un moteur muet sur un sujet pointu (Wikipedia) n'est plus puni."""
         self.provider._fetch = mock.AsyncMock(  # type: ignore[method-assign]
             return_value=(
-                [{"url": "https://a.example/1", "title": "A", "content": "x", "engine": "bing"}],
+                [
+                    {
+                        "url": "https://a.example/1",
+                        "title": "A",
+                        "content": "x",
+                        "engine": "bing",
+                    }
+                ],
                 [],
             )
         )
         for i in range(6):
-            asyncio.run(self.provider.search(f"requête {i}", lang=["fr"], use_cache=False))
+            asyncio.run(
+                self.provider.search(f"requête {i}", lang=["fr"], use_cache=False)
+            )
         self.assertIsNone(self.provider._disabled_engines_param())
 
     def test_ads_redirect_urls_are_dropped(self):
@@ -815,7 +899,9 @@ class SearXNGTests(unittest.TestCase):
         ajoutent pas (une recherche « science » ne doit pas ramener du web
         généraliste)."""
         asyncio.run(
-            self.provider.search("rag", lang=["fr"], categories=["science"], use_cache=False)
+            self.provider.search(
+                "rag", lang=["fr"], categories=["science"], use_cache=False
+            )
         )
         params = self.provider._fetch.await_args.args[2]
         self.assertEqual(params["categories"], "science")
@@ -826,7 +912,9 @@ class SearXNGTests(unittest.TestCase):
         defaults = (["brave", "duckduckgo", "google", "startpage", "gmx"], [])
         self.assertEqual(self.provider.select_scope(None, ["general"]), defaults)
         self.assertEqual(self.provider.select_scope(None, ["General", " "]), defaults)
-        self.assertEqual(self.provider.select_scope(["google"], ["general"]), (["google"], []))
+        self.assertEqual(
+            self.provider.select_scope(["google"], ["general"]), (["google"], [])
+        )
 
     def test_named_engines_win_over_defaults(self):
         self.assertEqual(
@@ -879,7 +967,10 @@ class SearXNGTests(unittest.TestCase):
     def test_several_categories_are_joined(self):
         asyncio.run(
             self.provider.search(
-                "rag", lang=["fr"], categories=["news", "science", "it"], use_cache=False
+                "rag",
+                lang=["fr"],
+                categories=["news", "science", "it"],
+                use_cache=False,
             )
         )
         params = self.provider._fetch.await_args.args[2]
@@ -932,9 +1023,7 @@ class SearXNGCategoriesTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_standard_categories_when_instance_fails(self):
         provider = self._provider(lambda request: httpx.Response(500))
-        self.assertEqual(
-            await provider.fetch_categories(), list(STANDARD_CATEGORIES)
-        )
+        self.assertEqual(await provider.fetch_categories(), list(STANDARD_CATEGORIES))
 
     async def test_instance_config_is_cached(self):
         calls = {"n": 0}
@@ -1006,7 +1095,9 @@ class SelectionMetadataTests(unittest.TestCase):
         self.assertIsNone(second["date"])
 
     def test_page_type_is_guessed_from_the_url(self):
-        self.assertEqual(guess_page_type("https://www.legifrance.gouv.fr/x"), "official")
+        self.assertEqual(
+            guess_page_type("https://www.legifrance.gouv.fr/x"), "official"
+        )
         self.assertEqual(guess_page_type("https://www.reddit.com/r/x"), "forum")
         self.assertEqual(guess_page_type("https://www.amazon.fr/dp/x"), "commercial")
         self.assertEqual(guess_page_type("https://www.lemonde.fr/article"), "press")
@@ -1051,11 +1142,7 @@ class PassagesBlockTests(unittest.TestCase):
 
     def test_web_source_carries_score_type_and_date(self):
         block = build_passages_block(
-            [
-                self._passage(
-                    score=7.5, page_type="press", date="2024-03-04", reason="r"
-                )
-            ]
+            [self._passage(score=7.5, page_type="press", date="2024-03-04", reason="r")]
         )
         self.assertIn('type="press"', block)
         self.assertIn('selection_score="7.5"', block)
@@ -1095,7 +1182,10 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_scrape(urls, **kwargs):
             return (
-                [{"text": f"passage {u}", "url": u, "title": "t", "date": None} for u in urls],
+                [
+                    {"text": f"passage {u}", "url": u, "title": "t", "date": None}
+                    for u in urls
+                ],
                 [],
             )
 
@@ -1117,7 +1207,10 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_scrape(urls, **kwargs):
             return (
-                [{"text": f"passage {u}", "url": u, "title": "t", "date": None} for u in urls],
+                [
+                    {"text": f"passage {u}", "url": u, "title": "t", "date": None}
+                    for u in urls
+                ],
                 [],
             )
 
@@ -1145,7 +1238,10 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_scrape(urls, **kwargs):
             return (
-                [{"text": f"passage {u}", "url": u, "title": "t", "date": None} for u in urls],
+                [
+                    {"text": f"passage {u}", "url": u, "title": "t", "date": None}
+                    for u in urls
+                ],
                 [],
             )
 
@@ -1169,7 +1265,10 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_scrape(urls, **kwargs):
             return (
-                [{"text": f"passage {u}", "url": u, "title": "t", "date": None} for u in urls],
+                [
+                    {"text": f"passage {u}", "url": u, "title": "t", "date": None}
+                    for u in urls
+                ],
                 [],
             )
 
@@ -1212,7 +1311,12 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
                     # vague spéculative décale les rangs et deux pages
                     # distinctes ne doivent pas devenir des quasi-doublons
                     passages.append(
-                        {"text": f"mot {url} " * 30, "url": url, "title": "t", "date": None}
+                        {
+                            "text": f"mot {url} " * 30,
+                            "url": url,
+                            "title": "t",
+                            "date": None,
+                        }
                     )
             return passages, errors
 
@@ -1225,7 +1329,8 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         # la sélection vise k + reserve_urls du profil, et seules les réserves
         # utiles sont scrapées
         self.assertEqual(
-            len(result.trace.urls_selected), 4 + bs_config.PROFILES["fast"]["reserve_urls"]
+            len(result.trace.urls_selected),
+            4 + bs_config.PROFILES["fast"]["reserve_urls"],
         )
         self.assertEqual(len(result.trace.urls_reserve), 2)
 
@@ -1397,7 +1502,9 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
 
         with mock.patch.object(bs_orch, "scrape_urls", fake_scrape):
             await orchestrator.research(request)
-        self.assertTrue(seen, "les requêtes d'origine doivent partir avant les variantes")
+        self.assertTrue(
+            seen, "les requêtes d'origine doivent partir avant les variantes"
+        )
         self.assertIn("hybrid retrieval", provider.calls)
 
     async def test_second_pass_does_not_replay_query_variants(self):
@@ -1454,7 +1561,9 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
             # demande des ``queries``
             if '"queries"' in prompt:
                 gap_prompts.append(prompt)
-                return json.dumps({"queries": ["coût budget RRF 2024", "benchmark RRF"]})
+                return json.dumps(
+                    {"queries": ["coût budget RRF 2024", "benchmark RRF"]}
+                )
             return json.dumps({"selected": [], "rejected": []})
 
         config = bs_config.BrainedSearchConfig(
@@ -1480,7 +1589,9 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("coût budget RRF 2024", provider.calls, provider.calls)
         self.assertIn("benchmark RRF", provider.calls, provider.calls)
         # plus de requête fabriquée en coupant la phrase du manque
-        self.assertNotIn("il manque le coût réel du RRF en", provider.calls, provider.calls)
+        self.assertNotIn(
+            "il manque le coût réel du RRF en", provider.calls, provider.calls
+        )
 
     async def test_jina_fallback_applies_to_web_pages_of_a_mixed_search(self):
         """Le repli Jina suit les **pages Web**, y compris en recherche mixte.
@@ -1514,7 +1625,9 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
             ).model_copy(update={"sources": ["rag", "web"]})
             await bs_orch.UnifiedSearchOrchestrator(config).research(mixed)
 
-        self.assertTrue(web_only_flags and all(web_only_flags), "recherche purement Web")
+        self.assertTrue(
+            web_only_flags and all(web_only_flags), "recherche purement Web"
+        )
         self.assertTrue(calls, "la recherche mixte scrape ses pages Web")
         self.assertTrue(
             all(flag for _, flag in calls),
@@ -1694,6 +1807,7 @@ class StrictModeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[w1]", result.answer)
         self.assertNotIn("[w2]", result.answer)
 
+
 class CitationUnitTests(unittest.TestCase):
     """Vérification lexicale des affirmations (gratuite, sans LLM)."""
 
@@ -1716,9 +1830,7 @@ class CitationUnitTests(unittest.TestCase):
             "Le protocole chiffre les échanges. "
             "Ce composant ne gère pas les journaux."
         )
-        self.assertTrue(
-            verify_quote("Le protocole chiffre les échanges.", source, 0.6)
-        )
+        self.assertTrue(verify_quote("Le protocole chiffre les échanges.", source, 0.6))
 
     def test_numbers_must_match(self):
         from brained_search.citations import verify_quote
@@ -1741,7 +1853,9 @@ class CitationUnitTests(unittest.TestCase):
     def test_every_probative_sentence_must_be_supported(self):
         from brained_search.citations import verify_claim
 
-        claim = "Le RAG combine BM25 et une recherche dense. Il utilise aussi un reranker."
+        claim = (
+            "Le RAG combine BM25 et une recherche dense. Il utilise aussi un reranker."
+        )
         sources = [
             "Le RAG combine BM25 et une recherche dense.",
             "Il utilise aussi un reranker.",
@@ -1758,7 +1872,9 @@ class CitationUnitTests(unittest.TestCase):
         )
         self.assertTrue(verify_claim(claim, [claim]))
         self.assertFalse(
-            verify_claim(claim, ["Le produit est conforme au cahier des charges fonctionnel."])
+            verify_claim(
+                claim, ["Le produit est conforme au cahier des charges fonctionnel."]
+            )
         )
 
 
@@ -1880,7 +1996,6 @@ class ClaimVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(claim.evidence, ["w1"])
 
 
-
 class RawResearchTests(unittest.IsolatedAsyncioTestCase):
     """``research_raw`` : récupération + fusion, mais aucun appel à sum_LLM."""
 
@@ -1905,7 +2020,10 @@ class RawResearchTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_scrape(urls, **kwargs):
             return (
-                [{"text": f"passage {u}", "url": u, "title": "t", "date": None} for u in urls],
+                [
+                    {"text": f"passage {u}", "url": u, "title": "t", "date": None}
+                    for u in urls
+                ],
                 [],
             )
 
@@ -1925,7 +2043,10 @@ class RawResearchTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_scrape(urls, **kwargs):
             return (
-                [{"text": f"passage {u}", "url": u, "title": "t", "date": None} for u in urls],
+                [
+                    {"text": f"passage {u}", "url": u, "title": "t", "date": None}
+                    for u in urls
+                ],
                 [],
             )
 
@@ -2056,7 +2177,10 @@ class SharedEnvTests(unittest.TestCase):
         self.assertEqual(config.searxng_url, "http://127.0.0.1:8888")
 
     def test_prefixed_name_wins_over_shared_name(self):
-        env = {"SEARXNG_URL": "http://shared:8888", "BRAINED_SEARXNG_URL": "http://specific:9999"}
+        env = {
+            "SEARXNG_URL": "http://shared:8888",
+            "BRAINED_SEARXNG_URL": "http://specific:9999",
+        }
         with mock.patch.dict(os.environ, env):
             config = bs_config.BrainedSearchConfig()
         self.assertEqual(config.searxng_url, "http://specific:9999")
@@ -2094,11 +2218,19 @@ class SynthesisFailureMessageTests(unittest.IsolatedAsyncioTestCase):
             keyword_sets=[["terme"]],
             sources=["web"],
         )
-        settings = bs_orch.effective_settings(request, bs_config.PROFILES["fast"], config)
-        Trace = __import__('brained_search.models', fromlist=['Trace']).Trace
+        settings = bs_orch.effective_settings(
+            request, bs_config.PROFILES["fast"], config
+        )
+        Trace = __import__("brained_search.models", fromlist=["Trace"]).Trace
 
         errors: list = []
-        answer, claims, contradictions, missing, _coverage = await orchestrator._synthesize(
+        (
+            answer,
+            claims,
+            contradictions,
+            missing,
+            _coverage,
+        ) = await orchestrator._synthesize(
             request,
             settings,
             [],

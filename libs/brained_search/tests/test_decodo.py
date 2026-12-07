@@ -22,7 +22,6 @@ import json
 import unittest
 
 import httpx
-
 from brained_search.providers.decodo import DecodoProvider
 
 DECODO_BODY = {

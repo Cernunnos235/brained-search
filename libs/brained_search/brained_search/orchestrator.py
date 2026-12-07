@@ -29,6 +29,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+from .cascade import attempts_of
 from .categories import (
     ANYSEARCH_PROVIDER,
     API_ENGINES,
@@ -55,7 +56,6 @@ from .categories import (
     searxng_relay_name,
     without_api_engines,
 )
-from .cascade import attempts_of
 from .citations import (
     build_verifier_prompt,
     parse_verifier_verdict,
@@ -97,24 +97,25 @@ from .models import (
     SearchResult,
     Trace,
 )
-from .plugin_runtime import (  # noqa: F401 - constantes réexportées (tests)
-    MAX_ERROR_CHARS_PLUGIN,
-    PLUGIN_DEFAULT_TIMEOUT_S,
-    PLUGIN_HIT_WEIGHT,
-    PLUGIN_LOAD_TIMEOUT_S,
-    PLUGIN_MAX_DATA_CHARS,
-    PLUGIN_MAX_TIMEOUT_S,
-    PLUGIN_SCRAPE_QUOTA,
-    PLUGIN_SOURCE_PREFIX,
-    PLUGINS_UNSET as _PLUGINS_UNSET,
-    PluginBatch as _PluginBatch,
-    PluginRuntime,
-    plugin_error_text as _plugin_error_text,
-)
 
-from .providers.base import SearchHit, SearchProvider, normalize_url
+# Constantes de ``plugin_runtime`` réexportées pour les tests : le noqa doit
+# rester sur chaque ligne, sinon isort découpe le bloc et autoflake supprime
+# les noms.
+from .plugin_runtime import MAX_ERROR_CHARS_PLUGIN  # noqa: F401 - réexport (tests)
+from .plugin_runtime import PLUGIN_DEFAULT_TIMEOUT_S  # noqa: F401 - réexport (tests)
+from .plugin_runtime import PLUGIN_HIT_WEIGHT  # noqa: F401 - réexport (tests)
+from .plugin_runtime import PLUGIN_LOAD_TIMEOUT_S  # noqa: F401 - réexport (tests)
+from .plugin_runtime import PLUGIN_MAX_DATA_CHARS  # noqa: F401 - réexport (tests)
+from .plugin_runtime import PLUGIN_MAX_TIMEOUT_S  # noqa: F401 - réexport (tests)
+from .plugin_runtime import PLUGIN_SCRAPE_QUOTA  # noqa: F401 - réexport (tests)
+from .plugin_runtime import PLUGIN_SOURCE_PREFIX  # noqa: F401 - réexport (tests)
+from .plugin_runtime import PLUGINS_UNSET as _PLUGINS_UNSET
+from .plugin_runtime import PluginBatch as _PluginBatch
+from .plugin_runtime import PluginRuntime
+from .plugin_runtime import plugin_error_text as _plugin_error_text
 from .providers.anysearch import AnySearchProvider
 from .providers.arxiv import ArxivProvider
+from .providers.base import SearchHit, SearchProvider, normalize_url
 from .providers.blocklist import DomainBlocklist
 from .providers.brightdata import BrightDataProvider
 from .providers.crossref import CrossrefProvider
@@ -167,7 +168,9 @@ BAIDU_PROVIDER = "brightdata"
 # ``asyncio.run`` attend à son arrêt (une synthèse abandonnée ne doit pas
 # retenir l'appelant). Les threads restent bornés par le pool.
 _SYNC_POOL = concurrent.futures.ThreadPoolExecutor(
-    max_workers=int(os.getenv("BRAINED_SYNC_WORKERS") or os.getenv("BRAINDED_SYNC_WORKERS") or "4"),
+    max_workers=int(
+        os.getenv("BRAINED_SYNC_WORKERS") or os.getenv("BRAINDED_SYNC_WORKERS") or "4"
+    ),
     thread_name_prefix="brained-sync",
 )
 
@@ -284,18 +287,26 @@ def effective_settings(
         max_passages=int(_pick(opts.max_passages, profile, "max_passages", 40)),
         max_tokens=int(_pick(opts.max_tokens, profile, "max_tokens", 60_000)),
         deadline_s=deadline,
-        results_per_query=int(_pick(opts.results_per_query, profile, "results_per_query", 20)),
+        results_per_query=int(
+            _pick(opts.results_per_query, profile, "results_per_query", 20)
+        ),
         query_variants=int(_pick(opts.query_variants, profile, "query_variants", 0)),
         rag_top_k=int(_pick(opts.rag_top_k, profile, "rag_top_k", 15)),
         second_pass=bool(_pick(opts.second_pass, profile, "second_pass", False)),
         page_timeout_s=float(
-            opts.page_timeout_s if opts.page_timeout_s is not None else config.page_timeout_s
+            opts.page_timeout_s
+            if opts.page_timeout_s is not None
+            else config.page_timeout_s
         ),
         max_page_bytes=int(
-            opts.max_page_bytes if opts.max_page_bytes is not None else config.max_page_bytes
+            opts.max_page_bytes
+            if opts.max_page_bytes is not None
+            else config.max_page_bytes
         ),
         passage_chars=int(
-            opts.passage_chars if opts.passage_chars is not None else config.passage_chars
+            opts.passage_chars
+            if opts.passage_chars is not None
+            else config.passage_chars
         ),
         use_jina_fallback=bool(
             opts.use_jina_fallback
@@ -326,10 +337,14 @@ def effective_settings(
         use_llm2=bool(opts.use_llm2),
         use_cache=bool(opts.use_cache),
         llm1_timeout_s=float(
-            opts.llm1_timeout_s if opts.llm1_timeout_s is not None else config.llm1_timeout_s
+            opts.llm1_timeout_s
+            if opts.llm1_timeout_s is not None
+            else config.llm1_timeout_s
         ),
         llm2_timeout_s=float(
-            opts.llm2_timeout_s if opts.llm2_timeout_s is not None else config.llm2_timeout_s
+            opts.llm2_timeout_s
+            if opts.llm2_timeout_s is not None
+            else config.llm2_timeout_s
         ),
         reranker_name=opts.reranker_name,
         reserve_urls=int(_pick(None, profile, "reserve_urls", RESERVE_URLS)),
@@ -456,9 +471,7 @@ class UnifiedSearchOrchestrator:
         return llm2
 
     # ----------------------------------------------------------- enveloppes
-    def _llm_budget(
-        self, base: float, llm, remaining: Callable[[], float]
-    ) -> float:
+    def _llm_budget(self, base: float, llm, remaining: Callable[[], float]) -> float:
         """Enveloppe d'un appel sum_LLM/sel_LLM, en secondes.
 
         ``base`` est le budget de référence (``llm1_timeout_s`` /
@@ -516,8 +529,7 @@ class UnifiedSearchOrchestrator:
             return
         query = getattr(group, "query", "")
         known = {
-            (item.get("engine"), item.get("query"))
-            for item in trace.engines_failed
+            (item.get("engine"), item.get("query")) for item in trace.engines_failed
         }
         for engine, reason in report.failed:
             if (engine, query) not in known:
@@ -557,7 +569,9 @@ class UnifiedSearchOrchestrator:
         return max(0.5, min(left, float(cap)))
 
     # -------------------------------------------------------------- registre
-    def register_passages(self, search_id: str, passages: list[Passage]) -> dict[str, Passage]:
+    def register_passages(
+        self, search_id: str, passages: list[Passage]
+    ) -> dict[str, Passage]:
         """Enregistre les passages d'une recherche sous son identifiant."""
         index = {p.id: p for p in passages}
         if search_id:
@@ -774,7 +788,9 @@ class UnifiedSearchOrchestrator:
             *(loop.run_in_executor(_SYNC_POOL, _one, q) for q in queries)
         )
         ranked_lists = [r for r in results if r]
-        fused = rrf(ranked_lists, k=self.config.rrf_k, id_of=lambda h: (h.doc_id, h.text[:80]))
+        fused = rrf(
+            ranked_lists, k=self.config.rrf_k, id_of=lambda h: (h.doc_id, h.text[:80])
+        )
         passages: list[Passage] = []
         for i, (hit, score) in enumerate(fused, start=1):
             passages.append(
@@ -784,7 +800,9 @@ class UnifiedSearchOrchestrator:
                     text=hit.text,
                     quote=hit.text[:300],
                     source=hit.file_name or hit.doc_id,
-                    page_label=str(hit.page_label) if hit.page_label is not None else None,
+                    page_label=str(hit.page_label)
+                    if hit.page_label is not None
+                    else None,
                     score=hit.score,
                     rerank_score=score,
                     metadata=dict(hit.metadata),
@@ -844,7 +862,9 @@ class UnifiedSearchOrchestrator:
             if opts.langsearch_enabled is None
             else bool(opts.langsearch_enabled)
         )
-        api_key = (opts.langsearch_api_key or "").strip() or self.config.langsearch_api_key
+        api_key = (
+            opts.langsearch_api_key or ""
+        ).strip() or self.config.langsearch_api_key
         if not enabled:
             return None
         if not api_key:
@@ -893,7 +913,9 @@ class UnifiedSearchOrchestrator:
         )
         if not enabled:
             return None
-        api_key = (opts.anysearch_api_key or "").strip() or self.config.anysearch_api_key
+        api_key = (
+            opts.anysearch_api_key or ""
+        ).strip() or self.config.anysearch_api_key
         if not api_key:
             logger.info(
                 "AnySearch ignoré : aucune clé API (BRAINED_ANYSEARCH_API_KEY ou "
@@ -1016,7 +1038,9 @@ class UnifiedSearchOrchestrator:
             cache_ttl_s=self.config.search_cache_ttl_s,
         )
 
-    def stackexchange_provider(self, opts: SearchOptions) -> Optional[StackExchangeProvider]:
+    def stackexchange_provider(
+        self, opts: SearchOptions
+    ) -> Optional[StackExchangeProvider]:
         """API Stack Exchange de la requête, ou ``None`` (§4.39).
 
         Gratuite et sans clé (300 requêtes par jour et par adresse IP) ; une
@@ -1107,7 +1131,9 @@ class UnifiedSearchOrchestrator:
             HACKERNEWS_PROVIDER: self.hackernews_provider(opts),
             GDELT_PROVIDER: self.gdelt_provider(opts),
         }
-        return {name: provider for name, provider in found.items() if provider is not None}
+        return {
+            name: provider for name, provider in found.items() if provider is not None
+        }
 
     def unpaywall_resolver(self, opts: SearchOptions) -> Optional[UnpaywallResolver]:
         """Résolveur Unpaywall de la requête, ou ``None`` (§4.38).
@@ -1499,7 +1525,9 @@ class UnifiedSearchOrchestrator:
                 chain.append((name, provider))
         return chain
 
-    def paid_web_provider(self, opts: SearchOptions) -> tuple[str, Optional[SearchProvider]]:
+    def paid_web_provider(
+        self, opts: SearchOptions
+    ) -> tuple[str, Optional[SearchProvider]]:
         """Fournisseur Web facturé du premier ensemble : ``(nom, fournisseur)``.
 
         Un seul appel payant par ensemble : **Decodo** s'il a une clé, sinon
@@ -1553,7 +1581,9 @@ class UnifiedSearchOrchestrator:
             SECOND_PASS_SETS_FREQUENT if mode == "frequent" else SECOND_PASS_SETS_LIGHT
         )
 
-    def quota_is_relevant(self, category: str = "general", located: Optional[bool] = None) -> bool:
+    def quota_is_relevant(
+        self, category: str = "general", located: Optional[bool] = None
+    ) -> bool:
         """Raisons connues **avant** l'appel : vue verticale, localisation.
 
         Ce sont les deux cas où un SERP sait faire ce qu'un moteur agrégé ne
@@ -1809,9 +1839,7 @@ class UnifiedSearchOrchestrator:
             return {
                 "max_results": settings.results_per_query,
                 "lang": [group.language],
-                "freshness": None
-                if group.time_range == "any"
-                else group.time_range,
+                "freshness": None if group.time_range == "any" else group.time_range,
                 "category": group.category,
                 "engines": None,
                 "categories": [],
@@ -1832,9 +1860,7 @@ class UnifiedSearchOrchestrator:
             return {
                 "max_results": settings.results_per_query,
                 "lang": [group.language],
-                "freshness": None
-                if group.time_range == "any"
-                else group.time_range,
+                "freshness": None if group.time_range == "any" else group.time_range,
                 "engines": [engine],
                 "categories": [],
                 "safesearch": opts.safesearch,
@@ -1874,9 +1900,7 @@ class UnifiedSearchOrchestrator:
             # arriverait avec ``group_index`` 0 et multiplierait les crédits
             # Baidu par le nombre de variantes (§4.25)
             baidu_here = (
-                baidu_index is not None
-                and group_index == baidu_index
-                and not variant
+                baidu_index is not None and group_index == baidu_index and not variant
             )
             # un ensemble ne consomme qu'un seul quota : celui de Baidu quand
             # c'est le canal chinois qui le sert
@@ -2037,9 +2061,7 @@ class UnifiedSearchOrchestrator:
             # résultats déjà arrivés sont conservés (``asyncio.gather`` les
             # perdait tous en cas d'échéance)
             budget = self._stage_budget(settings, "search", remaining)
-            tasks = {
-                asyncio.create_task(coro): provider for provider, coro in calls
-            }
+            tasks = {asyncio.create_task(coro): provider for provider, coro in calls}
             try:
                 done, pending = await asyncio.wait(set(tasks), timeout=budget)
             except asyncio.CancelledError:
@@ -2106,9 +2128,7 @@ class UnifiedSearchOrchestrator:
                 # relais, une seule fois par recherche (mode « fréquente »).
                 extra_state: dict = {}
                 try:
-                    extra = await _serp(
-                        group.query, _paid_kwargs(group), extra_state
-                    )
+                    extra = await _serp(group.query, _paid_kwargs(group), extra_state)
                 except Exception as exc:
                     errors.append(
                         PartialError(
@@ -2119,7 +2139,10 @@ class UnifiedSearchOrchestrator:
                     )
                 else:
                     hits.extend(extra)
-                    if extra_state.get("relay") and extra_state["relay"] not in trace.providers:
+                    if (
+                        extra_state.get("relay")
+                        and extra_state["relay"] not in trace.providers
+                    ):
                         trace.providers.append(extra_state["relay"])
                     if serp_name not in trace.providers:
                         trace.providers.append(serp_name)
@@ -2161,8 +2184,14 @@ class UnifiedSearchOrchestrator:
             # and recency; they never bypass that group's selected engines.
             # ``variant=True`` : le canal chinois ne les sert pas (§4.25).
             results += await asyncio.gather(
-                *(_one(0, request.web_queries[0].model_copy(update={"keywords": [v]}), variant=True)
-                  for v in variants)
+                *(
+                    _one(
+                        0,
+                        request.web_queries[0].model_copy(update={"keywords": [v]}),
+                        variant=True,
+                    )
+                    for v in variants
+                )
             )
         trace.queries.extend(
             self.category_sources.trace(
@@ -2203,9 +2232,11 @@ class UnifiedSearchOrchestrator:
         plugin_batch = await self.plugin_runtime.web_batch(
             plugin_outputs, request, settings, remaining, errors
         )
-        plugin_llm2_hits, plugin_scraper_hits, plugin_scraper_names = (
-            self._plugin_inputs_for_web(plugin_batch, trace)
-        )
+        (
+            plugin_llm2_hits,
+            plugin_scraper_hits,
+            plugin_scraper_names,
+        ) = self._plugin_inputs_for_web(plugin_batch, trace)
         for name, hits, weight in plugin_llm2_hits:
             if hits:
                 ranked_lists.append(hits)
@@ -2296,9 +2327,7 @@ class UnifiedSearchOrchestrator:
             name: provider
             for name, provider in self.api_providers(opts).items()
             if name in api_names
-            and any(
-                serves_language(name, code) for code in (opts.lang or ["en"])
-            )
+            and any(serves_language(name, code) for code in (opts.lang or ["en"]))
         }
         # ``paid_web=False`` (second tour du mode « fréquente », 4.md §4.34) :
         # aucun fournisseur à quota, donc aucun relais non plus
@@ -2340,6 +2369,7 @@ class UnifiedSearchOrchestrator:
         # synonymes, FR/EN, site:) avant/pendant la recherche
         llm2 = self.resolve_llm2(request.llm2_name, request.llm2_fallbacks)
         queries = request.queries()
+
         def _targets(index: int) -> list:
             """Fournisseurs d'une requête, selon le réglage du quota.
 
@@ -2449,7 +2479,11 @@ class UnifiedSearchOrchestrator:
                 salvaged = self._partial_hits_of(provider)
                 raise PartialSearchTimeout(
                     f"recherche interrompue après {budget:g} s"
-                    + (f" ({len(salvaged)} résultat(s) conservé(s))" if salvaged else ""),
+                    + (
+                        f" ({len(salvaged)} résultat(s) conservé(s))"
+                        if salvaged
+                        else ""
+                    ),
                     hits=salvaged,
                 ) from None
             except Exception as exc:
@@ -2577,9 +2611,11 @@ class UnifiedSearchOrchestrator:
         plugin_batch = await self.plugin_runtime.web_batch(
             plugin_outputs, request, settings, remaining, errors
         )
-        plugin_llm2_hits, plugin_scraper_hits, plugin_scraper_names = (
-            self._plugin_inputs_for_web(plugin_batch, trace)
-        )
+        (
+            plugin_llm2_hits,
+            plugin_scraper_hits,
+            plugin_scraper_names,
+        ) = self._plugin_inputs_for_web(plugin_batch, trace)
         for name, hits, weight in plugin_llm2_hits:
             if hits:
                 ranked_lists.append(hits)
@@ -2832,7 +2868,7 @@ class UnifiedSearchOrchestrator:
             )
             raw_passages.extend(pages)
         scraped = {p["url"] for p in raw_passages}
-        failed = [u for u in urls if u not in scraped]
+        [u for u in urls if u not in scraped]
         # la vague de réserve partage le quota de l'étape : elle ne relance pas
         # un budget complet (les deux vagues tenaient chacune leur plafond, donc
         # le scrapping pouvait coûter deux fois l'étape)
@@ -2884,7 +2920,9 @@ class UnifiedSearchOrchestrator:
             plugin_pages, plugin_errors = await plugin_task
             scrape_errors.extend(plugin_errors)
         for e in scrape_errors:
-            errors.append(PartialError(stage="scrape", target=e["url"], error=e["error"]))
+            errors.append(
+                PartialError(stage="scrape", target=e["url"], error=e["error"])
+            )
             trace.pages_failed.append(e)
         passages: list[Passage] = []
         for i, p in enumerate(raw_passages, start=1):
@@ -3037,7 +3075,10 @@ class UnifiedSearchOrchestrator:
         followup_max = self.second_pass_sets(request, settings, mode)
         try:
             parsed = await synthesize(
-                llm1, request.brief, passages, output=request.options.output,
+                llm1,
+                request.brief,
+                passages,
+                output=request.options.output,
                 timeout_s=budget,
                 next_sets=followup_max,
                 quota_mode=mode,
@@ -3113,9 +3154,7 @@ class UnifiedSearchOrchestrator:
                         break
             # Les ids cités par le modèle ne sont pas des preuves en soi : on ne
             # garde que ceux qui ont réellement contribué au verdict.
-            claim.evidence = [
-                pid for pid in claim.evidence if pid in supporting_ids
-            ]
+            claim.evidence = [pid for pid in claim.evidence if pid in supporting_ids]
             for pid in supporting_ids:
                 by_id[pid].verified = True
             claim.verified = verified
@@ -3141,9 +3180,7 @@ class UnifiedSearchOrchestrator:
         # afficherait dans la réponse ce que le tableau vient de rejeter.
         if request.options.verify_citations and request.options.strict_citations:
             kept = [c for c in claims if c.verified]
-            kept_ids = {
-                pid for claim in kept for pid in claim.evidence if pid in by_id
-            }
+            kept_ids = {pid for claim in kept for pid in claim.evidence if pid in by_id}
             answer = _render_verified_answer(kept, kept_ids)
             trace.tokens["strict_answer"] = {
                 "claims_dropped": len(claims) - len(kept),
@@ -3239,9 +3276,7 @@ class UnifiedSearchOrchestrator:
             )
             return self._plugin_batch_for(plugins, outputs)
 
-        web_plugin_task = asyncio.create_task(
-            _run_plugin_group(("llm2", "scraper"))
-        )
+        web_plugin_task = asyncio.create_task(_run_plugin_group(("llm2", "scraper")))
         plugin_task = asyncio.create_task(_run_plugin_group(("llm1", "output")))
 
         rag_task = asyncio.create_task(
@@ -3456,9 +3491,7 @@ class UnifiedSearchOrchestrator:
         l'appelant les sert sans aucun fournisseur à quota.
         """
         max_sets = (
-            SECOND_PASS_SETS_FREQUENT
-            if mode == "frequent"
-            else SECOND_PASS_SETS_LIGHT
+            SECOND_PASS_SETS_FREQUENT if mode == "frequent" else SECOND_PASS_SETS_LIGHT
         )
         if coverage.wants_more:
             return coverage.sets[:max_sets], [], "sum_LLM"
@@ -3540,12 +3573,16 @@ class UnifiedSearchOrchestrator:
         # dépassement, les passages déjà retenus sont quand même renvoyés
         try:
             answer, claims, contradictions, missing, coverage = await asyncio.wait_for(
-                self._synthesize(request, settings, passages, errors, trace, _remaining),
+                self._synthesize(
+                    request, settings, passages, errors, trace, _remaining
+                ),
                 timeout=_remaining(),
             )
         except asyncio.TimeoutError:
             errors.append(
-                PartialError(stage="synthesis", target="sum_LLM", error="deadline dépassée")
+                PartialError(
+                    stage="synthesis", target="sum_LLM", error="deadline dépassée"
+                )
             )
             answer, claims, contradictions = "", [], []
             missing = ["synthèse interrompue : délai global dépassé"]
@@ -3602,9 +3639,7 @@ class UnifiedSearchOrchestrator:
                     # sans ``plugin_outputs`` (premier tour uniquement)
                     with self.plugin_runtime.suppress_direct_load():
                         web_p2, web_e2 = await asyncio.wait_for(
-                            runner(
-                                followup, followup_settings, trace, _remaining
-                            ),
+                            runner(followup, followup_settings, trace, _remaining),
                             timeout=_remaining(),
                         )
                 except asyncio.TimeoutError:
@@ -3639,13 +3674,17 @@ class UnifiedSearchOrchestrator:
                     except asyncio.TimeoutError:
                         pass
                     try:
-                        answer, claims, contradictions, missing2, _again = (
-                            await asyncio.wait_for(
-                                self._synthesize(
-                                    request, settings, passages, errors, trace, _remaining
-                                ),
-                                timeout=_remaining(),
-                            )
+                        (
+                            answer,
+                            claims,
+                            contradictions,
+                            missing2,
+                            _again,
+                        ) = await asyncio.wait_for(
+                            self._synthesize(
+                                request, settings, passages, errors, trace, _remaining
+                            ),
+                            timeout=_remaining(),
                         )
                         missing = missing2
                     except asyncio.TimeoutError:

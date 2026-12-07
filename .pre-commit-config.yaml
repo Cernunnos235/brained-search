@@ -60,7 +60,12 @@ repos:
             "types-cachetools",
             types-tzlocal,
           ]
-        args: ["--check-untyped-defs", "--ignore-missing-imports", "--follow-imports=silent"]
+        args:
+          [
+            "--check-untyped-defs",
+            "--ignore-missing-imports",
+            "--follow-imports=silent",
+          ]
         exclude: "^templates/"
   - repo: https://github.com/codespell-project/codespell
     rev: v2.2.4

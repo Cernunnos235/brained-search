@@ -37,12 +37,14 @@ from typing import Optional
 import httpx
 
 from ..cache import TTLCache
-from ..config import (
-    DEFAULT_KEENABLE_URL,
-    DEFAULT_KEENABLE_PUBLIC_URL,
-    _env_int,
+from ..config import DEFAULT_KEENABLE_PUBLIC_URL, DEFAULT_KEENABLE_URL, _env_int
+from .base import (
+    SearchHit,
+    SearchProvider,
+    freshness_since,
+    is_usable_url,
+    normalize_url,
 )
-from .base import SearchHit, SearchProvider, freshness_since, is_usable_url, normalize_url
 
 logger = logging.getLogger(__name__)
 

@@ -64,7 +64,9 @@ class FailureSymmetryTests(unittest.TestCase):
         cache.set("page", {"url": "https://a.example"}, {"text": "contenu"})
 
         self.assertTrue(cache.degraded)
-        self.assertEqual(cache.get("page", {"url": "https://a.example"})["text"], "contenu")
+        self.assertEqual(
+            cache.get("page", {"url": "https://a.example"})["text"], "contenu"
+        )
         # une seule tentative sur le backend : le reste va en mémoire
         self.assertEqual(len(backend.sets), 1)
 
@@ -77,7 +79,9 @@ class FailureSymmetryTests(unittest.TestCase):
         cache.set("page", {"url": "https://b.example"}, {"text": "relu"})
 
         self.assertEqual(backend.sets, [], "l'écriture doit suivre le drapeau du get")
-        self.assertEqual(cache.get("page", {"url": "https://b.example"})["text"], "relu")
+        self.assertEqual(
+            cache.get("page", {"url": "https://b.example"})["text"], "relu"
+        )
 
     def test_working_backend_is_still_used(self):
         """Pas de panne : le backend partagé reste la seule écriture."""
@@ -146,7 +150,9 @@ class TTLTests(unittest.TestCase):
     def test_expired_entries_are_not_served(self):
         cache = TTLCache(ttl_s=1)
         cache.set("page", {"url": "https://e.example"}, {"text": "court"}, ttl_s=1)
-        with mock.patch("brained_search.cache.time.monotonic", return_value=time.monotonic() + 5):
+        with mock.patch(
+            "brained_search.cache.time.monotonic", return_value=time.monotonic() + 5
+        ):
             self.assertIsNone(cache.get("page", {"url": "https://e.example"}))
 
     def test_expiry_frees_the_byte_budget(self):
@@ -154,7 +160,9 @@ class TTLTests(unittest.TestCase):
         cache.set("page", {"i": 0}, {"text": "x" * 100})
         used = cache.memory_bytes
         self.assertGreater(used, 0)
-        with mock.patch("brained_search.cache.time.monotonic", return_value=time.monotonic() + 5):
+        with mock.patch(
+            "brained_search.cache.time.monotonic", return_value=time.monotonic() + 5
+        ):
             self.assertIsNone(cache.get("page", {"i": 0}))
         self.assertEqual(cache.memory_bytes, 0)
 

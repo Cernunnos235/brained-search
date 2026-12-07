@@ -196,7 +196,7 @@ class ReefApiProvider(SearchProvider):
                 last_exc = e
                 if attempt >= self._max_retries:
                     break
-                await asyncio.sleep(0.4 * (2 ** attempt) + random.uniform(0, 0.3))
+                await asyncio.sleep(0.4 * (2**attempt) + random.uniform(0, 0.3))
                 continue
 
             body = _json_or_empty(resp)
@@ -209,7 +209,7 @@ class ReefApiProvider(SearchProvider):
                 or code in RETRYABLE_CODES
             )
             if retryable and attempt < self._max_retries:
-                await asyncio.sleep(0.4 * (2 ** attempt) + random.uniform(0, 0.3))
+                await asyncio.sleep(0.4 * (2**attempt) + random.uniform(0, 0.3))
                 continue
             if retryable or resp.status_code >= 400 or body.get("ok") is False:
                 raise RuntimeError(

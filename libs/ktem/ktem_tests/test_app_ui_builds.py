@@ -13,7 +13,6 @@ import copy
 import gradio as gr
 import pytest
 from brained_search.config import PROFILES
-
 from ktem.main import App
 
 #: Instantané pris à l'import (avant tout test) : la construction de

@@ -200,7 +200,9 @@ class ApiProvider(SearchProvider):
 
     def _cache_ttl(self, freshness: Optional[str], override: Optional[int]) -> int:
         default = int(
-            override if override else (self._cache_ttl_s or _env_int("SEARCH_CACHE_TTL_S", 86400))
+            override
+            if override
+            else (self._cache_ttl_s or _env_int("SEARCH_CACHE_TTL_S", 86400))
         )
         window = freshness_cache_ttl(freshness)
         return min(default, window) if window else default

@@ -6,13 +6,12 @@ migration des installations existantes (``flowsettings.KH_POOL_RENAMES``),
 l'acceptation des anciens noms et le nouveau libellé du premier agent.
 """
 
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import Session
-from theflow.settings import settings as flowsettings
-
 from ktem.llms.db import LLMTable
 from ktem.reasoning.brained_agents import AgentRapidePipeline
 from ktem.utils.pool_rename import apply_pool_renames, resolve_pool_name
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+from theflow.settings import settings as flowsettings
 
 
 def make_pool_engine(tmp_path):

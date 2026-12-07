@@ -358,9 +358,7 @@ def apply_profile_overrides(overrides: dict) -> list[str]:
                 rejected.append(f"{profile}.{setting}: {value!r} is not a {kind}")
                 continue
             if not low <= clean <= high:
-                rejected.append(
-                    f"{profile}.{setting}: {clean} out of [{low}, {high}]"
-                )
+                rejected.append(f"{profile}.{setting}: {clean} out of [{low}, {high}]")
                 continue
             entry[setting] = clean
             # Un réglage verrouillé (``locks``) l'était pour figer la valeur
@@ -544,7 +542,9 @@ class BrainedSearchConfig:
     reranker : callable ``(query, passages) -> passages triés avec score``.
     """
 
-    searxng_url: str = field(default_factory=lambda: _env_str("SEARXNG_URL", "") or "http://searxng:8080")
+    searxng_url: str = field(
+        default_factory=lambda: _env_str("SEARXNG_URL", "") or "http://searxng:8080"
+    )
     # 5 s, **une** reprise : deux tentatives (≈ 10,7 s avec le backoff) tiennent
     # dans les 12 s que le profil ``balanced`` réserve à la recherche Web, donc
     # la reprise sert encore à quelque chose. À 25 s et deux reprises (76 s au
@@ -558,8 +558,12 @@ class BrainedSearchConfig:
     # instance bloquée. À 8,5 s, une tentative tient dans la part de recherche
     # des trois profils (10,5 s pour `fast`, 12 s pour `balanced`) ; la reprise
     # n'a plus que le mou restant, elle n'est donc plus rejouée en entier.
-    searxng_timeout_s: float = field(default_factory=lambda: _env_float("SEARXNG_TIMEOUT_S", 8.5))
-    searxng_max_retries: int = field(default_factory=lambda: _env_int("SEARXNG_MAX_RETRIES", 1))
+    searxng_timeout_s: float = field(
+        default_factory=lambda: _env_float("SEARXNG_TIMEOUT_S", 8.5)
+    )
+    searxng_max_retries: int = field(
+        default_factory=lambda: _env_int("SEARXNG_MAX_RETRIES", 1)
+    )
     searxng_engine_cooldown_s: float = field(
         default_factory=lambda: _env_float("SEARXNG_ENGINE_COOLDOWN_S", 3600.0)
     )
@@ -571,7 +575,9 @@ class BrainedSearchConfig:
     # aucun. L'instance SearXNG, elle, charge tout son catalogue : nommer un
     # moteur ou une catégorie dans la requête remplace ce défaut.
     searxng_engines: list[str] = field(
-        default_factory=lambda: _env_list("SEARXNG_ENGINES", list(DEFAULT_SEARXNG_ENGINES))
+        default_factory=lambda: _env_list(
+            "SEARXNG_ENGINES", list(DEFAULT_SEARXNG_ENGINES)
+        )
     )
     searxng_categories: list[str] = field(
         default_factory=lambda: _env_list(
@@ -728,9 +734,7 @@ class BrainedSearchConfig:
     hal_timeout_s: float = field(
         default_factory=lambda: _env_float("HAL_TIMEOUT_S", 10.0)
     )
-    hal_max_retries: int = field(
-        default_factory=lambda: _env_int("HAL_MAX_RETRIES", 1)
-    )
+    hal_max_retries: int = field(default_factory=lambda: _env_int("HAL_MAX_RETRIES", 1))
     arxiv_enabled: bool = field(
         default_factory=lambda: _env_bool("ARXIV_ENABLED", True)
     )
@@ -761,10 +765,10 @@ class BrainedSearchConfig:
     crossref_max_retries: int = field(
         default_factory=lambda: _env_int("CROSSREF_MAX_RETRIES", 1)
     )
-    dblp_enabled: bool = field(
-        default_factory=lambda: _env_bool("DBLP_ENABLED", True)
+    dblp_enabled: bool = field(default_factory=lambda: _env_bool("DBLP_ENABLED", True))
+    dblp_url: str = field(
+        default_factory=lambda: _env_str("DBLP_URL", DEFAULT_DBLP_URL)
     )
-    dblp_url: str = field(default_factory=lambda: _env_str("DBLP_URL", DEFAULT_DBLP_URL))
     dblp_timeout_s: float = field(
         default_factory=lambda: _env_float("DBLP_TIMEOUT_S", 10.0)
     )
@@ -810,8 +814,7 @@ class BrainedSearchConfig:
     )
     #: Clé facultative (https://docs.keenable.ai/auth.md). Jamais journalisée.
     keenable_api_key: str = field(
-        default_factory=lambda: _env_str("KEENABLE_API_KEY")
-        or _env_str("KEENABLE")
+        default_factory=lambda: _env_str("KEENABLE_API_KEY") or _env_str("KEENABLE")
     )
     keenable_url: str = field(
         default_factory=lambda: _env_str("KEENABLE_URL", DEFAULT_KEENABLE_URL)
@@ -854,9 +857,7 @@ class BrainedSearchConfig:
         default_factory=lambda: _env_str("STACKEXCHANGE_API_KEY")
     )
     stackexchange_url: str = field(
-        default_factory=lambda: _env_str(
-            "STACKEXCHANGE_URL", DEFAULT_STACKEXCHANGE_URL
-        )
+        default_factory=lambda: _env_str("STACKEXCHANGE_URL", DEFAULT_STACKEXCHANGE_URL)
     )
     stackexchange_timeout_s: float = field(
         default_factory=lambda: _env_float("STACKEXCHANGE_TIMEOUT_S", 10.0)
@@ -896,7 +897,9 @@ class BrainedSearchConfig:
     hackernews_max_retries: int = field(
         default_factory=lambda: _env_int("HACKERNEWS_MAX_RETRIES", 1)
     )
-    gdelt_enabled: bool = field(default_factory=lambda: _env_bool("GDELT_ENABLED", True))
+    gdelt_enabled: bool = field(
+        default_factory=lambda: _env_bool("GDELT_ENABLED", True)
+    )
     gdelt_url: str = field(
         default_factory=lambda: _env_str("GDELT_URL", DEFAULT_GDELT_URL)
     )
@@ -988,9 +991,7 @@ class BrainedSearchConfig:
     reefapi_enabled: bool = field(
         default_factory=lambda: _env_bool("REEFAPI_ENABLED", True)
     )
-    reefapi_api_key: str = field(
-        default_factory=lambda: _env_str("REEFAPI_API_KEY")
-    )
+    reefapi_api_key: str = field(default_factory=lambda: _env_str("REEFAPI_API_KEY"))
     reefapi_url: str = field(
         default_factory=lambda: _env_str("REEFAPI_URL", DEFAULT_REEFAPI_URL)
     )
@@ -1005,9 +1006,7 @@ class BrainedSearchConfig:
         default_factory=lambda: _env_int("REEFAPI_MAX_RETRIES", 1)
     )
     #: ``gl`` (Bing) ou ``country`` (Brave) quand la langue n'a pas de région.
-    reefapi_country: str = field(
-        default_factory=lambda: _env_str("REEFAPI_COUNTRY")
-    )
+    reefapi_country: str = field(default_factory=lambda: _env_str("REEFAPI_COUNTRY"))
     # --- SerpApi (moteur ``baidu``) : le canal chinois du créneau payant ---
     # Il ne sert que l'ensemble de mots-clés **en chinois** des catégories
     # ``BAIDU_CATEGORIES`` (4.md §4.25) : LangSearch et les SERP occidentaux ne
@@ -1016,9 +1015,7 @@ class BrainedSearchConfig:
     serpapi_enabled: bool = field(
         default_factory=lambda: _env_bool("SERPAPI_ENABLED", False)
     )
-    serpapi_api_key: str = field(
-        default_factory=lambda: _env_str("SERPAPI_API_KEY")
-    )
+    serpapi_api_key: str = field(default_factory=lambda: _env_str("SERPAPI_API_KEY"))
     serpapi_url: str = field(
         default_factory=lambda: _env_str("SERPAPI_URL", DEFAULT_SERPAPI_URL)
     )
@@ -1060,13 +1057,19 @@ class BrainedSearchConfig:
     )
     jina_api_key: str = field(default_factory=lambda: _env_str("JINA_API_KEY"))
     # repli Jina Reader : envoie les URL à un tiers, d'où un interrupteur
-    use_jina_fallback: bool = field(default_factory=lambda: _env_bool("JINA_FALLBACK", True))
+    use_jina_fallback: bool = field(
+        default_factory=lambda: _env_bool("JINA_FALLBACK", True)
+    )
     llm1: Optional[Callable[[str], str]] = None
     llm2: Optional[Callable[[str], str]] = None
     # budget par défaut des appels LLM ; l'orchestrateur le réduit au temps
     # restant de la deadline globale
-    llm1_timeout_s: float = field(default_factory=lambda: _env_float("LLM1_TIMEOUT_S", 60.0))
-    llm2_timeout_s: float = field(default_factory=lambda: _env_float("LLM2_TIMEOUT_S", 15.0))
+    llm1_timeout_s: float = field(
+        default_factory=lambda: _env_float("LLM1_TIMEOUT_S", 60.0)
+    )
+    llm2_timeout_s: float = field(
+        default_factory=lambda: _env_float("LLM2_TIMEOUT_S", 15.0)
+    )
     # plafond d'une tentative d'une cascade sum_LLM/sel_LLM, et pas d'allongement de
     # l'enveloppe par repli (voir ``cascade.LLMCascade`` et
     # ``orchestrator._llm_budget``). Un modèle isolé n'utilise que ce plafond :
@@ -1090,9 +1093,7 @@ class BrainedSearchConfig:
     # resolveur par requête : (nom demandé ou None, rôle "llm1"|"llm2",
     # replis demandés) -> callable prompt->str (ou None). Permet de choisir le
     # LLM et ses replis dans la GUI sans reconstruire l'orchestrateur.
-    llm_resolver: Optional[
-        Callable[..., Optional[Callable[[str], str]]]
-    ] = None
+    llm_resolver: Optional[Callable[..., Optional[Callable[[str], str]]]] = None
     # juge sémantique des affirmations : prompt -> réponse brute, interprétée
     # par ``citations.parse_verifier_verdict``. sel_LLM convient (petit modèle).
     # Le prompt est construit par l'orchestrateur (``build_verifier_prompt``) :
@@ -1102,16 +1103,30 @@ class BrainedSearchConfig:
     rag_backend: Any = None  # RAGBackend
     reranker: Optional[Callable[[str, list], list]] = None
     # choix du reranker depuis la requête : nom (ou None) -> callable
-    reranker_resolver: Optional[Callable[[Optional[str]], Optional[Callable[[str, list], list]]]] = None
+    reranker_resolver: Optional[
+        Callable[[Optional[str]], Optional[Callable[[str, list], list]]]
+    ] = None
     user_agent: str = field(
-        default_factory=lambda: _env_str("USER_AGENT", "brained-search/0.1 (+kotaemon unified research)")
+        default_factory=lambda: _env_str(
+            "USER_AGENT", "brained-search/0.1 (+kotaemon unified research)"
+        )
     )
-    page_timeout_s: float = field(default_factory=lambda: _env_float("PAGE_TIMEOUT_S", 10.0))
-    max_page_bytes: int = field(default_factory=lambda: _env_int("MAX_PAGE_BYTES", 2_000_000))
+    page_timeout_s: float = field(
+        default_factory=lambda: _env_float("PAGE_TIMEOUT_S", 10.0)
+    )
+    max_page_bytes: int = field(
+        default_factory=lambda: _env_int("MAX_PAGE_BYTES", 2_000_000)
+    )
     passage_chars: int = field(default_factory=lambda: _env_int("PASSAGE_CHARS", 1200))
-    scrape_concurrency: int = field(default_factory=lambda: _env_int("SCRAPE_CONCURRENCY", 7))
-    max_urls_per_domain: int = field(default_factory=lambda: _env_int("MAX_URLS_PER_DOMAIN", 2))
-    max_passages_per_url: int = field(default_factory=lambda: _env_int("MAX_PASSAGES_PER_URL", 7))
+    scrape_concurrency: int = field(
+        default_factory=lambda: _env_int("SCRAPE_CONCURRENCY", 7)
+    )
+    max_urls_per_domain: int = field(
+        default_factory=lambda: _env_int("MAX_URLS_PER_DOMAIN", 2)
+    )
+    max_passages_per_url: int = field(
+        default_factory=lambda: _env_int("MAX_PASSAGES_PER_URL", 7)
+    )
     max_passages_per_domain: int = field(
         default_factory=lambda: _env_int("MAX_PASSAGES_PER_DOMAIN", 10)
     )

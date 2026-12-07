@@ -17,7 +17,6 @@ import json
 
 import pytest
 from brained_search.config import PROFILES
-
 from ktem import brained_search_bridge as bridge
 
 

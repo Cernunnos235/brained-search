@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import re
 from dataclasses import dataclass
 from datetime import date
@@ -377,7 +376,8 @@ def _domain_allowed(url: str, include: list[str], exclude: list[str]) -> bool:
             return False
     if include:
         return any(
-            root == inc.lower().lstrip(".") or root.endswith("." + inc.lower().lstrip("."))
+            root == inc.lower().lstrip(".")
+            or root.endswith("." + inc.lower().lstrip("."))
             for inc in include
         )
     return True
@@ -883,4 +883,3 @@ async def chinese_keywords(
     except Exception as e:
         logger.info("sel_LLM chinese keywords failed (%s), ensemble chinois omis", e)
         return []
-

@@ -42,14 +42,13 @@ from brained_search.categories import (  # noqa: E402
     relay_engine,
 )
 from brained_search.models import SearchOptions, SearchRequest  # noqa: E402
-from brained_search.providers.arxiv import ArxivProvider, parse_hits as arxiv_hits  # noqa: E402
 from brained_search.providers.arxiv import search_query  # noqa: E402
+from brained_search.providers.arxiv import ArxivProvider
+from brained_search.providers.arxiv import parse_hits as arxiv_hits  # noqa: E402
 from brained_search.providers.base import SearchHit  # noqa: E402
-from brained_search.providers.crossref import (  # noqa: E402
-    CrossrefProvider,
-    parse_hits as crossref_hits,
-    strip_markup,
-)
+from brained_search.providers.crossref import CrossrefProvider
+from brained_search.providers.crossref import parse_hits as crossref_hits  # noqa: E402
+from brained_search.providers.crossref import strip_markup
 from brained_search.providers.dblp import DblpProvider  # noqa: E402
 from brained_search.providers.dblp import parse_hits as dblp_hits  # noqa: E402
 from brained_search.providers.hal import HalProvider  # noqa: E402
@@ -80,7 +79,9 @@ class HalContractTests(unittest.TestCase):
         self.assertNotIn("sort", params)
 
     def test_rows_are_bounded(self):
-        self.assertEqual(self.provider.build_params("q", max_results=5_000)["rows"], 100)
+        self.assertEqual(
+            self.provider.build_params("q", max_results=5_000)["rows"], 100
+        )
         self.assertEqual(self.provider.build_params("q", max_results=0)["rows"], 10)
 
     def test_freshness_and_language_become_solr_filters(self):
@@ -132,9 +133,7 @@ class ArxivContractTests(unittest.TestCase):
         self.provider = ArxivProvider()
 
     def test_terms_are_quoted_and_joined_by_and(self):
-        self.assertEqual(
-            search_query("rag hybride"), 'all:"rag" AND all:"hybride"'
-        )
+        self.assertEqual(search_query("rag hybride"), 'all:"rag" AND all:"hybride"')
 
     def test_at_most_six_terms_are_sent(self):
         query = search_query("un deux trois quatre cinq six sept huit")
@@ -196,11 +195,15 @@ class CrossrefContractTests(unittest.TestCase):
         self.assertNotIn("select", params)
 
     def test_rows_are_bounded(self):
-        self.assertEqual(self.provider.build_params("q", max_results=5_000)["rows"], 100)
+        self.assertEqual(
+            self.provider.build_params("q", max_results=5_000)["rows"], 100
+        )
 
     def test_jats_markup_is_removed(self):
         self.assertEqual(
-            strip_markup("<jats:p>Un <jats:italic>très</jats:italic> bon résumé</jats:p>"),
+            strip_markup(
+                "<jats:p>Un <jats:italic>très</jats:italic> bon résumé</jats:p>"
+            ),
             "Un très bon résumé",
         )
 
@@ -269,7 +272,13 @@ class DblpContractTests(unittest.TestCase):
             "result": {
                 "hits": {
                     "hit": [
-                        {"info": {"title": "A", "doi": "10.1/abc", "url": "https://dblp.org/rec/a"}},
+                        {
+                            "info": {
+                                "title": "A",
+                                "doi": "10.1/abc",
+                                "url": "https://dblp.org/rec/a",
+                            }
+                        },
                         {"info": {"title": "B", "url": "https://dblp.org/rec/b"}},
                     ]
                 }
@@ -319,7 +328,9 @@ class ApiMechanicsTests(unittest.IsolatedAsyncioTestCase):
                 200,
                 json={
                     "response": {
-                        "docs": [{"title_s": ["T"], "uri_s": "https://hal.science/hal-1"}]
+                        "docs": [
+                            {"title_s": ["T"], "uri_s": "https://hal.science/hal-1"}
+                        ]
                     }
                 },
             )
@@ -352,7 +363,13 @@ class ApiMechanicsTests(unittest.IsolatedAsyncioTestCase):
                 200,
                 json={
                     "message": {
-                        "items": [{"DOI": "10.1/a", "title": ["T"], "URL": "https://a.example/1"}]
+                        "items": [
+                            {
+                                "DOI": "10.1/a",
+                                "title": ["T"],
+                                "URL": "https://a.example/1",
+                            }
+                        ]
                     }
                 },
             )
@@ -402,7 +419,9 @@ class UnpaywallTests(unittest.IsolatedAsyncioTestCase):
                 json={
                     "is_oa": True,
                     "title": "Hybrid retrieval",
-                    "best_oa_location": {"url_for_landing_page": "https://free.example/paper"},
+                    "best_oa_location": {
+                        "url_for_landing_page": "https://free.example/paper"
+                    },
                 },
             )
 
@@ -422,13 +441,21 @@ class UnpaywallTests(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(404, json={"error": "DOI not found"})
             return httpx.Response(
                 200,
-                json={"best_oa_location": {"url_for_landing_page": "https://free.example/1"}},
+                json={
+                    "best_oa_location": {
+                        "url_for_landing_page": "https://free.example/1"
+                    }
+                },
             )
 
         resolver = UnpaywallResolver(email="dev@example.org", cache_ttl_s=60)
         resolver._client = lambda: _client(handler)  # type: ignore[method-assign]
-        self.assertEqual(await resolver.resolve("10.1000/found"), "https://free.example/1")
-        self.assertEqual(await resolver.resolve("10.1000/found"), "https://free.example/1")
+        self.assertEqual(
+            await resolver.resolve("10.1000/found"), "https://free.example/1"
+        )
+        self.assertEqual(
+            await resolver.resolve("10.1000/found"), "https://free.example/1"
+        )
         self.assertEqual(len(calls), 1)
         # un DOI inconnu n'est pas une erreur de recherche
         self.assertIsNone(await resolver.resolve("10.1000/missing"))
@@ -458,7 +485,14 @@ class BibliographicRoutingTests(unittest.TestCase):
 
     def test_an_english_academic_group_asks_every_api_of_the_category(self):
         providers = self._providers("academic")
-        for name in ("openalex", "semantic scholar", "arxiv", "crossref", "hal", "dblp"):
+        for name in (
+            "openalex",
+            "semantic scholar",
+            "arxiv",
+            "crossref",
+            "hal",
+            "dblp",
+        ):
             if name in ("arxiv",):
                 continue
             self.assertIn(name, providers, name)

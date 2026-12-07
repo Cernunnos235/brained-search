@@ -22,7 +22,6 @@ import unittest
 from unittest import mock
 
 import httpx
-
 from brained_search import orchestrator as bs_orch
 from brained_search.categories import WebQuery, is_baidu_group, is_chinese_group
 from brained_search.config import PROFILES, BrainedSearchConfig
@@ -249,11 +248,17 @@ class _FakePaid:
 
     async def search(self, query, **kwargs):
         self.calls.append({"query": query, **kwargs})
-        return [SearchHit(title=self.name, url=f"https://{self.name}.example/a", query=query)]
+        return [
+            SearchHit(
+                title=self.name, url=f"https://{self.name}.example/a", query=query
+            )
+        ]
 
 
 class _BrokenPaid:
-    def __init__(self, name, error="Bright Data HTTP 401 (zone serp_api1): Customer not found"):
+    def __init__(
+        self, name, error="Bright Data HTTP 401 (zone serp_api1): Customer not found"
+    ):
         self.name = name
         self.error = error
         self.calls: list = []
@@ -303,7 +308,9 @@ class BaiduChannelTests(unittest.IsolatedAsyncioTestCase):
             WebQuery(keywords=["ion trap qubit"], language="en", category="physics"),
             WebQuery(keywords=["离子阱量子比特"], language="zh-Hans", category="physics"),
         )
-        settings = bs_orch.effective_settings(request, PROFILES["balanced"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["balanced"], orchestrator.config
+        )
         trace = Trace()
         with mock.patch.object(bs_orch, "scrape_urls", _no_scrape):
             _passages, errors = await orchestrator._run_grouped_web(
@@ -324,7 +331,9 @@ class BaiduChannelTests(unittest.IsolatedAsyncioTestCase):
         request = self._request(
             WebQuery(keywords=["量子计算"], language="zh-Hans", category="news"),
         )
-        settings = bs_orch.effective_settings(request, PROFILES["balanced"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["balanced"], orchestrator.config
+        )
         trace = Trace()
         with mock.patch.object(bs_orch, "scrape_urls", _no_scrape):
             await orchestrator._run_grouped_web(request, settings, trace, lambda: 100)
@@ -336,7 +345,9 @@ class BaiduChannelTests(unittest.IsolatedAsyncioTestCase):
         request = self._request(
             WebQuery(keywords=["离子阱量子比特"], language="zh-Hans", category="physics"),
         )
-        settings = bs_orch.effective_settings(request, PROFILES["balanced"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["balanced"], orchestrator.config
+        )
         trace = Trace()
         with mock.patch.object(bs_orch, "scrape_urls", _no_scrape):
             await orchestrator._run_grouped_web(request, settings, trace, lambda: 100)
@@ -347,7 +358,9 @@ class BaiduChannelTests(unittest.IsolatedAsyncioTestCase):
         request = self._request(
             WebQuery(keywords=["离子阱量子比特"], language="zh-Hans", category="physics"),
         )
-        settings = bs_orch.effective_settings(request, PROFILES["balanced"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["balanced"], orchestrator.config
+        )
         trace = Trace()
         with mock.patch.object(bs_orch, "scrape_urls", _no_scrape):
             _passages, errors = await orchestrator._run_grouped_web(
@@ -366,7 +379,9 @@ class BaiduChannelTests(unittest.IsolatedAsyncioTestCase):
             WebQuery(keywords=["离子阱量子比特"], language="zh-Hans", category="physics"),
             WebQuery(keywords=["超导量子比特"], language="zh-Hans", category="physics"),
         )
-        settings = bs_orch.effective_settings(request, PROFILES["balanced"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["balanced"], orchestrator.config
+        )
         with mock.patch.object(bs_orch, "scrape_urls", _no_scrape):
             await orchestrator._run_grouped_web(request, settings, Trace(), lambda: 100)
         self.assertEqual(len(baidu.calls), 1)
@@ -376,7 +391,9 @@ class BaiduChannelTests(unittest.IsolatedAsyncioTestCase):
         request = self._request(
             WebQuery(keywords=["离子阱量子比特"], language="zh-Hans", category="physics"),
         )
-        settings = bs_orch.effective_settings(request, PROFILES["balanced"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["balanced"], orchestrator.config
+        )
         trace = Trace()
         with mock.patch.object(bs_orch, "scrape_urls", _no_scrape):
             await orchestrator._run_grouped_web(request, settings, trace, lambda: 100)
@@ -393,7 +410,9 @@ class BaiduChannelTests(unittest.IsolatedAsyncioTestCase):
             WebQuery(keywords=["离子阱量子比特"], language="zh-Hans", category="physics"),
             profile="extended",
         )
-        settings = bs_orch.effective_settings(request, PROFILES["extended"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["extended"], orchestrator.config
+        )
         with mock.patch.object(bs_orch, "scrape_urls", _no_scrape):
             await orchestrator._run_grouped_web(request, settings, Trace(), lambda: 100)
         # un seul appel Baidu : l'ensemble, jamais ses variantes
@@ -428,7 +447,9 @@ class KeywordSetPathTests(unittest.IsolatedAsyncioTestCase):
             sources=["web"],
             options={"lang": ["zh-Hans", "en"]},
         )
-        settings = bs_orch.effective_settings(request, PROFILES["balanced"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["balanced"], orchestrator.config
+        )
         trace = Trace()
         with mock.patch.object(bs_orch, "scrape_urls", _no_scrape):
             await orchestrator._run_web(request, settings, trace, lambda: 100)
@@ -444,7 +465,9 @@ class KeywordSetPathTests(unittest.IsolatedAsyncioTestCase):
             sources=["web"],
             options={"lang": ["en"]},
         )
-        settings = bs_orch.effective_settings(request, PROFILES["balanced"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["balanced"], orchestrator.config
+        )
         trace = Trace()
         with mock.patch.object(bs_orch, "scrape_urls", _no_scrape):
             await orchestrator._run_web(request, settings, trace, lambda: 100)
@@ -466,7 +489,9 @@ class NoAutomaticChineseGroupTests(unittest.IsolatedAsyncioTestCase):
 
     async def _retrieved_request(self, request):
         orchestrator = bs_orch.UnifiedSearchOrchestrator(
-            BrainedSearchConfig(search_provider=_SilentSearx(), langsearch_enabled=False)
+            BrainedSearchConfig(
+                search_provider=_SilentSearx(), langsearch_enabled=False
+            )
         )
         settings = bs_orch.effective_settings(
             request, PROFILES["balanced"], orchestrator.config
@@ -504,10 +529,18 @@ class NoAutomaticChineseGroupTests(unittest.IsolatedAsyncioTestCase):
 
 
 def test_chinese_detection_needs_both_category_and_language():
-    assert is_chinese_group(WebQuery(keywords=["量子计算"], language="en", category="physics"))
+    assert is_chinese_group(
+        WebQuery(keywords=["量子计算"], language="en", category="physics")
+    )
     assert is_chinese_group(WebQuery(keywords=["q"], language="zh-Hans", category="ai"))
-    assert is_baidu_group(WebQuery(keywords=["量子计算"], language="zh-Hans", category="ai"))
+    assert is_baidu_group(
+        WebQuery(keywords=["量子计算"], language="zh-Hans", category="ai")
+    )
     # catégorie sans intérêt chinois : le canal n'est pas payé
-    assert not is_baidu_group(WebQuery(keywords=["量子计算"], language="zh", category="news"))
+    assert not is_baidu_group(
+        WebQuery(keywords=["量子计算"], language="zh", category="news")
+    )
     # ensemble latin dans une catégorie technique : rien à demander à Baidu
-    assert not is_baidu_group(WebQuery(keywords=["rust"], language="en", category="coding"))
+    assert not is_baidu_group(
+        WebQuery(keywords=["rust"], language="en", category="coding")
+    )

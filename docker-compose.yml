@@ -162,7 +162,11 @@ services:
       # doit pas démarrer avec CHANGE_ME_INIT_STACK) ; /healthz est indépendant
       # des moteurs amont (pas de captcha) : un test sur /search bloquerait
       # kotaemon sur un moteur muet.
-      test: ["CMD-SHELL", "grep -q CHANGE_ME_INIT_STACK /etc/searxng/settings.yml && exit 1; wget -qO /dev/null http://localhost:8080/healthz"]
+      test:
+        [
+          "CMD-SHELL",
+          "grep -q CHANGE_ME_INIT_STACK /etc/searxng/settings.yml && exit 1; wget -qO /dev/null http://localhost:8080/healthz",
+        ]
       interval: 10s
       timeout: 5s
       retries: 12

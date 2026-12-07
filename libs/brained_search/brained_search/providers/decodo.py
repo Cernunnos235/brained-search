@@ -38,6 +38,7 @@ import httpx
 
 from ..cache import TTLCache
 from ..config import DEFAULT_DECODO_URL, _env_int
+
 #: Pays par langue et langue de base : la table vit dans ``routing.py``, avec
 #: le reste du routage par langue (un seul endroit à corriger).
 from ..routing import LANGUAGE_COUNTRIES
@@ -207,12 +208,12 @@ class DecodoProvider(SearchProvider):
                 last_exc = e
                 if attempt >= self._max_retries:
                     break
-                await asyncio.sleep(0.4 * (2 ** attempt) + random.uniform(0, 0.3))
+                await asyncio.sleep(0.4 * (2**attempt) + random.uniform(0, 0.3))
                 continue
 
             retryable = resp.status_code == 429 or resp.status_code >= 500
             if retryable and attempt < self._max_retries:
-                await asyncio.sleep(0.4 * (2 ** attempt) + random.uniform(0, 0.3))
+                await asyncio.sleep(0.4 * (2**attempt) + random.uniform(0, 0.3))
                 continue
             if resp.status_code >= 400:
                 raise RuntimeError(

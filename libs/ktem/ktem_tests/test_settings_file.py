@@ -19,11 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 from brained_search.config import PROFILES
-
-from ktem.pages.brained_search import (
-    SAVE_FIELD_COMPONENTS,
-    BrainedSearchPage,
-)
+from ktem.pages.brained_search import SAVE_FIELD_COMPONENTS, BrainedSearchPage
 from ktem.utils import plugins as plugins_api
 
 
@@ -39,9 +35,7 @@ def _page_stub():
     import types
 
     page = SimpleNamespace(_app=SimpleNamespace(user_id="default"))
-    page._settings_payload = types.MethodType(
-        BrainedSearchPage._settings_payload, page
-    )
+    page._settings_payload = types.MethodType(BrainedSearchPage._settings_payload, page)
     page._save_settings_file = types.MethodType(
         BrainedSearchPage._save_settings_file, page
     )
@@ -183,7 +177,17 @@ def test_apply_without_the_default_flag_keeps_the_saved_default(tmp_path):
         _page_stub(),
         "brained_search",
         False,
-        80.0, 20, 10, 15, 40, 60000, 7, 0, True, False, "synthesis",
+        80.0,
+        20,
+        10,
+        15,
+        40,
+        60000,
+        7,
+        0,
+        True,
+        False,
+        "synthesis",
     )
 
     saved = json.loads((tmp_path / "profiles.json").read_text(encoding="utf-8"))
@@ -197,7 +201,16 @@ def test_apply_refuses_out_of_range_values_by_naming_them(tmp_path):
         "fast_search",
         False,
         0.0,  # deadline hors bornes
-        20, 4, 15, 28, 45000, 7, 0, True, False, "extracts",
+        20,
+        4,
+        15,
+        28,
+        45000,
+        7,
+        0,
+        True,
+        False,
+        "extracts",
     )
 
     assert "Refused" in result
@@ -300,7 +313,9 @@ def test_plugins_section_is_loaded_and_masked_secrets_are_not_restored(tmp_path)
     assert "***" not in free_keys, "un secret masqué ne remplace pas la valeur"
 
 
-def test_plugin_apply_calls_the_socle_and_notes_the_standalone_mcp(tmp_path, monkeypatch):
+def test_plugin_apply_calls_the_socle_and_notes_the_standalone_mcp(
+    tmp_path, monkeypatch
+):
     page = _plugin_page(tmp_path)
     captured = {}
 
@@ -515,9 +530,7 @@ def _direct_page():
     page._refresh_direct_plugins = types.MethodType(
         BrainedSearchPage._refresh_direct_plugins, page
     )
-    page._plugin_services = types.MethodType(
-        BrainedSearchPage._plugin_services, page
-    )
+    page._plugin_services = types.MethodType(BrainedSearchPage._plugin_services, page)
     return page
 
 
@@ -564,9 +577,12 @@ def test_direct_plugin_refresh_keeps_a_valid_selection(monkeypatch):
     monkeypatch.setattr(
         plugins_api,
         "safe_dashboard_state",
-        lambda: {"root": "/tmp", "allowlist": [], "plugins": [
-            {"name": "alpha"}, {"name": "beta"}
-        ], "errors": []},
+        lambda: {
+            "root": "/tmp",
+            "allowlist": [],
+            "plugins": [{"name": "alpha"}, {"name": "beta"}],
+            "errors": [],
+        },
     )
 
     page.direct_plugin.value = "beta"
@@ -605,7 +621,9 @@ def test_run_direct_plugin_wrapper_uses_name_query_signature(monkeypatch):
         return {"ok": True}
 
     monkeypatch.setattr(
-        plugins_api, "_find", lambda name: fake_direct if name == "run_direct_plugin" else None
+        plugins_api,
+        "_find",
+        lambda name: fake_direct if name == "run_direct_plugin" else None,
     )
     assert plugins_api.run_direct_plugin("/tmp", "demo", "q") == {"ok": True}
     assert calls == {"name": "demo", "query": "q"}

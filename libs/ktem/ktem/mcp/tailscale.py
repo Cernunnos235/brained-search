@@ -242,7 +242,9 @@ def enable(settings: ServeSettings, environ: Optional[Mapping[str, str]] = None)
     return _last_message
 
 
-def _publish(settings: ServeSettings, environ: Optional[Mapping[str, str]] = None) -> str:
+def _publish(
+    settings: ServeSettings, environ: Optional[Mapping[str, str]] = None
+) -> str:
     global _last_url
 
     command = mode(settings)

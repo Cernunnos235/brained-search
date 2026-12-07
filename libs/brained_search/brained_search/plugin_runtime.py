@@ -122,9 +122,6 @@ def plugin_languages(request: SearchRequest) -> list[str]:
 # :mod:`brained_search.fetch_service` : le loader peut ainsi l'utiliser pour
 # l'essai d'un plugin sans importer ce module (cycle), et le runtime comme les
 # outils MCP partagent exactement la même construction de ``PluginServices``.
-from .fetch_service import (  # noqa: F401 - réexport public
-    PLUGIN_FETCH_DEFAULT_TIMEOUT_S,
-)
 from .fetch_service import PLUGIN_FETCH_MAX_PASSAGES  # noqa: F401 - réexport public
 from .fetch_service import PLUGIN_FETCH_MAX_TEXT_CHARS  # noqa: F401 - réexport public
 from .fetch_service import PLUGIN_FETCH_MAX_TIMEOUT_S  # noqa: F401 - réexport public
@@ -132,7 +129,8 @@ from .fetch_service import build_plugin_services  # noqa: F401 - réexport publi
 from .fetch_service import complete_plugin_services  # noqa: F401 - réexport public
 from .fetch_service import default_plugin_services  # noqa: F401 - réexport public
 from .fetch_service import make_fetch_url  # noqa: F401 - réexport public
-from .fetch_service import (  # noqa: E402  (réexport après les constantes); noqa: F401 - réexport public
+from .fetch_service import (  # noqa: F401 - réexport public; noqa: E402  (réexport après les constantes); noqa: F401 - réexport public
+    PLUGIN_FETCH_DEFAULT_TIMEOUT_S,
     plugin_fetch_timeout,
 )
 

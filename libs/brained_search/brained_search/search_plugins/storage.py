@@ -23,6 +23,7 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 from ..config import _env_str
 from .contract import (
+    _NAME_RE,
     DEFAULT_PLUGIN_LOCAL,
     DEFAULT_PLUGIN_RESULTS,
     MAX_DESCRIPTION_CHARS,
@@ -34,7 +35,6 @@ from .contract import (
     RESERVED_NAMES,
     TARGETS,
     USES,
-    _NAME_RE,
     _exc_text,
 )
 
@@ -50,7 +50,12 @@ _VERSION_RE = re.compile(r"^v(\d+)$")
 #: Fichiers qu'une interface a le droit de lire et d'écrire dans un plugin.
 #: Liste blanche stricte : rien d'autre n'est exposé (ni ``versions/``, ni un
 #: fichier ajouté par un plugin).
-PLUGIN_FILES: tuple[str, ...] = ("plugin.py", "config.toml", "manifest.json", "README.md")
+PLUGIN_FILES: tuple[str, ...] = (
+    "plugin.py",
+    "config.toml",
+    "manifest.json",
+    "README.md",
+)
 #: Taille maximale d'un fichier de plugin lu ou écrit (octets).
 MAX_PLUGIN_FILE_BYTES = 200_000
 #: Taille maximale d'une archive zip importée (octets, compressée).
@@ -389,6 +394,7 @@ def _toml_dumps(data: dict[str, Any]) -> str:
     commentaires du fichier d'origine ne sont pas conservés (réécriture
     conservatrice des **valeurs**, documentée).
     """
+
     def render(key: str, value: Any) -> str:
         if not isinstance(value, list):
             return f"{key} = {_toml_scalar(value, key)}"
@@ -474,7 +480,9 @@ def _validate_known_config_value(key: str, value: Any) -> Any:
     if key == "weight":
         number = _number_in_range(value, 0, 10)
         if number is None:
-            raise ValueError("config.toml : « weight » doit être un nombre entre 0 et 10")
+            raise ValueError(
+                "config.toml : « weight » doit être un nombre entre 0 et 10"
+            )
         return number
     if key == "profiles":
         if isinstance(value, (list, tuple)) and not list(value):
@@ -889,9 +897,7 @@ def _describe_dir(root: Path, child: Path) -> dict[str, Any]:
     return entry
 
 
-def describe_plugin(
-    root: str | Path | None, name: str
-) -> Optional[dict[str, Any]]:
+def describe_plugin(root: str | Path | None, name: str) -> Optional[dict[str, Any]]:
     """Décrit **un** plugin d'une racine, sans charger de code.
 
     Même forme que :func:`describe_plugins` ; ``None`` si le nom est invalide,
@@ -956,9 +962,7 @@ def _plugin_base(root: Path, name: str) -> Path:
     """Dossier d'un plugin existant, nom validé et chemin confiné."""
     name = str(name)
     if not _NAME_RE.match(name):
-        raise ValueError(
-            f"nom de plugin invalide : {name!r} (^[a-z0-9_]+$ attendu)"
-        )
+        raise ValueError(f"nom de plugin invalide : {name!r} (^[a-z0-9_]+$ attendu)")
     if name in RESERVED_NAMES:
         raise ValueError(f"nom de plugin réservé : « {name} »")
     base = root / name
@@ -1145,9 +1149,7 @@ def _validate_new_plugin_name(name: Any) -> str:
     """Valide le nom d'un plugin à créer (format et noms réservés)."""
     name = str(name)
     if not _NAME_RE.match(name):
-        raise ValueError(
-            f"nom de plugin invalide : {name!r} (^[a-z0-9_]+$ attendu)"
-        )
+        raise ValueError(f"nom de plugin invalide : {name!r} (^[a-z0-9_]+$ attendu)")
     if name in RESERVED_NAMES:
         raise ValueError(f"nom de plugin réservé : « {name} »")
     return name
@@ -1271,7 +1273,9 @@ def _read_text_limited(path: Path, label: str) -> str:
     try:
         size = path.stat().st_size
     except OSError as exc:
-        raise ValueError(f"{label} : lecture impossible ({type(exc).__name__})") from exc
+        raise ValueError(
+            f"{label} : lecture impossible ({type(exc).__name__})"
+        ) from exc
     if size > MAX_PLUGIN_FILE_BYTES:
         raise ValueError(
             f"{label} : fichier trop volumineux (max {MAX_PLUGIN_FILE_BYTES} octets)"
@@ -1281,12 +1285,12 @@ def _read_text_limited(path: Path, label: str) -> str:
     except UnicodeDecodeError as exc:
         raise ValueError(f"{label} : contenu non UTF-8") from exc
     except OSError as exc:
-        raise ValueError(f"{label} : lecture impossible ({type(exc).__name__})") from exc
+        raise ValueError(
+            f"{label} : lecture impossible ({type(exc).__name__})"
+        ) from exc
 
 
-def read_plugin_file(
-    root: str | Path | None, name: str, filename: str
-) -> str:
+def read_plugin_file(root: str | Path | None, name: str, filename: str) -> str:
     """Lit un fichier d'un plugin, confiné et borné.
 
     Liste blanche : ``plugin.py``, ``config.toml``, ``manifest.json``,
@@ -1381,9 +1385,7 @@ def _archive_read(data: Any) -> tuple[str, dict[str, bytes]]:
     if not payload:
         raise ValueError("archive vide")
     if len(payload) > MAX_ARCHIVE_BYTES:
-        raise ValueError(
-            f"archive trop volumineuse (max {MAX_ARCHIVE_BYTES} octets)"
-        )
+        raise ValueError(f"archive trop volumineuse (max {MAX_ARCHIVE_BYTES} octets)")
     try:
         archive = zipfile.ZipFile(io.BytesIO(payload))
     except (zipfile.BadZipFile, OSError) as exc:
@@ -1477,7 +1479,9 @@ def _archive_read(data: Any) -> tuple[str, dict[str, bytes]]:
             raise ValueError("archive : config.toml illisible") from exc
         if not isinstance(imported, dict):
             raise ValueError("archive : config.toml doit être une table TOML")
-        sections = sorted(key for key, value in imported.items() if isinstance(value, dict))
+        sections = sorted(
+            key for key, value in imported.items() if isinstance(value, dict)
+        )
         if sections:
             # L'écrivain est volontairement minimal : réécrire des sections
             # risquerait de les perdre. Refuser est sûr et explicite.
@@ -1662,9 +1666,7 @@ def delete_snapshot(root: str | Path | None, name: str, version: str) -> dict:
     base, manifest = _read_working_manifest(root_path, name)
     version = str(version or "")
     if not _VERSION_RE.match(version):
-        raise ValueError(
-            "version invalide : nom du type v0001 attendu"
-        )
+        raise ValueError("version invalide : nom du type v0001 attendu")
     if manifest.get("active_version") == version:
         raise ValueError(
             f"snapshot {version} actif : revenez aux fichiers de travail avant "

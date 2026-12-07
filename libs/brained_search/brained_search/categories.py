@@ -7,8 +7,6 @@ without activating every SearXNG engine in its ``science`` category.
 
 from __future__ import annotations
 
-import json
-import os
 import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -16,7 +14,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
-from .config import DEFAULT_LANGSEARCH_URL, _env_str
+from .config import _env_str
 from .routing import (
     engines_for_language,
     fallback_engines,
@@ -283,6 +281,7 @@ def relay_engine(name: str) -> str:
     """Moteur SearXNG qui relaie une API, sinon ``""`` (pas de relais)."""
     return API_ENGINE_RELAYS.get(str(name or "").strip().lower(), "")
 
+
 #: Fournisseur Web **sans quota à arbitrer** (AnySearch, quota gratuit de
 #: 1 000 recherches par jour) : il sert **tous** les ensembles de mots-clés,
 #: comme LangSearch, et son index vertical suit la catégorie de l'ensemble.
@@ -485,7 +484,6 @@ def anysearch_tag_for_searxng(categories, override: str = "") -> str:
     return ""
 
 
-
 def searxng_relay_name(engine: str) -> str:
     """Nom du relais dans la trace : ``searxng:openalex`` (4.md §4.35, §4.36)."""
     return f"searxng:{engine}"
@@ -527,7 +525,9 @@ def apis_requested(categories=None, engines=None) -> set[str]:
     ``news`` → GDELT). Aucune heuristique sur les mots de la requête — un
     fournisseur ne devine pas le sujet.
     """
-    wanted = {str(item).strip().lower() for item in (categories or []) if str(item).strip()}
+    wanted = {
+        str(item).strip().lower() for item in (categories or []) if str(item).strip()
+    }
     named = {str(item).strip().lower() for item in (engines or []) if str(item).strip()}
     names = {name for name in API_ENGINES if name in named}
     for category in wanted:
@@ -569,9 +569,7 @@ def without_api_engines(engines) -> list[str]:
 def default_category_sources() -> dict[str, list[str]]:
     """Return independent, ordered lists with optional environment overrides."""
     return {
-        category: parse_engine_list(
-            _env_str(f"CATEGORY_{category.upper()}_ENGINES")
-        )
+        category: parse_engine_list(_env_str(f"CATEGORY_{category.upper()}_ENGINES"))
         or list(DEFAULT_CATEGORY_SOURCES[category])
         for category in SEARCH_CATEGORIES
     }
@@ -655,9 +653,7 @@ def is_baidu_group(group: WebQuery) -> bool:
     return group.category in BAIDU_CATEGORIES and is_chinese_group(group)
 
 
-def route_category(
-    category: str, language: str, sources=None
-) -> dict:
+def route_category(category: str, language: str, sources=None) -> dict:
     """Route d'un couple **(catégorie, langue)** : moteurs, API sollicitées.
 
     C'est la seule décision de routage de l'application, et celle que décrit
@@ -675,14 +671,18 @@ def route_category(
     - **LangSearch** : sans champ de langue, il ne double jamais le canal
       chinois sur le même ensemble.
     """
-    local = list(sources if sources is not None else DEFAULT_CATEGORY_SOURCES.get(category, ()))
+    local = list(
+        sources if sources is not None else DEFAULT_CATEGORY_SOURCES.get(category, ())
+    )
     kept = engines_for_language(local, language)
     baidu = category in BAIDU_CATEGORIES and is_chinese_language(language)
     if baidu:
         # ensemble chinois d'une discipline : l'index chinois gratuit (le moteur
         # Baidu de SearXNG) passe en tête, les moteurs multilingues de la
         # catégorie restent — crossref et openalex publient aussi en chinois.
-        native = [name for name in language_profile(language).native if name not in kept]
+        native = [
+            name for name in language_profile(language).native if name not in kept
+        ]
         engines = native + kept
     else:
         engines = kept
@@ -817,9 +817,7 @@ class CategorySourceRegistry:
                 "provider": "searxng",
                 "query": query.query,
                 "language": query.language,
-                "engines": self.searxng_engines(
-                    query.category, index, query.language
-                ),
+                "engines": self.searxng_engines(query.category, index, query.language),
                 # An application category is not sent as SearXNG `categories`.
                 "categories": [],
                 "time_range": query.time_range,

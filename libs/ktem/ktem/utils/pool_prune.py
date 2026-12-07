@@ -37,7 +37,9 @@ def entry_has_no_api_key(spec, placeholder_keys: Optional[set[str]] = None) -> b
     key_fields = [k for k in spec if k.endswith("api_key")]
     if not key_fields:
         return False
-    placeholders = placeholder_keys if placeholder_keys is not None else _placeholder_keys()
+    placeholders = (
+        placeholder_keys if placeholder_keys is not None else _placeholder_keys()
+    )
     for field in key_fields:
         value = str(spec.get(field) or "").strip()
         if value and value not in placeholders:
@@ -45,7 +47,9 @@ def entry_has_no_api_key(spec, placeholder_keys: Optional[set[str]] = None) -> b
     return True
 
 
-def prune_pool_entries(table, engine, extra_placeholders: Iterable[str] = ()) -> list[str]:
+def prune_pool_entries(
+    table, engine, extra_placeholders: Iterable[str] = ()
+) -> list[str]:
     """Supprime de la base les entrées de pool sans clé API réelle.
 
     Retourne la liste des noms supprimés (idempotent : au second démarrage il

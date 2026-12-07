@@ -29,7 +29,9 @@ from typing import Any, Callable
 
 from kotaemon.base import Document, Param
 
-from . import BaseSplitter  # defined in splitters/__init__.py (imported after BaseSplitter there)
+from . import (  # defined in splitters/__init__.py (imported after BaseSplitter there)
+    BaseSplitter,
+)
 
 # markdown heading: "## Title"
 _HEADING_MD = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
@@ -249,7 +251,9 @@ class SemanticSplitter(BaseSplitter):
             pieces.append(self._make_piece(section, header, buf))
         return pieces
 
-    def _make_piece(self, section: Section, header: str, paragraphs: list[str]) -> Section:
+    def _make_piece(
+        self, section: Section, header: str, paragraphs: list[str]
+    ) -> Section:
         text = "\n\n".join(([header] if header else []) + paragraphs).strip()
         return Section(
             title=section.title,

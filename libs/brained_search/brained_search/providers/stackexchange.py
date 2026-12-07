@@ -184,7 +184,9 @@ def _note_limits(site: str, payload: dict, cooldown_s: float) -> None:
         except (TypeError, ValueError):
             delay = 0.0
     if delay > 0:
-        _cooldown_until[site] = max(_cooldown_until.get(site, 0.0), time.monotonic() + delay)
+        _cooldown_until[site] = max(
+            _cooldown_until.get(site, 0.0), time.monotonic() + delay
+        )
 
 
 def _cooldown_remaining(site: str) -> float:

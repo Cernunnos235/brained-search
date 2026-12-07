@@ -213,7 +213,7 @@ class SerpApiBaiduProvider(SearchProvider):
                 last_exc = e
                 if attempt >= self._max_retries:
                     break
-                await asyncio.sleep(0.4 * (2 ** attempt) + random.uniform(0, 0.3))
+                await asyncio.sleep(0.4 * (2**attempt) + random.uniform(0, 0.3))
                 continue
             body = _json_or_empty(resp)
             error = str(body.get("error") or "").strip()
@@ -224,7 +224,7 @@ class SerpApiBaiduProvider(SearchProvider):
                 )
             retryable = resp.status_code == 429 or resp.status_code >= 500
             if retryable and attempt < self._max_retries:
-                await asyncio.sleep(0.4 * (2 ** attempt) + random.uniform(0, 0.3))
+                await asyncio.sleep(0.4 * (2**attempt) + random.uniform(0, 0.3))
                 continue
             if resp.status_code >= 400:
                 raise RuntimeError(
@@ -248,9 +248,7 @@ class SerpApiBaiduProvider(SearchProvider):
         return message
 
     # ------------------------------------------------------------------ appel
-    def parse_hits(
-        self, payload: dict, query: str
-    ) -> tuple[list[SearchHit], int]:
+    def parse_hits(self, payload: dict, query: str) -> tuple[list[SearchHit], int]:
         """Résultats organiques normalisés, et nombre de résultats écartés.
 
         Sont écartés : les entrées sans URL utilisable, les hôtes de la liste
@@ -344,11 +342,7 @@ class SerpApiBaiduProvider(SearchProvider):
         hits = hits[: max(1, int(max_results))]
 
         if use_cache:
-            ttl = (
-                cache_ttl_s
-                if cache_ttl_s is not None
-                else self.cache_ttl(freshness)
-            )
+            ttl = cache_ttl_s if cache_ttl_s is not None else self.cache_ttl(freshness)
             cache.set(
                 "search",
                 cache_key,
@@ -363,11 +357,7 @@ class SerpApiBaiduProvider(SearchProvider):
                     }
                     for h in hits
                 ],
-                ttl_s=(
-                    NEGATIVE_CACHE_TTL_S
-                    if not hits
-                    else ttl
-                ),
+                ttl_s=(NEGATIVE_CACHE_TTL_S if not hits else ttl),
             )
         return hits
 

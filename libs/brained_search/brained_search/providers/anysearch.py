@@ -197,7 +197,9 @@ class AnySearchProvider(SearchProvider):
             }
             if given:
                 payload["params"] = given
-        code = next((str(item).strip() for item in (lang or []) if str(item).strip()), "")
+        code = next(
+            (str(item).strip() for item in (lang or []) if str(item).strip()), ""
+        )
         if code and _BASE_CODE.match(code):
             # ``zh-CN``, ``fr-CA``, ``en`` : l'API accepte un code BCP 47
             payload["language"] = code
@@ -230,7 +232,7 @@ class AnySearchProvider(SearchProvider):
                 last_exc = e
                 if attempt >= self._max_retries:
                     break
-                await asyncio.sleep(0.4 * (2 ** attempt) + random.uniform(0, 0.3))
+                await asyncio.sleep(0.4 * (2**attempt) + random.uniform(0, 0.3))
         assert last_exc is not None
         raise last_exc
 
@@ -251,7 +253,9 @@ class AnySearchProvider(SearchProvider):
         try:
             body = resp.json()
         except Exception:
-            return f"AnySearch HTTP {resp.status_code}: {(resp.text or '').strip()[:200]}"
+            return (
+                f"AnySearch HTTP {resp.status_code}: {(resp.text or '').strip()[:200]}"
+            )
         if isinstance(body, dict):
             return (
                 f"AnySearch HTTP {resp.status_code}: "
@@ -274,7 +278,10 @@ class AnySearchProvider(SearchProvider):
             detail = f"AnySearch code {code}: {message}" + (
                 f" ({error_code})" if error_code else ""
             )
-            if error_code in _TAG_ERROR_CODES or "parameter error" in str(message).lower():
+            if (
+                error_code in _TAG_ERROR_CODES
+                or "parameter error" in str(message).lower()
+            ):
                 # le tag demande des paramètres qu'aucune catégorie ne peut
                 # deviner : c'est un refus de capacité, pas une panne
                 raise AnySearchTagRejected(detail)

@@ -132,7 +132,9 @@ class LangSearchProvider(SearchProvider):
 
     def _cache_ttl(self, freshness: Optional[str], override: Optional[int]) -> int:
         default = int(
-            override if override else (self._cache_ttl_s or _env_int("SEARCH_CACHE_TTL_S", 86400))
+            override
+            if override
+            else (self._cache_ttl_s or _env_int("SEARCH_CACHE_TTL_S", 86400))
         )
         window = _FRESHNESS_TTL_S.get(freshness or "")
         return min(default, window) if window else default
@@ -198,15 +200,13 @@ class LangSearchProvider(SearchProvider):
                 if resp.status_code >= 400:
                     # 400/401/403 : rejouer la même requête ne changerait rien
                     detail = _error_detail(resp)
-                    raise RuntimeError(
-                        f"LangSearch HTTP {resp.status_code}: {detail}"
-                    )
+                    raise RuntimeError(f"LangSearch HTTP {resp.status_code}: {detail}")
                 return resp.json() if resp.content else {}
             except (httpx.TransportError, httpx.HTTPStatusError) as e:
                 last_exc = e
                 if attempt >= self._max_retries:
                     break
-                await asyncio.sleep(0.4 * (2 ** attempt) + random.uniform(0, 0.3))
+                await asyncio.sleep(0.4 * (2**attempt) + random.uniform(0, 0.3))
         assert last_exc is not None
         raise last_exc
 
@@ -327,5 +327,7 @@ def _error_detail(resp: httpx.Response) -> str:
     except Exception:
         return (resp.text or "").strip()[:200] or "no detail"
     if isinstance(body, dict):
-        return str(body.get("msg") or body.get("message") or body.get("code") or "no detail")
+        return str(
+            body.get("msg") or body.get("message") or body.get("code") or "no detail"
+        )
     return str(body)[:200]

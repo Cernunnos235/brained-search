@@ -222,7 +222,9 @@ class SemanticScholarProvider(SearchProvider):
 
     def _cache_ttl(self, freshness: Optional[str], override: Optional[int]) -> int:
         default = int(
-            override if override else (self._cache_ttl_s or _env_int("SEARCH_CACHE_TTL_S", 86400))
+            override
+            if override
+            else (self._cache_ttl_s or _env_int("SEARCH_CACHE_TTL_S", 86400))
         )
         window = freshness_cache_ttl(freshness)
         return min(default, window) if window else default
@@ -290,12 +292,12 @@ class SemanticScholarProvider(SearchProvider):
                 last_exc = e
                 if attempt >= self._max_retries:
                     break
-                await asyncio.sleep(0.6 * (2 ** attempt) + random.uniform(0, 0.3))
+                await asyncio.sleep(0.6 * (2**attempt) + random.uniform(0, 0.3))
             except SemanticScholarThrottled as e:
                 last_exc = e
                 if attempt >= self._max_retries:
                     break
-                await asyncio.sleep(1.0 * (2 ** attempt) + random.uniform(0, 0.5))
+                await asyncio.sleep(1.0 * (2**attempt) + random.uniform(0, 0.5))
         assert last_exc is not None
         raise last_exc
 
@@ -323,9 +325,7 @@ class SemanticScholarProvider(SearchProvider):
         l'interroger ou non) et ne sont acceptés que pour respecter le contrat
         commun.
         """
-        params = self.build_params(
-            query, max_results=max_results, freshness=freshness
-        )
+        params = self.build_params(query, max_results=max_results, freshness=freshness)
         cache = self._cache or _get_cache(self._cache_ttl_s)
         if use_cache:
             cached = cache.get("search", params)

@@ -199,8 +199,8 @@ from .storage import (
     MAX_ARCHIVE_UNCOMPRESSED,
     MAX_CONFIG_BYTES,
     MAX_PLUGIN_FILE_BYTES,
-    PLUGINS_DIR_ENV,
     PLUGIN_FILES,
+    PLUGINS_DIR_ENV,
     URL_PLUGIN_TEMPLATE,
     URL_TEMPLATE_MARKER,
     activate_version,
@@ -226,6 +226,7 @@ from .storage import (
 DEFAULT_PLUGIN_RESULTS = _contract.DEFAULT_PLUGIN_RESULTS
 MAX_ERROR_CHARS = _contract.MAX_ERROR_CHARS
 MAX_URL_CHARS = _contract.MAX_URL_CHARS
+
 
 def run_direct_plugin(
     root: str | Path | None = None,

@@ -13,7 +13,6 @@ import copy
 
 import pytest
 from brained_search.config import PROFILES
-
 from ktem.pages import brained_search as page
 
 #: Instantané pris à l'import (avant tout test) : chaque test repart des
@@ -96,7 +95,11 @@ def test_deep_brained_search_presets_match_the_tool():
 
 def test_profile_short_keys_still_resolve():
     """Les clés internes (MCP, agents du chat) donnent les mêmes valeurs."""
-    for short, tool in (("fast", "fast_search"), ("balanced", "brained_search"), ("extended", "deep_brained_search")):
+    for short, tool in (
+        ("fast", "fast_search"),
+        ("balanced", "brained_search"),
+        ("extended", "deep_brained_search"),
+    ):
         assert _limits(short) == _limits(tool)
 
 

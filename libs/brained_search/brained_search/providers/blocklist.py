@@ -130,7 +130,9 @@ def load_ublacklist(paths: Iterable[str]) -> list[str]:
         if not text:
             continue
         try:
-            content = Path(text).expanduser().read_text(encoding="utf-8", errors="replace")
+            content = (
+                Path(text).expanduser().read_text(encoding="utf-8", errors="replace")
+            )
         except OSError as exc:
             logger.warning("uBlacklist : fichier illisible (%s) : %s", exc, text)
             continue
@@ -214,7 +216,9 @@ def _host_of(value: str) -> str:
     if not text:
         return ""
     if "://" in text or text.startswith("//"):
-        return (urlsplit(text if "://" in text else "http:" + text).hostname or "").lower()
+        return (
+            urlsplit(text if "://" in text else "http:" + text).hostname or ""
+        ).lower()
     return text.split("/", 1)[0].split(":", 1)[0].strip(".")
 
 

@@ -27,7 +27,6 @@ from __future__ import annotations
 import unittest
 
 import httpx
-
 from brained_search import orchestrator as bs_orch
 from brained_search.config import BrainedSearchConfig
 from brained_search.models import SearchOptions
@@ -79,8 +78,12 @@ class PayloadTests(unittest.TestCase):
         self.assertNotIn("published_after", payload)
 
     def test_the_count_is_bounded_by_the_api(self):
-        self.assertEqual(self.provider.build_payload("q", max_results=500)["max_results"], 50)
-        self.assertEqual(self.provider.build_payload("q", max_results=0)["max_results"], 1)
+        self.assertEqual(
+            self.provider.build_payload("q", max_results=500)["max_results"], 50
+        )
+        self.assertEqual(
+            self.provider.build_payload("q", max_results=0)["max_results"], 1
+        )
 
     def test_an_unknown_mode_falls_back_on_realtime(self):
         self.assertEqual(KeenableProvider(mode="turbo").mode, "realtime")
@@ -144,7 +147,9 @@ class ResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 1)
 
     async def test_a_broken_response_is_a_named_error(self):
-        provider = _provider(lambda request: httpx.Response(200, text="<html>nope</html>"))
+        provider = _provider(
+            lambda request: httpx.Response(200, text="<html>nope</html>")
+        )
         with self.assertRaises(RuntimeError) as caught:
             await provider.search("rag", max_results=5, use_cache=False)
         self.assertIn("réponse illisible", str(caught.exception))
@@ -158,7 +163,13 @@ class ErrorTests(unittest.IsolatedAsyncioTestCase):
         def handler(request):
             calls.append(str(request.url))
             return httpx.Response(
-                402, json={"error": {"code": "insufficient_credits", "message": "no credits for keen_secret"}}
+                402,
+                json={
+                    "error": {
+                        "code": "insufficient_credits",
+                        "message": "no credits for keen_secret",
+                    }
+                },
             )
 
         provider = _provider(handler, api_key="keen_secret")
@@ -174,7 +185,9 @@ class ErrorTests(unittest.IsolatedAsyncioTestCase):
         def handler(request):
             calls.append(str(request.url))
             if len(calls) == 1:
-                return httpx.Response(429, headers={"Retry-After": "0"}, text="slow down")
+                return httpx.Response(
+                    429, headers={"Retry-After": "0"}, text="slow down"
+                )
             return httpx.Response(200, json=KEENABLE_BODY)
 
         provider = KeenableProvider(max_retries=1)
@@ -201,7 +214,9 @@ class QuotaSlotTests(unittest.TestCase):
         self.assertFalse(provider.api_key)
 
     def test_a_configured_decodo_keeps_the_slot_and_keenable_relays(self):
-        orchestrator = self._orchestrator(decodo_api_key="dec-key", keenable_enabled=True)
+        orchestrator = self._orchestrator(
+            decodo_api_key="dec-key", keenable_enabled=True
+        )
         self.assertEqual(
             [name for name, _ in orchestrator.paid_web_providers(SearchOptions())],
             ["decodo", "keenable"],
@@ -212,9 +227,7 @@ class QuotaSlotTests(unittest.TestCase):
             decodo_api_key="", reefapi_api_key="", keenable_enabled=False
         )
         self.assertEqual(orchestrator.paid_web_providers(SearchOptions()), [])
-        self.assertEqual(
-            orchestrator.paid_web_provider(SearchOptions()), ("", None)
-        )
+        self.assertEqual(orchestrator.paid_web_provider(SearchOptions()), ("", None))
 
     def test_the_api_key_comes_from_the_environment(self):
         orchestrator = self._orchestrator(
@@ -265,7 +278,9 @@ class SlotWiringTests(unittest.IsolatedAsyncioTestCase):
         from brained_search.config import PROFILES
         from brained_search.models import SearchRequest, Trace
 
-        config = BrainedSearchConfig(search_provider=_SilentSearx(), langsearch_enabled=False)
+        config = BrainedSearchConfig(
+            search_provider=_SilentSearx(), langsearch_enabled=False
+        )
         orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
         orchestrator.decodo_provider = lambda options: None
         orchestrator.reefapi_provider = lambda options: None
@@ -288,7 +303,9 @@ class SlotWiringTests(unittest.IsolatedAsyncioTestCase):
         with _mock.patch.object(bs_orch, "scrape_urls", no_scrape):
             await orchestrator._run_grouped_web(request, settings, trace, lambda: 100)
         # usage ``light`` (§4.24) : le créneau sert **chaque** ensemble
-        self.assertEqual([call["query"] for call in keen.calls], ["rag hybride", "vector store"])
+        self.assertEqual(
+            [call["query"] for call in keen.calls], ["rag hybride", "vector store"]
+        )
         # les arguments d'un SERP sont acceptés (langue, catégorie, domaines)
         for key in ("lang", "category", "max_results", "use_cache"):
             self.assertIn(key, keen.calls[0])
