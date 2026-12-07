@@ -5,15 +5,15 @@ l'authentification, aux transports, ou aux agents du chat qui consomment cette
 surface. Les numéros de section sont ceux de `1.md` — `§4.20` désigne ici comme
 là-bas le test réel du serveur MCP.
 
-| § | Sujet |
-|---|---|
-| §4.7 | les deux serveurs, les huit outils, les trois consommateurs |
-| §4.8 | essai réel des outils (7 recherches `general`, mesures) |
-| §4.14 | hints de lecture des outils MCP |
-| §4.20 | test réel du serveur MCP en HTTP |
-| §4.21 | le MCP répondait mais ne rendait rien |
-| §4.28 | test du MCP publié sur le tailnet |
-| §4.31 | essai de l'appli par le MCP, code §4.29 en production |
+| §     | Sujet                                                       |
+| ----- | ----------------------------------------------------------- |
+| §4.7  | les deux serveurs, les huit outils, les trois consommateurs |
+| §4.8  | essai réel des outils (7 recherches `general`, mesures)     |
+| §4.14 | hints de lecture des outils MCP                             |
+| §4.20 | test réel du serveur MCP en HTTP                            |
+| §4.21 | le MCP répondait mais ne rendait rien                       |
+| §4.28 | test du MCP publié sur le tailnet                           |
+| §4.31 | essai de l'appli par le MCP, code §4.29 en production       |
 
 Retour : [`1.md`](1.md) · [`fournisseurs-web.md`](fournisseurs-web.md) ·
 [`diagnostics.md`](diagnostics.md) · [`publication.md`](publication.md)
@@ -73,19 +73,19 @@ défauts (signalés plus bas), pas à juger la qualité.
 Les volumes de sortie sont tirés des en-têtes `(Omitted N bytes)` du protocole
 MCP, pas d'un comptage ligne à ligne.
 
-| Recherche (informatique) | Profil | Durée | Pages OK / tentées | Résultat |
-|---|---|---|---|---|
-| benchmark de génération de code par LLM | balanced | 29,2 s | 8 / 11 | passages très pertinents (CodeJudgeBench, EffiBench-X, HumanEvalComm) |
-| runtime conteneur Docker/containerd/CRI-O | balanced | 25,7 s | 2 / 11 | **1 seule source utile** (2 domaines), contenu excellent |
-| Python 3.10 fin de support, `include_domains` | balanced | 21,4 s | **0 / 5** | **0 passage** |
-| WebAssembly/WASI hors navigateur | balanced | 21,9 s | 6 / 8 | très pertinent, mais sources faibles (cf. point 5) |
-| Rust vs C++ (sécurité mémoire) | balanced | 37,5 s | 4 / 9 | passage le mieux noté tiré d'une page non pertinente |
-| PostgreSQL vs SQL distribué | deep | 78,4 s | 11 / 19 | ~49 Ko de passages JSON, densité d'informations très élevée |
+| Recherche (informatique)                      | Profil   | Durée  | Pages OK / tentées | Résultat                                                              |
+| --------------------------------------------- | -------- | ------ | ------------------ | --------------------------------------------------------------------- |
+| benchmark de génération de code par LLM       | balanced | 29,2 s | 8 / 11             | passages très pertinents (CodeJudgeBench, EffiBench-X, HumanEvalComm) |
+| runtime conteneur Docker/containerd/CRI-O     | balanced | 25,7 s | 2 / 11             | **1 seule source utile** (2 domaines), contenu excellent              |
+| Python 3.10 fin de support, `include_domains` | balanced | 21,4 s | **0 / 5**          | **0 passage**                                                         |
+| WebAssembly/WASI hors navigateur              | balanced | 21,9 s | 6 / 8              | très pertinent, mais sources faibles (cf. point 5)                    |
+| Rust vs C++ (sécurité mémoire)                | balanced | 37,5 s | 4 / 9              | passage le mieux noté tiré d'une page non pertinente                  |
+| PostgreSQL vs SQL distribué                   | deep     | 78,4 s | 11 / 19            | ~49 Ko de passages JSON, densité d'informations très élevée           |
 
 Ce qui marche bien, mesuré :
 
-- **La pertinence du contenu est le point fort.** Sur *WebAssembly* comme sur
-  *PostgreSQL distribué*, les passages contiennent des chiffres exploitables
+- **La pertinence du contenu est le point fort.** Sur _WebAssembly_ comme sur
+  _PostgreSQL distribué_, les passages contiennent des chiffres exploitables
   (latence de consensus, taux d'adoption, coûts de migration, critères objectifs
   de décision) — c'est au niveau d'un bon outil de recherche approfondie.
 - **La dégradation gracieuse fonctionne réellement** : chaque échec (jusqu'à 8
@@ -110,15 +110,15 @@ Défauts constatés, classés par gravité (état après la 2ᵉ passe de correc
    - le défaut `particle-ai/particle-1:free` est passé payant → **404** ;
    - la cascade ne se déclenchait jamais : le pool résolvait le modèle, donc
      `_llm_callable` n'ajoutait pas la chaîne OpenRouter.
-   Après correction, le défaut est `baidu/ernie-5.5-flash-preview:free` et la
-   chaîne replie toujours. **Vérifié en processus** (mêmes services réels) sur
-   « Python 3.10 EOL » en `general` : **1754 caractères de synthèse, 11
-   affirmations, 2 contradictions, 0 erreur de synthèse**, et la réponse date
-   correctement « à la date du jour (2026-12-01) ».
+     Après correction, le défaut est `baidu/ernie-5.5-flash-preview:free` et la
+     chaîne replie toujours. **Vérifié en processus** (mêmes services réels) sur
+     « Python 3.10 EOL » en `general` : **1754 caractères de synthèse, 11
+     affirmations, 2 contradictions, 0 erreur de synthèse**, et la réponse date
+     correctement « à la date du jour (2026-12-01) ».
 2. **Le repli de sélection ne discrimine pas.** Les 23 passages observés en
-   première passe portaient `"used_fallback": true` (« repli règles ») : sel_LLM
+   première passe portaient `"used_fallback": true` (« repli règles ») : sel*LLM
    n'est pas utilisé pour présélectionner. *(Cause du repli identifiée en 11ᵉ
-   passe : l'appel sel_LLM de sélection dépasse son budget de 15 s —
+   passe : l'appel sel*LLM de sélection dépasse son budget de 15 s —
    `LLM2_TIMEOUT_S` —, chaque modèle mesurant 33–42 s sur le prompt réel ;
    le réglage n'a pas été changé, il est mesuré puis documenté en §4.20.)*
    Résultat : une vidéo YouTube (page de
@@ -164,7 +164,7 @@ Défauts constatés, classés par gravité (état après la 2ᵉ passe de correc
    questions (chiffres contradictoires sur la latence de CockroachDB, dates de
    WASI). La vérification des citations (§4.2, point 5) est inatteignable.
 
-6. **La vérification lexicale échoue sur une synthèse en français de sources
+7. **La vérification lexicale échoue sur une synthèse en français de sources
    anglaises** (mesuré en 2ᵉ passe) : `verify_citations=true` sur un corpus
    anglophone rend **0 affirmation vérifiée** (`verified` à `false` partout),
    parce que la réponse reformule en français des passages anglais. Le seuil de
@@ -204,12 +204,12 @@ outils étaient enregistrés par `mcp.tool()` **sans `annotations`**, donc le
 `tools/list` partait avec `"annotations": null`. Or la spec MCP fixe des défauts
 dangereux pour ce cas (`mcp/types.py`, `ToolAnnotations`) :
 
-| Hint | Défaut si absent | Effet côté client |
-|---|---|---|
-| `readOnlyHint` | `false` | l'outil est réputé **modifier** son environnement |
-| `destructiveHint` | `true` | l'outil est réputé **destructif** |
-| `idempotentHint` | `false` | répétition supposée coûteuse |
-| `openWorldHint` | `true` | domaine d'interaction ouvert |
+| Hint              | Défaut si absent | Effet côté client                                 |
+| ----------------- | ---------------- | ------------------------------------------------- |
+| `readOnlyHint`    | `false`          | l'outil est réputé **modifier** son environnement |
+| `destructiveHint` | `true`           | l'outil est réputé **destructif**                 |
+| `idempotentHint`  | `false`          | répétition supposée coûteuse                      |
+| `openWorldHint`   | `true`           | domaine d'interaction ouvert                      |
 
 Un client qui affiche ces hints — ou qui s'en sert pour décider d'une
 confirmation — n'avait donc aucun moyen de distinguer `get_source` d'un outil de
@@ -219,11 +219,11 @@ Correctif (`mcp_server.create_server`) : `_maybe_tool()` accepte désormais des
 annotations, et les trois outils qui ne font que lire un état déjà présent en
 portent une seule fois (`read_only`, défini à côté de `FastMCP`) :
 
-| Outil | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
-|---|---|---|---|---|
-| `list_collections` | `true` | `false` | `true` | `false` |
-| `searxng_settings` | `true` | `false` | `true` | `false` |
-| `get_source` | `true` | `false` | `true` | `false` |
+| Outil              | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
+| ------------------ | -------------- | ----------------- | ---------------- | --------------- |
+| `list_collections` | `true`         | `false`           | `true`           | `false`         |
+| `searxng_settings` | `true`         | `false`           | `true`           | `false`         |
+| `get_source`       | `true`         | `false`           | `true`           | `false`         |
 
 Deux choix assumés :
 
@@ -258,17 +258,17 @@ que le bundle DSH `dsh-bundles/brained-search-mcp` expose en HTTPS sous
 `tools/list` et sept `tools/call`. Sans jeton : **401** ; avec le bearer
 `BRAINED_MCP_TOKEN` : **200**.
 
-| Vérification | Résultat |
-|---|---|
+| Vérification                | Résultat                                                                                                                                                                      |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `initialize` / `tools/list` | **7 outils** ; `list_collections`, `searxng_settings`, `get_source` portent toujours leurs `annotations` de lecture seule (§4.14), les 4 outils de recherche n'en portent pas |
-| 401 sans jeton | ✅ |
-| `list_collections` | 3 collections (File, GraphRAG, LightRAG) |
-| `searxng_settings` | 17 `search_categories`, `search_categories_labeled`, 262 `searxng_engines`, `brightdata` (`configured: false`, compteur `0 / 4500` pour `2026-12`), `category_hint` |
-| `get_source` | `search_id` inconnu → `{"error": "unknown search_id: …"}` (contrat §4.7) ; passage exact rendu pour un `search_id` valide |
-| `rag_search` | `{"hits": []}` sur des collections vides (pas d'erreur) |
-| `fast_search` | **15,3 s** en HTTP, deadline interne respectée |
-| `brained_search` (balanced) | 28 passages, mais **synthèse vide** (`deadline dépassée`) |
-| `deep_brained_search` | **135,0 s** (deadline entière), 1 passage, `web` 43,2 s + `web_second_pass` 61,6 s |
+| 401 sans jeton              | ✅                                                                                                                                                                            |
+| `list_collections`          | 3 collections (File, GraphRAG, LightRAG)                                                                                                                                      |
+| `searxng_settings`          | 17 `search_categories`, `search_categories_labeled`, 262 `searxng_engines`, `brightdata` (`configured: false`, compteur `0 / 4500` pour `2026-12`), `category_hint`           |
+| `get_source`                | `search_id` inconnu → `{"error": "unknown search_id: …"}` (contrat §4.7) ; passage exact rendu pour un `search_id` valide                                                     |
+| `rag_search`                | `{"hits": []}` sur des collections vides (pas d'erreur)                                                                                                                       |
+| `fast_search`               | **15,3 s** en HTTP, deadline interne respectée                                                                                                                                |
+| `brained_search` (balanced) | 28 passages, mais **synthèse vide** (`deadline dépassée`)                                                                                                                     |
+| `deep_brained_search`       | **135,0 s** (deadline entière), 1 passage, `web` 43,2 s + `web_second_pass` 61,6 s                                                                                            |
 
 Défauts constatés, et état :
 
@@ -291,8 +291,7 @@ Défauts constatés, et état :
    « droits d'auteur », liens de plateforme) est traitée comme un **échec de
    scraping** : `llm2.looks_like_page_chrome()` (au moins 5 marqueurs
    d'habillage, et au moins un marqueur pour 25 mots) et, dans
-   `scrape.scrape_urls`, un `ValueError("contenu non exploitable (habillage du
-   site seulement)")` → `pages_failed` / `partial_errors`, la réserve prenant
+   `scrape.scrape_urls`, un `ValueError("contenu non exploitable (habillage du site seulement)")` → `pages_failed` / `partial_errors`, la réserve prenant
    le relais. Une page **courte mais propre** reste un contenu (le test porte
    sur les marqueurs, pas sur la longueur) : deux tests existants
    (`test_fast_budget`) l'avaient montré à la première version de la règle.
@@ -322,7 +321,7 @@ Défauts constatés, et état :
    `google` → `access denied` (et `Suspended`), `startpage` → `parsing error`,
    `gmx` → `CAPTCHA`, `qwant` → `access denied`, `wikidata` → `access denied` ;
    seuls **`brave`** (24–26 résultats), **`bing`** et **`mojeek`** rendent
-   quelque chose. La catégorie `general` par défaut envoie *toujours* les
+   quelque chose. La catégorie `general` par défaut envoie _toujours_ les
    requêtes à `brave` : quand brave rend 0, la recherche n'a aucun résultat
    (mesuré : `fast_search` « Python 3.10 end of life » → **0 URL, 1,1 s**, sans
    aucun `partial_error`). Deux conséquences à traiter : mettre `bing` et
@@ -335,7 +334,7 @@ Défauts constatés, et état :
    profil à garder en tête pour un connecteur en ligne.
 
 Note de méthode : un premier script de sonde passait le fichier `.env` (sa
-première ligne, `BRAINED_MCP_TOKEN=…`) comme *argument* du script — son
+première ligne, `BRAINED_MCP_TOKEN=…`) comme _argument_ du script — son
 `sys.argv[1]` devenait donc ce texte et **pas** le bearer, d'où des **401**
 systématiques qui ressemblaient à une panne d'authentification du serveur ;
 avec le bearer dans les en-têtes (`probe.H`), tous les appels passent. Le
@@ -356,9 +355,7 @@ SERP, ni LangSearch ne donnent de résultats ». Mesuré, dans l'ordre :
    `brightdata_provider()` → `None`, aucune trace de `brightdata` dans
    `Trace.providers`, et la table `api_usage` de
    `ktem_app_data/brained_search_api_usage.sqlite3` **vide** (aucun appel
-   compté depuis l'ajout du compteur). Le jeton, lui, est valide : `GET
-   /status` répond `{"status":"active","customer":"hl_317e13d1",
-   "can_make_requests":false,"auth_fail_reason":"zone_not_found"}`, et
+   compté depuis l'ajout du compteur). Le jeton, lui, est valide : `GET /status` répond `{"status":"active","customer":"hl_317e13d1", "can_make_requests":false,"auth_fail_reason":"zone_not_found"}`, et
    `zone/get_active_zones` rend `[]` — **le compte n'a aucune zone SERP**. La
    création n'est pas possible avec ce jeton (`POST /zone` → **403** « Your API
    key lacks the required permissions »), et `POST /request` sur
@@ -371,8 +368,7 @@ SERP, ni LangSearch ne donnent de résultats ». Mesuré, dans l'ordre :
    `dispatch` envoie l'index 0 au SERP et les suivants à LangSearch
    (`categories.py:297-319`), et sans SERP configuré la branche `brightdata`
    faisait `continue` (`orchestrator.py:694`). Reproduction exacte du symptôme
-   par un appel d'outil en processus (`mcp_local.call_tool(server,
-   "fast_search", …)`, un ensemble) : **0 URL, 0 passage, `partial_errors: []`**
+   par un appel d'outil en processus (`mcp_local.call_tool(server, "fast_search", …)`, un ensemble) : **0 URL, 0 passage, `partial_errors: []`**
    — un vide totalement muet.
 3. **`trace.providers` annonçait `langsearch`** alors que le fournisseur
    n'était pas interrogé : la liste décrit l'intention, pas les appels.
@@ -385,9 +381,7 @@ Correctifs de cette passe :
   rester à SearXNG seul. Une recherche à un seul ensemble n'a donc plus un
   moteur unique pour tout second index.
 - **Vide nommé** (deux voies, `_run_grouped_web` **et** `_run_web`) : quand
-  aucun fournisseur n'a rendu d'URL, un `PartialError(stage="web_search",
-  error="aucun fournisseur n'a rendu d'URL (SearXNG vide ou moteurs en échec ;
-  SERP non configuré)")` est ajouté — sauf si une interruption d'étape a déjà
+  aucun fournisseur n'a rendu d'URL, un `PartialError(stage="web_search", error="aucun fournisseur n'a rendu d'URL (SearXNG vide ou moteurs en échec ; SERP non configuré)")` est ajouté — sauf si une interruption d'étape a déjà
   nommé sa cause, pour ne pas doubler le message.
 - **`.env`** : `BRIGHT_DATA=` renommé `BRAINED_BRIGHTDATA_API_KEY=` et
   `BRAINED_BRIGHTDATA_ZONE=` ajouté (vide, commenté). La clé est désormais lue
@@ -431,16 +425,16 @@ l'intérieur du sandbox `bwrap` de DSH), le processus applicatif tourne en local
 **Ce qui fonctionne, mesuré (jeton `BRAINED_MCP_TOKEN` de `.env`, identique à
 celui référencé par le bundle DSH).**
 
-| Vérification | Résultat |
-|---|---|
-| `POST /mcp` sans jeton | **401** + `www-authenticate: Bearer resource_metadata=…` (OAuth maison, §4.7) |
-| `initialize` | **200** en 0,04 s, `serverInfo brained_search 1.12.4`, protocole `2025-06-18` (accepte aussi `2024-11-05`) |
-| `tools/list` | **7 outils** ; `list_collections`, `searxng_settings`, `get_source` portent `readOnlyHint=true` / `destructiveHint=false` (§4.14), les 4 outils de recherche restent sans annotation |
-| `list_collections` | 3 collections (File, GraphRAG, LightRAG) en 0,02 s |
-| `get_source` avec `search_id` inconnu | `{"error": "unknown search_id: …"}` — contrat strict de §4.7 |
-| `searxng_settings` | 21 863 car. : 17 catégories, 262 moteurs ; `decodo` configuré (`gl=US`, `locale=en`, relais `reefapi`), `brightdata` configuré (`baidu`, zone `serp_api1`, 9 catégories), `serpapi` `enabled=false` « hors routage », `quota_mode=light` — le serveur tourne bien le code de la §4.27 |
-| `rag_search` | `{"hits": []}` sur collections vides, sans erreur |
-| `fast_search` (1 ensemble `en`, catégorie `it`, WASM Component Model) | **15,4 s** (deadline 29 s), **10 passages**, `providers ['searxng', 'decodo']`, `engines_failed=[]`, `partial_errors=[]` ; sources primaires (`wasi.dev`, `component-model.bytecodealliance.org`) en tête du reranking ; `answer` = rendu brut « Raw results (without synthesis) », conforme à `synthesize: False` |
+| Vérification                                                                    | Résultat                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /mcp` sans jeton                                                          | **401** + `www-authenticate: Bearer resource_metadata=…` (OAuth maison, §4.7)                                                                                                                                                                                                                                                                                                            |
+| `initialize`                                                                    | **200** en 0,04 s, `serverInfo brained_search 1.12.4`, protocole `2025-06-18` (accepte aussi `2024-11-05`)                                                                                                                                                                                                                                                                               |
+| `tools/list`                                                                    | **7 outils** ; `list_collections`, `searxng_settings`, `get_source` portent `readOnlyHint=true` / `destructiveHint=false` (§4.14), les 4 outils de recherche restent sans annotation                                                                                                                                                                                                     |
+| `list_collections`                                                              | 3 collections (File, GraphRAG, LightRAG) en 0,02 s                                                                                                                                                                                                                                                                                                                                       |
+| `get_source` avec `search_id` inconnu                                           | `{"error": "unknown search_id: …"}` — contrat strict de §4.7                                                                                                                                                                                                                                                                                                                             |
+| `searxng_settings`                                                              | 21 863 car. : 17 catégories, 262 moteurs ; `decodo` configuré (`gl=US`, `locale=en`, relais `reefapi`), `brightdata` configuré (`baidu`, zone `serp_api1`, 9 catégories), `serpapi` `enabled=false` « hors routage », `quota_mode=light` — le serveur tourne bien le code de la §4.27                                                                                                    |
+| `rag_search`                                                                    | `{"hits": []}` sur collections vides, sans erreur                                                                                                                                                                                                                                                                                                                                        |
+| `fast_search` (1 ensemble `en`, catégorie `it`, WASM Component Model)           | **15,4 s** (deadline 29 s), **10 passages**, `providers ['searxng', 'decodo']`, `engines_failed=[]`, `partial_errors=[]` ; sources primaires (`wasi.dev`, `component-model.bytecodealliance.org`) en tête du reranking ; `answer` = rendu brut « Raw results (without synthesis) », conforme à `synthesize: False`                                                                       |
 | `brained_search` (balanced, 1 ensemble `en` + 1 ensemble `zh-Hans`, `it`, HNSW) | **75,0 s** (deadline entière), **22 passages**, `providers ['searxng', 'decodo', 'brightdata', 'langsearch']` — **le canal chinois Bright Data/Baidu a réellement répondu** : 5 pages chinoises scrapées (`tencentcloud.com/zh`, `codermast.com`, `xujun.org`, `skillup.host`, `blog.weidows.tech`). Synthèse **vide** : `synthesis: deadline dépassée`, l'étape `web` ayant pris 56,8 s |
 
 **Erreurs de validation explicites, donc saines.** Un `WebQuery` attend
@@ -465,8 +459,7 @@ depuis le patch. **La cause n'a pas été isolée** (le code du client est dans
 `app.asar`, non monté, et `--unshare-pid` masque les processus hôtes) :
 candidats à vérifier — reconnexion du client après le démarrage du serveur
 (`failOnStartupError: false`, `reconnect: enabled`), refus du `401` initial par
-le client avant qu'il n'ajoute l'en-tête, ou délai (`toolCallTimeoutMs:
-120000`) ; **redémarrer la session DSH après le serveur** est le premier
+le client avant qu'il n'ajoute l'en-tête, ou délai (`toolCallTimeoutMs: 120000`) ; **redémarrer la session DSH après le serveur** est le premier
 geste à tenter.
 
 **Outils non appelés.** `deep_brained_search` (135 s) — même chemin que
@@ -486,26 +479,26 @@ antérieures au démarrage (état commité en b875cc6).
 transport streamable avec session, bearer `BRAINED_MCP_TOKEN` lu dans
 l'environnement du processus (jamais dans une ligne de commande, §8.7).
 
-| Vérification | Résultat |
-|---|---|
-| `POST /mcp` sans jeton | **401** |
-| `initialize` | 200, `brained_search` 1.12.4, protocole `2025-06-18`, session ouverte |
-| `tools/list` | **7 outils** ; hints de lecture en place sur les 3 outils concernés (§4.14) |
-| `list_collections` | **3 collections** (File, GraphRAG, LightRAG). Contrat à connaître : un item de contenu texte **par collection**, la liste entière est dans `structuredContent.result` — un client qui ne lit que le premier item de contenu n'en voit qu'une |
-| `searxng_settings` | 17 catégories, 262 moteurs, `quota_mode=light`, `decodo` configuré, relais `reefapi`, `brightdata` (baidu) configuré, `serpapi` hors routage ; compteur Bright Data `None` (compteur retiré, §4.24) |
-| `get_source` `search_id` inconnu | `{"error": "unknown search_id: …"}` (contrat strict §4.7) |
-| `get_source` sur un passage réel | passage exact (1 191 car., `developer.chrome.com`) |
-| `rag_search` | 0 hit — index vides, sans erreur |
-| `fast_search` (SQLite WASM/OPFS, `coding`, `en`) | **12,0 s**, 24 passages, `providers ['searxng', 'decodo']`, réponse brute (profil `fast`, `synthesize: False`) ; 1 erreur partielle : `google (access denied)` côté SearXNG |
+| Vérification                                     | Résultat                                                                                                                                                                                                                                     |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /mcp` sans jeton                           | **401**                                                                                                                                                                                                                                      |
+| `initialize`                                     | 200, `brained_search` 1.12.4, protocole `2025-06-18`, session ouverte                                                                                                                                                                        |
+| `tools/list`                                     | **7 outils** ; hints de lecture en place sur les 3 outils concernés (§4.14)                                                                                                                                                                  |
+| `list_collections`                               | **3 collections** (File, GraphRAG, LightRAG). Contrat à connaître : un item de contenu texte **par collection**, la liste entière est dans `structuredContent.result` — un client qui ne lit que le premier item de contenu n'en voit qu'une |
+| `searxng_settings`                               | 17 catégories, 262 moteurs, `quota_mode=light`, `decodo` configuré, relais `reefapi`, `brightdata` (baidu) configuré, `serpapi` hors routage ; compteur Bright Data `None` (compteur retiré, §4.24)                                          |
+| `get_source` `search_id` inconnu                 | `{"error": "unknown search_id: …"}` (contrat strict §4.7)                                                                                                                                                                                    |
+| `get_source` sur un passage réel                 | passage exact (1 191 car., `developer.chrome.com`)                                                                                                                                                                                           |
+| `rag_search`                                     | 0 hit — index vides, sans erreur                                                                                                                                                                                                             |
+| `fast_search` (SQLite WASM/OPFS, `coding`, `en`) | **12,0 s**, 24 passages, `providers ['searxng', 'decodo']`, réponse brute (profil `fast`, `synthesize: False`) ; 1 erreur partielle : `google (access denied)` côté SearXNG                                                                  |
 
 **Le compromis §4.12 mesuré bout en bout : la synthèse d'un `brained_search`
 frais peut encore être perdue.** Même requête (Rust dans le noyau Linux,
 `coding`, un ensemble `en` + un ensemble `zh-Hans`), deux passes :
 
-| Passe | Étape `web` | Total | Synthèse |
-|---|---|---|---|
-| fraîche | 25,5 s (dans les 42 s allouées aux 56 % de la deadline, §4.29) | **75,0 s** (deadline entière) | **non rendue** : réponse vide, 0 affirmation, 13 passages quand même, 9 erreurs nommées |
-| même requête, étape web servie par le cache | 15,4 s | **36,4 s** | **1 941 car., 10 affirmations sourcées**, manques nommés (données datées 2026, part chiffrée, pilotes nominatifs…) |
+| Passe                                       | Étape `web`                                                    | Total                         | Synthèse                                                                                                           |
+| ------------------------------------------- | -------------------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| fraîche                                     | 25,5 s (dans les 42 s allouées aux 56 % de la deadline, §4.29) | **75,0 s** (deadline entière) | **non rendue** : réponse vide, 0 affirmation, 13 passages quand même, 9 erreurs nommées                            |
+| même requête, étape web servie par le cache | 15,4 s                                                         | **36,4 s**                    | **1 941 car., 10 affirmations sourcées**, manques nommés (données datées 2026, part chiffrée, pilotes nominatifs…) |
 
 À 25,5 s d'étape web il restait 49,5 s ; or la première tentative sum_LLM est
 plafonnée à 45 s (`BRAINED_LLM_ATTEMPT_TIMEOUT_S`, §4.12) : un premier modèle
@@ -517,6 +510,7 @@ prouve que la chaîne complète fonctionne : les **quatre** fournisseurs appelé
 fusion, sum_LLM, affirmations rendues.
 
 **Défauts confirmés (tous déjà documentés, aucun corrigé dans cette passe).**
+
 - le pool SearXNG : `google (access denied / Suspended)` (§4.20 point 6) ;
 - l'ensemble chinois perd SearXNG **en entier** : `400 BAD REQUEST` sur
   `engines=stackoverflow…&language=zh-Hans` — des moteurs de `coding` ne

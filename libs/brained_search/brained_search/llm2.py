@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import re
 from dataclasses import dataclass
 from datetime import date
@@ -377,7 +376,8 @@ def _domain_allowed(url: str, include: list[str], exclude: list[str]) -> bool:
             return False
     if include:
         return any(
-            root == inc.lower().lstrip(".") or root.endswith("." + inc.lower().lstrip("."))
+            root == inc.lower().lstrip(".")
+            or root.endswith("." + inc.lower().lstrip("."))
             for inc in include
         )
     return True
@@ -744,25 +744,30 @@ async def expand_queries(
         return []
 
 
-GAP_QUERIES_PROMPT = """You are a web research assistant. A first synthesis left missing information about a brief. Propose at most {k} targeted web search queries to fill them.
-
-Original brief:
-{brief}
-
-Missing information:
-{missing}
-
-Rules:
-
-- one query per missing item, formulated as a search engine query (2 to 8 words);
-- no complete sentence, no question, and none of the operators site:,
-- after:, before:, filetype:, inurl:;
-- keep the proper nouns, entities, and numbers from the missing item;
-- do not introduce any topic absent from the brief, and no simple copy of the missing item;
-- no duplicates.
-
-Respond ONLY in valid JSON: {{"queries": ["...", "..."]}}
-"""
+GAP_QUERIES_PROMPT = (
+    "You are a web research assistant. A first synthesis left missing "
+    "information about a brief. Propose at most {k} targeted web search "
+    "queries to fill them.\n"
+    "\n"
+    "Original brief:\n"
+    "{brief}\n"
+    "\n"
+    "Missing information:\n"
+    "{missing}\n"
+    "\n"
+    "Rules:\n"
+    "\n"
+    "- one query per missing item, formulated as a search engine query "
+    "(2 to 8 words);\n"
+    "- no complete sentence, no question, and none of the operators site:,\n"
+    "- after:, before:, filetype:, inurl:;\n"
+    "- keep the proper nouns, entities, and numbers from the missing item;\n"
+    "- do not introduce any topic absent from the brief, and no simple "
+    "copy of the missing item;\n"
+    "- no duplicates.\n"
+    "\n"
+    'Respond ONLY in valid JSON: {{"queries": ["...", "..."]}}\n'
+)
 
 
 async def queries_for_gaps(
@@ -814,23 +819,33 @@ async def queries_for_gaps(
         return []
 
 
-CHINESE_QUERY_PROMPT = """You are a research assistant. A Chinese search engine (Baidu) will be queried to supplement a search performed in {language}. Write the keywords **in Chinese** (Simplified Chinese) that would find, on Baidu, the technical or scientific documents corresponding to the brief below.
-
-Brief:
-{brief}
-
-Queries already sent to Western search engines:
-{queries}
-
-Rules:
-- write only in Simplified Chinese: no Latin words, except a proper noun, an acronym, or a product name that has no equivalent (e.g., Rust, CUDA, GPT-4);
-- 2 to 6 keywords per query, formulated as a search engine query, not as a sentence or a question;
-- keep the entities, numbers, and domains from the brief; do not introduce any topic that is not present;
-- no operators (`site:`, `after:`, `filetype:`, `inurl:`, quotation marks): domain exclusions are already applied by the provider;
-- at most {k} queries, without duplicates.
-
-Respond ONLY in valid JSON: {{"queries": ["...", "..."]}}
-"""
+CHINESE_QUERY_PROMPT = (
+    "You are a research assistant. A Chinese search engine (Baidu) will "
+    "be queried to supplement a search performed in {language}. Write "
+    "the keywords **in Chinese** (Simplified Chinese) that would find, "
+    "on Baidu, the technical or scientific documents corresponding to "
+    "the brief below.\n"
+    "\n"
+    "Brief:\n"
+    "{brief}\n"
+    "\n"
+    "Queries already sent to Western search engines:\n"
+    "{queries}\n"
+    "\n"
+    "Rules:\n"
+    "- write only in Simplified Chinese: no Latin words, except a proper "
+    "noun, an acronym, or a product name that has no equivalent (e.g., "
+    "Rust, CUDA, GPT-4);\n"
+    "- 2 to 6 keywords per query, formulated as a search engine query, "
+    "not as a sentence or a question;\n"
+    "- keep the entities, numbers, and domains from the brief; do not "
+    "introduce any topic that is not present;\n"
+    "- no operators (`site:`, `after:`, `filetype:`, `inurl:`, quotation "
+    "marks): domain exclusions are already applied by the provider;\n"
+    "- at most {k} queries, without duplicates.\n"
+    "\n"
+    'Respond ONLY in valid JSON: {{"queries": ["...", "..."]}}\n'
+)
 
 
 async def chinese_keywords(
@@ -883,4 +898,3 @@ async def chinese_keywords(
     except Exception as e:
         logger.info("sel_LLM chinese keywords failed (%s), ensemble chinois omis", e)
         return []
-

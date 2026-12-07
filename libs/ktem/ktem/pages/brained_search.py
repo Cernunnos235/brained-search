@@ -35,7 +35,6 @@ import tempfile
 import time
 
 import gradio as gr
-
 from brained_search import SearchRequest
 from brained_search.config import (
     DEFAULT_SEARXNG_CATEGORIES,
@@ -47,18 +46,16 @@ from brained_search.config import (
     resolve_profile,
 )
 from brained_search.models import (
-    LLMFallback,
     MAX_LANGUAGES,
     MAX_TERMS_PER_SET,
+    LLMFallback,
     SearchOptions,
     limit_languages,
 )
 from brained_search.planner import ResearchPlan, plan_research
 from brained_search.providers.searxng import STANDARD_CATEGORIES
 from ktem.app import BasePage
-from ktem.brained_search_bridge import (
-    FALLBACK_PROVIDERS as LLM_FALLBACK_PROVIDERS,
-)
+from ktem.brained_search_bridge import FALLBACK_PROVIDERS as LLM_FALLBACK_PROVIDERS
 from ktem.brained_search_bridge import (
     apply_saved_profiles,
     default_profile_tool,
@@ -98,6 +95,7 @@ def exports_directory() -> str:
 def purge_exports() -> None:
     """Supprime les exports de l'exécution précédente (appelé au lancement)."""
     shutil.rmtree(exports_directory(), ignore_errors=True)
+
 
 FRESHNESS_CHOICES = [
     ("Any date", ""),
@@ -247,7 +245,7 @@ def _split_expressions(line: str) -> list[str]:
 
 
 def parse_keyword_sets(raw: str) -> tuple[list[list[str]], list[str]]:
-    """Parse le champ mots-clés : un ensemble par ligne, termes séparés par des virgules.
+    """Parse le champ mots-clés : un ensemble par ligne.
 
     Retourne (ensembles, avertissements). Une expression de plusieurs mots
     reste un seul terme (elle sera citée pour SearXNG) : « RAG hybride » ne
@@ -365,7 +363,9 @@ def _reranker_choices() -> list[tuple[str, str]]:
     try:
         from ktem.rerankings.manager import reranking_models_manager
 
-        choices += [(name, name) for name in sorted(reranking_models_manager.info().keys())]
+        choices += [
+            (name, name) for name in sorted(reranking_models_manager.info().keys())
+        ]
     except Exception as e:
         logger.warning("rerankers indisponibles pour le dropdown: %s", e)
     return choices
@@ -588,15 +588,24 @@ class BrainedSearchPage(BasePage):
                         )
                 with gr.Accordion("Limits & budget", open=True):
                     self.max_urls = gr.Slider(
-                        1, 50, value=8, step=1,
+                        1,
+                        50,
+                        value=8,
+                        step=1,
                         label="Max scraped URLs (1 to 50)",
                     )
                     self.max_passages = gr.Slider(
-                        5, 200, value=40, step=5,
+                        5,
+                        200,
+                        value=40,
+                        step=5,
                         label="Max passages sent to sum_LLM",
                     )
                     self.max_tokens = gr.Slider(
-                        1000, 200000, value=60000, step=1000,
+                        1000,
+                        200000,
+                        value=60000,
+                        step=1000,
                         label="Approximate token budget for sum_LLM",
                     )
                     self.deadline = gr.Slider(
@@ -604,11 +613,17 @@ class BrainedSearchPage(BasePage):
                     )
                     with gr.Row():
                         self.results_per_query = gr.Slider(
-                            5, 100, value=20, step=5,
+                            5,
+                            100,
+                            value=20,
+                            step=5,
                             label="Results requested per query",
                         )
                         self.query_variants = gr.Slider(
-                            0, 5, value=0, step=1,
+                            0,
+                            5,
+                            value=0,
+                            step=1,
                             interactive=False,
                             label="Query variants (sel_LLM)",
                             info=(
@@ -618,7 +633,10 @@ class BrainedSearchPage(BasePage):
                         )
                     with gr.Row():
                         self.rag_top_k = gr.Slider(
-                            5, 100, value=15, step=5,
+                            5,
+                            100,
+                            value=15,
+                            step=5,
                             label="Passages retrieved per RAG query",
                         )
                         self.second_pass = gr.Checkbox(
@@ -659,20 +677,32 @@ class BrainedSearchPage(BasePage):
                     )
                     with gr.Row():
                         self.max_urls_per_domain = gr.Slider(
-                            1, 10, value=2, step=1,
+                            1,
+                            10,
+                            value=2,
+                            step=1,
                             label="Max URLs per domain",
                         )
                         self.max_passages_per_url = gr.Slider(
-                            1, 20, value=7, step=1,
+                            1,
+                            20,
+                            value=7,
+                            step=1,
                             label="Max passages per URL",
                         )
                     with gr.Row():
                         self.page_timeout = gr.Slider(
-                            2, 60, value=10, step=1,
+                            2,
+                            60,
+                            value=10,
+                            step=1,
                             label="Timeout per page (s)",
                         )
                         self.max_page_bytes = gr.Slider(
-                            10000, 5000000, value=2000000, step=100000,
+                            10000,
+                            5000000,
+                            value=2000000,
+                            step=100000,
                             label="Max bytes read per page",
                         )
                     with gr.Row():
@@ -747,11 +777,17 @@ class BrainedSearchPage(BasePage):
                     )
                     with gr.Row():
                         self.llm1_timeout = gr.Slider(
-                            10, 300, value=60, step=5,
+                            10,
+                            300,
+                            value=60,
+                            step=5,
                             label="sum_LLM timeout (s, capped by remaining time)",
                         )
                         self.llm2_timeout = gr.Slider(
-                            5, 120, value=15, step=5,
+                            5,
+                            120,
+                            value=15,
+                            step=5,
                             label="sel_LLM timeout (s, capped by remaining time)",
                         )
                 with gr.Accordion("LangSearch (parallel web search)", open=False):
@@ -918,7 +954,9 @@ class BrainedSearchPage(BasePage):
                             label="Decodo timeout (s)",
                             info="A standard SERP is served in seconds.",
                         )
-                with gr.Accordion("Keenable search API (quota, free without a key)", open=False):
+                with gr.Accordion(
+                    "Keenable search API (quota, free without a key)", open=False
+                ):
                     keenable_defaults = BrainedSearchConfig()
                     gr.Markdown(
                         "**Keenable** is a semantic Web index on the **same "
@@ -937,8 +975,7 @@ class BrainedSearchPage(BasePage):
                     self.keenable_enabled = gr.Checkbox(
                         value=bool(keenable_defaults.keenable_enabled),
                         label="Query Keenable on the quota slot",
-                        info="Uncheck to leave the slot to Decodo and "
-                        "ReefAPI only.",
+                        info="Uncheck to leave the slot to Decodo and " "ReefAPI only.",
                     )
                     with gr.Row():
                         self.keenable_api_key = gr.Textbox(
@@ -1103,7 +1140,10 @@ class BrainedSearchPage(BasePage):
                         ),
                     )
                     self.plugins_allowlist = gr.Textbox(
-                        label="Liste d'autorisation des plugins (ordonnée, séparée par des virgules)",
+                        label=(
+                            "Liste d'autorisation des plugins (ordonnée, "
+                            "séparée par des virgules)"
+                        ),
                         value=", ".join(plugin_state["allowlist"]),
                         placeholder="brave_news, mon_plugin",
                         info=(
@@ -1113,7 +1153,10 @@ class BrainedSearchPage(BasePage):
                         ),
                     )
                     self.plugins_page_url = gr.Textbox(
-                        label="URL de la page de téléchargement des plugins (facultative)",
+                        label=(
+                            "URL de la page de téléchargement des plugins "
+                            "(facultative)"
+                        ),
                         value=plugins_api.download_page_url(),
                         placeholder="https://exemple.org/plugins",
                         info=(
@@ -1250,9 +1293,7 @@ class BrainedSearchPage(BasePage):
                         ),
                     )
                     with gr.Row():
-                        self.btn_settings_save = gr.Button(
-                            "Save to file", size="sm"
-                        )
+                        self.btn_settings_save = gr.Button("Save to file", size="sm")
                         # clic = sélecteur de fichiers du système : le
                         # fichier choisi est chargé, n'importe où sur le
                         # disque (une copie temporaire est lue)
@@ -1336,13 +1377,9 @@ class BrainedSearchPage(BasePage):
                     )
                 with gr.Accordion("Contradictions", open=False):
                     self.contradictions = gr.JSON(label="Detected contradictions")
-                with gr.Accordion(
-                    "Missing / uncertain information", open=False
-                ):
+                with gr.Accordion("Missing / uncertain information", open=False):
                     self.missing = gr.JSON(label="Missing")
-                with gr.Accordion(
-                    "Search details (trace, partial errors)", open=False
-                ):
+                with gr.Accordion("Search details (trace, partial errors)", open=False):
                     self.details = gr.Markdown("")
                     self.errors = gr.JSON(label="Partial errors")
                     self.trace = gr.JSON(label="Trace")
@@ -1380,9 +1417,7 @@ class BrainedSearchPage(BasePage):
             return gr.update(choices=categories)
         except Exception as e:
             logger.warning("catégories SearXNG indisponibles : %s", e)
-            gr.Warning(
-                "SearXNG unreachable: the standard category list is used."
-            )
+            gr.Warning("SearXNG unreachable: the standard category list is used.")
             return gr.update(choices=list(STANDARD_CATEGORIES))
 
     @staticmethod
@@ -1465,12 +1500,8 @@ class BrainedSearchPage(BasePage):
                 return base_values[name]
             return getattr(getattr(self, widget_name, None), "value", "")
 
-        root_value = str(
-            submitted("plugins_root", root, "plugins_root") or ""
-        ).strip()
-        allowlist_value = submitted(
-            "plugins_allowlist", allowlist, "plugins_allowlist"
-        )
+        root_value = str(submitted("plugins_root", root, "plugins_root") or "").strip()
+        allowlist_value = submitted("plugins_allowlist", allowlist, "plugins_allowlist")
         page_url_value = str(
             submitted("plugins_page_url", page_url, "plugins_page_url") or ""
         ).strip()
@@ -1478,9 +1509,7 @@ class BrainedSearchPage(BasePage):
         for name, fields in getattr(self, "plugin_setting_fields", {}).items():
             entry: dict = {}
             for key, component in fields.items():
-                value = provided.get(
-                    component, getattr(component, "value", None)
-                )
+                value = provided.get(component, getattr(component, "value", None))
                 if key == "free_keys":
                     extra, _errors = plugins_api.parse_key_values(value)
                     if extra:
@@ -1518,9 +1547,7 @@ class BrainedSearchPage(BasePage):
     def _plugin_settings_updates(self, settings) -> list:
         """Mises à jour Gradio des champs de plugin depuis la section sauvée."""
         plugin_settings = {}
-        if isinstance(settings, dict) and isinstance(
-            settings.get("plugins"), dict
-        ):
+        if isinstance(settings, dict) and isinstance(settings.get("plugins"), dict):
             plugin_settings = settings["plugins"]
         updates = []
         for name, fields in getattr(self, "plugin_setting_fields", {}).items():
@@ -1531,9 +1558,7 @@ class BrainedSearchPage(BasePage):
                 value = entry.get(key)
                 if key == "free_keys" and isinstance(value, dict):
                     visible = {
-                        name: item
-                        for name, item in value.items()
-                        if item != MASK
+                        name: item for name, item in value.items() if item != MASK
                     }
                     updates.append(
                         gr.update(value=plugins_api.format_key_values(visible))
@@ -1632,9 +1657,7 @@ class BrainedSearchPage(BasePage):
             and getattr(self, "plugin_setting_fields", None)
             else []
         )
-        loaded = sum(
-            1 for update in updates + plugin_updates if "value" in update
-        )
+        loaded = sum(1 for update in updates + plugin_updates if "value" in update)
         return (
             f"Loaded {loaded} setting(s) from `{resolve_save_path(path)}`.",
             *updates,
@@ -1689,9 +1712,8 @@ class BrainedSearchPage(BasePage):
         if set_default:
             message += f" `{tool}` is now the default tool of this tab."
         if rejected:
-            message += (
-                "\n\nRefused (previous values kept): "
-                + ", ".join(f"`{item}`" for item in rejected)
+            message += "\n\nRefused (previous values kept): " + ", ".join(
+                f"`{item}`" for item in rejected
             )
         return message
 
@@ -1730,9 +1752,7 @@ class BrainedSearchPage(BasePage):
         payload["root"] = str(root or "").strip()
         payload["allowlist"] = plugins_api.parse_csv(allowlist)
         if page_url is None:
-            page_url = getattr(
-                getattr(self, "plugins_page_url", None), "value", ""
-            )
+            page_url = getattr(getattr(self, "plugins_page_url", None), "value", "")
         payload["page_url"] = str(page_url or "").strip()
         try:
             result = plugins_api.apply_plugin_settings(payload)
@@ -1740,8 +1760,7 @@ class BrainedSearchPage(BasePage):
             return f"❌ {exc}"
         except Exception as exc:  # noqa: BLE001 - message affiché dans l'UI
             return (
-                "❌ Réglages des plugins non appliqués : "
-                f"{type(exc).__name__}: {exc}"
+                "❌ Réglages des plugins non appliqués : " f"{type(exc).__name__}: {exc}"
             )
 
         message = (
@@ -2198,7 +2217,9 @@ class BrainedSearchPage(BasePage):
         json_path = os.path.join(directory, f"{stem}.json")
         md_path = os.path.join(directory, f"{stem}.md")
         with open(json_path, "w", encoding="utf-8") as handle:
-            json.dump(result.model_dump(mode="json"), handle, ensure_ascii=False, indent=2)
+            json.dump(
+                result.model_dump(mode="json"), handle, ensure_ascii=False, indent=2
+            )
         lines = [
             "# Unified search — result",
             "",
@@ -2401,13 +2422,28 @@ class BrainedSearchPage(BasePage):
         user_id,
         progress=gr.Progress(),
     ):
-        empty = (
+        empty: tuple = (
             # ``""`` et non ``[]`` pour l'answer (gr.Markdown) : Gradio appelle
             # ``expandtabs`` sur la valeur, donc une liste levait AttributeError
             # et la mise à jour d'erreur — y compris la purge du bloc plugin —
             # n'arrivait jamais jusqu'au composant.
-            "", "", [], "", [], [], None, None, "", None, None, None, None,
-            gr.update(), gr.update(), gr.update(), gr.update(),
+            "",
+            "",
+            [],
+            "",
+            [],
+            [],
+            None,
+            None,
+            "",
+            None,
+            None,
+            None,
+            None,
+            gr.update(),
+            gr.update(),
+            gr.update(),
+            gr.update(),
             "",
         )
 
@@ -2436,8 +2472,7 @@ class BrainedSearchPage(BasePage):
         # la recherche LangSearch est parallèle : sans clé elle est ignorée,
         # autant le dire plutôt que de laisser croire qu'elle a tourné
         if langsearch_enabled and not (
-            (langsearch_api_key or "").strip()
-            or orchestrator.config.langsearch_api_key
+            (langsearch_api_key or "").strip() or orchestrator.config.langsearch_api_key
         ):
             gr.Warning(
                 "LangSearch has no API key: the parallel search is skipped "
@@ -2448,8 +2483,7 @@ class BrainedSearchPage(BasePage):
         # requêtes anonymes par jour), et le domaine vertical n'est pas
         # interrogé du tout
         if anysearch_enabled and not (
-            (anysearch_api_key or "").strip()
-            or orchestrator.config.anysearch_api_key
+            (anysearch_api_key or "").strip() or orchestrator.config.anysearch_api_key
         ):
             gr.Warning(
                 "AnySearch has no API key: the vertical index is skipped "
@@ -2469,10 +2503,7 @@ class BrainedSearchPage(BasePage):
         # canal chinois : sans clé ni zone il ne part pas, l'ensemble chinois
         # n'est alors pas payé du tout
         if brightdata_enabled and not (
-            (
-                (brightdata_api_key or "").strip()
-                and (brightdata_zone or "").strip()
-            )
+            ((brightdata_api_key or "").strip() and (brightdata_zone or "").strip())
             or (
                 orchestrator.config.brightdata_api_key
                 and orchestrator.config.brightdata_zone
@@ -2530,9 +2561,13 @@ class BrainedSearchPage(BasePage):
                     "keyword sets must be typed in."
                 )
             else:
-                keyword_sets, lang, freshness, categories, plan_updates = (
-                    self._apply_plan_to(plan, keyword_sets, lang, freshness, categories)
-                )
+                (
+                    keyword_sets,
+                    lang,
+                    freshness,
+                    categories,
+                    plan_updates,
+                ) = self._apply_plan_to(plan, keyword_sets, lang, freshness, categories)
         if not keyword_sets:
             gr.Warning(
                 "Enter at least one keyword set (one per line), or let sel_LLM "
@@ -2540,14 +2575,16 @@ class BrainedSearchPage(BasePage):
             )
             return ("❌ No keyword set entered.",) + empty[1:]
         # le profil borne les ensembles de mots-clés comme l'outil équivalent
-        keyword_sets, sets_warning = limit_profile_keyword_sets(
-            keyword_sets, profile
-        )
+        keyword_sets, sets_warning = limit_profile_keyword_sets(keyword_sets, profile)
         if sets_warning:
             gr.Warning(sets_warning)
 
         def _csv(value: str) -> list[str]:
-            return [item.strip().lstrip(".") for item in (value or "").split(",") if item.strip()]
+            return [
+                item.strip().lstrip(".")
+                for item in (value or "").split(",")
+                if item.strip()
+            ]
 
         try:
             options = SearchOptions(
@@ -2599,9 +2636,7 @@ class BrainedSearchPage(BasePage):
                 quota_mode=quota_mode,
                 decodo_enabled=bool(decodo_enabled),
                 decodo_api_key=(decodo_api_key or "").strip() or None,
-                decodo_timeout_s=(
-                    float(decodo_timeout) if decodo_enabled else None
-                ),
+                decodo_timeout_s=(float(decodo_timeout) if decodo_enabled else None),
                 keenable_enabled=bool(keenable_enabled),
                 keenable_api_key=(keenable_api_key or "").strip() or None,
                 keenable_timeout_s=(
@@ -2616,9 +2651,7 @@ class BrainedSearchPage(BasePage):
                 reefapi_enabled=bool(reefapi_enabled),
                 reefapi_api_key=(reefapi_api_key or "").strip() or None,
                 reefapi_engine=(reefapi_engine or "").strip() or None,
-                reefapi_timeout_s=(
-                    float(reefapi_timeout) if reefapi_enabled else None
-                ),
+                reefapi_timeout_s=(float(reefapi_timeout) if reefapi_enabled else None),
                 llm1_timeout_s=float(llm1_timeout),
                 llm2_timeout_s=float(llm2_timeout),
                 use_reranker=bool(use_reranker),
@@ -2640,9 +2673,7 @@ class BrainedSearchPage(BasePage):
             gr.Warning(f"Invalid request: {e}")
             return ("❌ Invalid request: " + str(e),) + empty[1:]
 
-        progress(
-            0.3, desc="RAG + Web search, URL preselection, scraping..."
-        )
+        progress(0.3, desc="RAG + Web search, URL preselection, scraping...")
         started = time.monotonic()
         try:
             result = await orchestrator.research(request)

@@ -43,7 +43,9 @@ class OrchestratorCacheTests(unittest.TestCase):
         self._patch("_orchestrators", {})
         # Fichier de catégories absent : l'empreinte ne dépend pas des réglages
         # enregistrés par l'utilisateur de cette machine.
-        self._patch("_category_settings_path", lambda: self.root / "category_engines.json")
+        self._patch(
+            "_category_settings_path", lambda: self.root / "category_engines.json"
+        )
 
         self.built = []
         self.build = mock.Mock(side_effect=self._fake_build)
@@ -51,9 +53,7 @@ class OrchestratorCacheTests(unittest.TestCase):
 
     def _restore_environment(self):
         for name in [
-            name
-            for name in os.environ
-            if name.startswith(("BRAINED_", "BRAINDED_"))
+            name for name in os.environ if name.startswith(("BRAINED_", "BRAINDED_"))
         ]:
             del os.environ[name]
         os.environ.update(self._saved_env)
@@ -209,7 +209,9 @@ class OrchestratorCacheTests(unittest.TestCase):
         with mock.patch.object(bridge.time, "monotonic", return_value=100.0):
             first = bridge.get_orchestrator(APP, "user-1")
         with mock.patch.object(
-            bridge.time, "monotonic", return_value=100.0 + bridge._ORCHESTRATOR_TTL_S + 1
+            bridge.time,
+            "monotonic",
+            return_value=100.0 + bridge._ORCHESTRATOR_TTL_S + 1,
         ):
             second = bridge.get_orchestrator(APP, "user-1")
 

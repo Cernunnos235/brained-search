@@ -212,7 +212,9 @@ class OpenAlexProviderTests(unittest.IsolatedAsyncioTestCase):
             calls.append(str(request.url))
             if "filter=" in str(request.url):
                 return httpx.Response(200, json=_payload([]))
-            return httpx.Response(200, json=_payload([_work(primary_location={}, doi=None)]))
+            return httpx.Response(
+                200, json=_payload([_work(primary_location={}, doi=None)])
+            )
 
         provider = self._provider(handler)
         hits = await provider.search("q", lang=["fr"])
@@ -228,7 +230,8 @@ class OpenAlexProviderTests(unittest.IsolatedAsyncioTestCase):
         def handler(request: httpx.Request):
             calls.append(1)
             return httpx.Response(
-                400, json={"error": "Invalid query parameters error.", "message": "bogus"}
+                400,
+                json={"error": "Invalid query parameters error.", "message": "bogus"},
             )
 
         provider = self._provider(handler, max_retries=2)
@@ -300,8 +303,12 @@ class OpenAlexDispatchTests(unittest.TestCase):
         # par une API (``openalex`` §4.35, ``semantic scholar`` §4.36, arXiv,
         # Crossref, HAL, DBLP §4.38) sont retirées, il ne reste que Google
         # Scholar
-        self.assertEqual(self.registry.searxng_engines("academic", 0), ["google scholar"])
-        self.assertEqual(self.registry.searxng_engines("academic", 1), ["google scholar"])
+        self.assertEqual(
+            self.registry.searxng_engines("academic", 0), ["google scholar"]
+        )
+        self.assertEqual(
+            self.registry.searxng_engines("academic", 1), ["google scholar"]
+        )
         self.assertEqual(
             without_api_engines(["openalex", "crossref", "google scholar"]),
             ["google scholar"],
@@ -367,8 +374,11 @@ def _openalex_class(hits, *, error: Exception | None = None):
 
     class _OpenAlex:
         name = "openalex"
+        instances: list
 
-        def __init__(self, mailto="", api_key="", base_url="", timeout_s=10.0, **kwargs):
+        def __init__(
+            self, mailto="", api_key="", base_url="", timeout_s=10.0, **kwargs
+        ):
             self.mailto = mailto
             self.base_url = base_url
             self.kwargs = kwargs
@@ -380,7 +390,13 @@ def _openalex_class(hits, *, error: Exception | None = None):
             if error is not None:
                 raise error
             return [
-                SearchHit(title=h.title, url=h.url, snippet=h.snippet, engine="openalex", query=query)
+                SearchHit(
+                    title=h.title,
+                    url=h.url,
+                    snippet=h.snippet,
+                    engine="openalex",
+                    query=query,
+                )
                 for h in hits
             ]
 
@@ -389,11 +405,20 @@ def _openalex_class(hits, *, error: Exception | None = None):
 
 
 BASE_HITS = [
-    SearchHit(title="A", url="https://alpha.example/a", snippet="rag hybride", engine="bing"),
-    SearchHit(title="B", url="https://beta.example/b", snippet="fusion rrf", engine="google"),
+    SearchHit(
+        title="A", url="https://alpha.example/a", snippet="rag hybride", engine="bing"
+    ),
+    SearchHit(
+        title="B", url="https://beta.example/b", snippet="fusion rrf", engine="google"
+    ),
 ]
 PAPER_HITS = [
-    SearchHit(title="C", url="https://paper.example/c", snippet="hybrid retrieval", engine="openalex"),
+    SearchHit(
+        title="C",
+        url="https://paper.example/c",
+        snippet="hybrid retrieval",
+        engine="openalex",
+    ),
 ]
 
 
@@ -423,7 +448,9 @@ class OpenAlexOrchestrationTests(unittest.IsolatedAsyncioTestCase):
                 brief="état de l'art de la recherche hybride pour un usage interne",
                 keyword_sets=[["rag hybride"]],
                 web_queries=[
-                    WebQuery(keywords=["rag hybride"], category="academic", language="en")
+                    WebQuery(
+                        keywords=["rag hybride"], category="academic", language="en"
+                    )
                 ],
                 sources=["web"],
                 options=SearchOptions(max_urls=2, use_llm2=False, query_variants=0),

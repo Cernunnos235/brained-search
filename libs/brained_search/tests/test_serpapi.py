@@ -23,7 +23,6 @@ import unittest
 from unittest import mock
 
 import httpx
-
 from brained_search import orchestrator as bs_orch
 from brained_search.categories import WebQuery, is_baidu_group, is_chinese_group
 from brained_search.config import PROFILES, BrainedSearchConfig
@@ -154,7 +153,10 @@ def test_an_empty_list_blocks_nothing():
 
 def test_a_payload_without_organic_results_is_an_empty_result():
     assert SerpApiBaiduProvider("k").parse_hits({}, "q") == ([], 0)
-    assert SerpApiBaiduProvider("k").parse_hits({"organic_results": "x"}, "q") == ([], 0)
+    assert SerpApiBaiduProvider("k").parse_hits({"organic_results": "x"}, "q") == (
+        [],
+        0,
+    )
 
 
 # ------------------------------------------------------------------------ cache
@@ -258,13 +260,21 @@ def test_an_existing_operator_is_not_duplicated_by_the_query():
 
 
 def test_chinese_detection_needs_both_category_and_language():
-    assert is_chinese_group(WebQuery(keywords=["量子计算"], language="en", category="physics"))
+    assert is_chinese_group(
+        WebQuery(keywords=["量子计算"], language="en", category="physics")
+    )
     assert is_chinese_group(WebQuery(keywords=["q"], language="zh-Hans", category="ai"))
-    assert is_baidu_group(WebQuery(keywords=["量子计算"], language="zh-Hans", category="ai"))
+    assert is_baidu_group(
+        WebQuery(keywords=["量子计算"], language="zh-Hans", category="ai")
+    )
     # catégorie sans intérêt chinois : le canal n'est pas payé
-    assert not is_baidu_group(WebQuery(keywords=["量子计算"], language="zh", category="news"))
+    assert not is_baidu_group(
+        WebQuery(keywords=["量子计算"], language="zh", category="news")
+    )
     # ensemble latin dans une catégorie technique : rien à demander à Baidu
-    assert not is_baidu_group(WebQuery(keywords=["rust"], language="en", category="coding"))
+    assert not is_baidu_group(
+        WebQuery(keywords=["rust"], language="en", category="coding")
+    )
 
 
 # --------------------------------------------------- hors routage (§4.26)
@@ -299,7 +309,9 @@ class SerpApiIsNotWiredTests(unittest.IsolatedAsyncioTestCase):
         request = SearchRequest(
             brief="Comprendre la décohérence des qubits supraconducteurs",
             keyword_sets=[["量子退相干"]],
-            web_queries=[WebQuery(keywords=["量子退相干"], language="zh-Hans", category="physics")],
+            web_queries=[
+                WebQuery(keywords=["量子退相干"], language="zh-Hans", category="physics")
+            ],
             sources=["web"],
             profile="balanced",
         )
@@ -324,7 +336,9 @@ class _FakeBaidu:
     name = "brightdata"
 
     async def search(self, query, **kwargs):
-        return [SearchHit(title="Baidu", url="https://brightdata.example/a", query=query)]
+        return [
+            SearchHit(title="Baidu", url="https://brightdata.example/a", query=query)
+        ]
 
 
 async def _no_scrape(urls, **kwargs):

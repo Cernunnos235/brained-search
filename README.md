@@ -53,11 +53,11 @@ fuses the results, and produces a cited synthesis.
 
 One program, three surfaces:
 
-| Surface | What it is |
-|---|---|
-| **Gradio GUI** | Chat on your documents, document collections, the **Unified search** tab (RAG + Web), Resources and Settings. |
-| **MCP endpoint** | The same search engine exposed as tools (`brained_search`, `deep_brained_search`, `fast_search`, `rag_search`, `list_collections`, `settings`, `get_source`) to any MCP client, over streamable HTTP with a bearer token. |
-| **Web search engine** | A SearXNG instance (unmodified, AGPL-3.0), called over HTTP, with its own cache in Valkey. |
+| Surface               | What it is                                                                                                                                                                                                                |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Gradio GUI**        | Chat on your documents, document collections, the **Unified search** tab (RAG + Web), Resources and Settings.                                                                                                             |
+| **MCP endpoint**      | The same search engine exposed as tools (`brained_search`, `deep_brained_search`, `fast_search`, `rag_search`, `list_collections`, `settings`, `get_source`) to any MCP client, over streamable HTTP with a bearer token. |
+| **Web search engine** | A SearXNG instance (unmodified, AGPL-3.0), called over HTTP, with its own cache in Valkey.                                                                                                                                |
 
 Both the GUI and the MCP endpoint run in the **same process** (`app.py`), so
 they share the loaded indices, user rights and models. The MCP endpoint lives
@@ -93,16 +93,16 @@ brief + keyword sets ──┬─► RAG   (1 query per keyword set, hybrid BM25
 - **Profiles** are the three search tools: the Unified-search tab and the chat
   agents run on the same settings as `fast_search`, `brained_search` and
   `deep_brained_search`. The profile pre-fills the limits (an explicit UI value
-  still wins, including to *raise* a limit) and fixes what the matching tool
+  still wins, including to _raise_ a limit) and fixes what the matching tool
   does not expose: no query variants outside `deep_brained_search`, no sum_LLM
   synthesis for `fast_search` (ranked extracts only), the targeted second pass
   for `deep_brained_search`, and 3 / 3 / 5 keyword sets at most.
 
-| Profile (tool) | Max URLs | Passages | Tokens | Deadline | Query variants | Second pass | sum_LLM synthesis | Keyword sets |
-|---|---|---|---|---|---|---|---|---|
-| `fast_search` | 4 | 28 | 45 k | 29 s | locked 0 | locked off | no (extracts) | 3 |
-| `brained_search` | 8 | 40 | 60 k | 75 s | locked 0 | optional | yes | 3 |
-| `deep_brained_search` | 15 | 80 | 120 k | 135 s | 3 | locked on | yes | 5 |
+| Profile (tool)        | Max URLs | Passages | Tokens | Deadline | Query variants | Second pass | sum_LLM synthesis | Keyword sets |
+| --------------------- | -------- | -------- | ------ | -------- | -------------- | ----------- | ----------------- | ------------ |
+| `fast_search`         | 4        | 28       | 45 k   | 29 s     | locked 0       | locked off  | no (extracts)     | 3            |
+| `brained_search`      | 8        | 40       | 60 k   | 75 s     | locked 0       | optional    | yes               | 3            |
+| `deep_brained_search` | 15       | 80       | 120 k  | 135 s    | 3              | locked on   | yes               | 5            |
 
 All three profiles cap passages per URL at 7 (per-profile results per query and
 RAG top-k: 25 and 15 for `fast_search`, 20 and 15 for `brained_search`, 30 and
@@ -111,10 +111,10 @@ explicitly and can still override any parameter it exposes, so the three paths
 share the same defaults without the GUI silently changing MCP behaviour.
 
 `fast_search` also caps each stage (`PROFILES["fast"]["stage_caps"]`: Web search
-10.5 s, sel_LLM preselection 7.5 s, scraping 10 s). A single slow stage (a SearXNG
+10.5 s, sel*LLM preselection 7.5 s, scraping 10 s). A single slow stage (a SearXNG
 instance at its 25 s timeout with retries, one unresponsive page) used to eat
 the whole 29 s deadline, so the next stages received nothing and the call came
-back empty *at* the deadline — right when a client with a 30 s timeout cuts the
+back empty \_at* the deadline — right when a client with a 30 s timeout cuts the
 call. The three quotas fit in 28 s, which leaves 1 s of margin under a 30 s
 client cut for serialisation and transport. Completed work is kept: a cut
 branch (or a cut page) no longer throws away what the other branch returned.
@@ -191,13 +191,13 @@ branch (or a cut page) no longer throws away what the other branch returned.
 
 ## Requirements
 
-| | |
-|---|---|
-| Python | ≥ 3.10 (Docker image uses 3.11) |
-| Docker | optional, for the recommended installation |
+|                 |                                                                                                                                                                         |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Python          | ≥ 3.10 (Docker image uses 3.11)                                                                                                                                         |
+| Docker          | optional, for the recommended installation                                                                                                                              |
 | System packages | `poppler-utils`, `libmagic1` (PDF/type detection); office formats, audio transcription, figure/table extraction and LightRAG need the heavier build options (see below) |
-| Network | outbound HTTPS for the model APIs, the web search engines, and `install.sh` |
-| Model access | at least one LLM provider key (OpenAI, OpenRouter, DeepSeek, Z.AI, Kimi, Mistral, Anthropic, Google, Azure, LLM Gateway, Ollama Cloud… or a local Ollama) |
+| Network         | outbound HTTPS for the model APIs, the web search engines, and `install.sh`                                                                                             |
+| Model access    | at least one LLM provider key (OpenAI, OpenRouter, DeepSeek, Z.AI, Kimi, Mistral, Anthropic, Google, Azure, LLM Gateway, Ollama Cloud… or a local Ollama)               |
 
 ## Installation
 
@@ -252,6 +252,7 @@ Things worth knowing:
   `INSTALL_DOCLING` = figure/table extraction, `INSTALL_LIGHTRAG` = LightRAG
   index). The `paddle` and `ollama` image stages exist but are not used by this
   stack.
+
 - **Port 7861** is used so the original Kotaemon image (7860) can run at the
   same time. Change it with `KOTAEMON_PORT` in `.env`.
 - In the container, the web search URL is fixed by Compose
@@ -323,12 +324,12 @@ Python ≥ 3.11, unlike the 3.10 pinned for the application).
 
 Four places, in decreasing order of how often you touch them:
 
-| Where | What it configures |
-|---|---|
-| `.env` | API keys, search tuning, MCP endpoint, ports, service mode and authentication |
-| `flowsettings.py` | model pools (LLMs, embeddings, rerankers), storages, indices, reasoning pipelines, data directories |
-| `searxng/settings.yml` | engines, categories, JSON format, cache, timeouts of the web search engine |
-| GUI | per-search options, per-collection settings, and the MCP tool selection |
+| Where                  | What it configures                                                                                  |
+| ---------------------- | --------------------------------------------------------------------------------------------------- |
+| `.env`                 | API keys, search tuning, MCP endpoint, ports, service mode and authentication                       |
+| `flowsettings.py`      | model pools (LLMs, embeddings, rerankers), storages, indices, reasoning pipelines, data directories |
+| `searxng/settings.yml` | engines, categories, JSON format, cache, timeouts of the web search engine                          |
+| GUI                    | per-search options, per-collection settings, and the MCP tool selection                             |
 
 ### 1. `.env` — API keys and runtime settings
 
@@ -347,22 +348,22 @@ configuration through Compose.
 
 #### Model providers
 
-| Variable | Default | Role |
-|---|---|---|
-| `OPENAI_API_KEY`, `OPENAI_API_BASE`, `OPENAI_CHAT_MODEL`, `OPENAI_EMBEDDINGS_MODEL` | – / `https://api.openai.com/v1` | OpenAI LLM + embeddings (never selected by default) |
-| `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_CHAT_DEPLOYMENT`, `AZURE_OPENAI_EMBEDDINGS_DEPLOYMENT`, `OPENAI_API_VERSION` | – | Azure OpenAI |
-| `OPENROUTER_API_KEY`, `OPENROUTER_API_BASE`, `OPENROUTER_FLASH_MODEL`, `OPENROUTER_EMBEDDINGS_MODEL`, `OPENROUTER_RERANK_MODEL` | – / `baidu/ernie-5.5-flash-preview:free`, `nvidia/nemotron-3.5-embed-1b:free`, `nvidia/nemotron-3.5-rerank-8b:free` | The only source of default models: ERNIE 5.5 Flash (Baidu) for the LLM (hence "LLM for relevant scoring"), Nemotron for embeddings and reranker |
-| `DEEPSEEK_API_KEY`, `DEEPSEEK_API_BASE`, `DEEPSEEK_CHAT_MODEL`, `DEEPSEEK_REASONER_MODEL` | – / `deepseek-chat`, `deepseek-reasoner` | DeepSeek (also fine as the cheap sel_LLM) |
-| `ZAI_API_KEY`, `ZAI_API_BASE`, `ZAI_CHAT_MODEL` | – / `glm-4.6` | Z.ai (Zhipu GLM) |
-| `MOONSHOT_API_KEY`, `MOONSHOT_API_BASE`, `KIMI_CHAT_MODEL` | – / `kimi-k2-0905-preview` | Kimi (Moonshot) |
-| `LLMGATEWAY_API_KEY`, `LLMGATEWAY_API_BASE`, `LLMGATEWAY_CHAT_MODEL`, `LLMGATEWAY_EMBEDDINGS_MODEL` | – / `https://api.llmgateway.io/v1`, `deepseek-v4.1-flash`, `text-embedding-3-small` | LLM Gateway (OpenAI-compatible aggregator, 250+ models, embeddings included) |
-| `MISTRAL_API_KEY`, `ANTHROPIC_API_KEY` | – | Mistral, Anthropic |
-| `GOOGLE_API_KEY`, `GOOGLE_CHAT_MODEL`, `GOOGLE_EMBEDDINGS_MODEL` | – / `gemini-3.8-flash`, `gemini-embedding-001` | Google AI (never selected by default) |
-| `OLLAMA_API_KEY`, `OLLAMA_API_BASE`, `OLLAMA_CHAT_MODEL` | – / `https://ollama.com/v1`, `gpt-oss:20b` | Ollama Cloud (hosted Ollama models, no local Ollama needed) |
-| `LOCAL_MODEL`, `LOCAL_MODEL_EMBEDDINGS`, `KH_OLLAMA_URL` | `qwen4:8b`, `nomic-embed-text`, `http://localhost:11434/v1/` | Local Ollama models |
-| `LOCAL_EMBEDDINGS_MODEL`, `LOCAL_EMBEDDINGS_ONNX_FILE` | `onnx-community/harrier-oss-v1-270m-ONNX`, `onnx/model_fp16.onnx` | Local ONNX embeddings (no torch, no GPU) |
-| `FAST_EMBED_MODEL` | `BAAI/bge-base-en-v1.5` | Alternative fastembed model |
-| `JINA_API_KEY` | – | Jina Reader fallback when local extraction fails |
+| Variable                                                                                                                                    | Default                                                                                                             | Role                                                                                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENAI_API_KEY`, `OPENAI_API_BASE`, `OPENAI_CHAT_MODEL`, `OPENAI_EMBEDDINGS_MODEL`                                                         | – / `https://api.openai.com/v1`                                                                                     | OpenAI LLM + embeddings (never selected by default)                                                                                             |
+| `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_CHAT_DEPLOYMENT`, `AZURE_OPENAI_EMBEDDINGS_DEPLOYMENT`, `OPENAI_API_VERSION` | –                                                                                                                   | Azure OpenAI                                                                                                                                    |
+| `OPENROUTER_API_KEY`, `OPENROUTER_API_BASE`, `OPENROUTER_FLASH_MODEL`, `OPENROUTER_EMBEDDINGS_MODEL`, `OPENROUTER_RERANK_MODEL`             | – / `baidu/ernie-5.5-flash-preview:free`, `nvidia/nemotron-3.5-embed-1b:free`, `nvidia/nemotron-3.5-rerank-8b:free` | The only source of default models: ERNIE 5.5 Flash (Baidu) for the LLM (hence "LLM for relevant scoring"), Nemotron for embeddings and reranker |
+| `DEEPSEEK_API_KEY`, `DEEPSEEK_API_BASE`, `DEEPSEEK_CHAT_MODEL`, `DEEPSEEK_REASONER_MODEL`                                                   | – / `deepseek-chat`, `deepseek-reasoner`                                                                            | DeepSeek (also fine as the cheap sel_LLM)                                                                                                       |
+| `ZAI_API_KEY`, `ZAI_API_BASE`, `ZAI_CHAT_MODEL`                                                                                             | – / `glm-4.6`                                                                                                       | Z.ai (Zhipu GLM)                                                                                                                                |
+| `MOONSHOT_API_KEY`, `MOONSHOT_API_BASE`, `KIMI_CHAT_MODEL`                                                                                  | – / `kimi-k2-0905-preview`                                                                                          | Kimi (Moonshot)                                                                                                                                 |
+| `LLMGATEWAY_API_KEY`, `LLMGATEWAY_API_BASE`, `LLMGATEWAY_CHAT_MODEL`, `LLMGATEWAY_EMBEDDINGS_MODEL`                                         | – / `https://api.llmgateway.io/v1`, `deepseek-v4.1-flash`, `text-embedding-3-small`                                 | LLM Gateway (OpenAI-compatible aggregator, 250+ models, embeddings included)                                                                    |
+| `MISTRAL_API_KEY`, `ANTHROPIC_API_KEY`                                                                                                      | –                                                                                                                   | Mistral, Anthropic                                                                                                                              |
+| `GOOGLE_API_KEY`, `GOOGLE_CHAT_MODEL`, `GOOGLE_EMBEDDINGS_MODEL`                                                                            | – / `gemini-3.8-flash`, `gemini-embedding-001`                                                                      | Google AI (never selected by default)                                                                                                           |
+| `OLLAMA_API_KEY`, `OLLAMA_API_BASE`, `OLLAMA_CHAT_MODEL`                                                                                    | – / `https://ollama.com/v1`, `gpt-oss:20b`                                                                          | Ollama Cloud (hosted Ollama models, no local Ollama needed)                                                                                     |
+| `LOCAL_MODEL`, `LOCAL_MODEL_EMBEDDINGS`, `KH_OLLAMA_URL`                                                                                    | `qwen4:8b`, `nomic-embed-text`, `http://localhost:11434/v1/`                                                        | Local Ollama models                                                                                                                             |
+| `LOCAL_EMBEDDINGS_MODEL`, `LOCAL_EMBEDDINGS_ONNX_FILE`                                                                                      | `onnx-community/harrier-oss-v1-270m-ONNX`, `onnx/model_fp16.onnx`                                                   | Local ONNX embeddings (no torch, no GPU)                                                                                                        |
+| `FAST_EMBED_MODEL`                                                                                                                          | `BAAI/bge-base-en-v1.5`                                                                                             | Alternative fastembed model                                                                                                                     |
+| `JINA_API_KEY`                                                                                                                              | –                                                                                                                   | Jina Reader fallback when local extraction fails                                                                                                |
 
 Models are only registered in the pool when their key is present, so an
 unconfigured provider does not clutter the UI; placeholder values (`your-key`,
@@ -377,43 +378,43 @@ accepted in existing settings.
 
 #### Unified search (`BRAINED_` prefix)
 
-| Variable | Default | Role |
-|---|---|---|
-| `SEARXNG_URL` | `http://searxng:8080` (Docker) | SearXNG instance; unset locally = embedded instance |
-| `SEARXNG_TIMEOUT_S` | `25` | SearXNG HTTP timeout |
-| `BRAINED_MCP_TOKEN` | empty | Bearer token of the MCP endpoint; empty = endpoint disabled |
-| `BRAINED_MCP_USER` | `default` | User whose read rights apply to MCP calls |
-| `BRAINED_MCP_HOST`, `BRAINED_MCP_PORT` | `127.0.0.1`, `8765` | MCP listen address (`0.0.0.0:8765` in Compose) |
-| `BRAINED_MCP_ENABLED` | enabled | `false` disables the endpoint even with a token |
-| `BRAINED_MCP_TOOLS` | all | Comma-separated subset of `brained_search,deep_brained_search,fast_search,rag_search,list_collections,settings,get_source` |
-| `BRAINED_MCP_DEADLINE_S` | `29` | Default budget of `fast_search`; keep it under the client timeout (30 s on mammouth.ai), otherwise the call is cut instead of returning partial results |
-| `BRAINED_MCP_OAUTH_CLIENT_ID`, `BRAINED_MCP_OAUTH_CLIENT_SECRET` | empty | Pre-registered OAuth2 client for the endpoint's mini authorization server (platforms like Mammouth.ai, "Manual connection"); empty = OAuth off |
-| `BRAINED_MCP_OAUTH_DCR` | `false` | `true` enables open dynamic client registration ("Automatic connection") |
-| `BRAINED_MCP_PUBLIC_URL` | derived from Host header | Public base URL (`https://…`) used as OAuth issuer; required when exposing the endpoint behind a TLS tunnel/proxy |
-| `BRAINED_MCP_OAUTH_TOKEN_TTL_S` | `3600` | Lifetime of OAuth access tokens (JWT) |
-| `BRAINED_MCP_TAILSCALE_SERVE` | off | `true` publishes the MCP endpoint on the tailnet with `tailscale serve` (HTTPS handled by Tailscale, no inbound port); see *Publishing on a Tailscale tailnet* |
-| `BRAINED_MCP_TAILSCALE_HTTPS_PORT`, `BRAINED_MCP_TAILSCALE_BIN` | `443`, `tailscale` | tailnet HTTPS port (the URL carries the port when it is not 443) / command to run (`sudo tailscale` when the daemon needs privileges) |
-| `BRAINED_MCP_TAILSCALE_FUNNEL` | `false` | `true` swaps `serve` for `tailscale funnel`: same URL, reachable from the Internet (hosted connectors such as mammouth.ai or chat.mistral.ai) — the node needs the `funnel` attribute in the tailnet ACLs |
-| `BRAINED_LLM1_NAME`, `BRAINED_LLM2_NAME` | `baidu/ernie-5.5-flash-preview:free` / `liquid/lfm-3-1.7b:free` | ktem models (precise model name, as shown in the GUI) used for synthesis / URL preselection (sum_LLM falls back to `nvidia/nemotron-3.5-super-vl:free` then `mistralai/mistral-small-3.2-24b-instruct`, sel_LLM to `inclusionai/ling-3.1-flash` then `~z-ai/glm-flash-latest`, all via OpenRouter) |
-| `BRAINED_VERIFIER_NAME`, `BRAINED_RERANKER_NAME` | pool defaults | citation judge / reranker (precise model name, as shown in the GUI) |
-| `BRAINED_LLM1_TIMEOUT_S`, `BRAINED_LLM2_TIMEOUT_S`, `BRAINED_VERIFIER_TIMEOUT_S` | `60`, `15`, `20` | LLM timeouts (capped by the remaining request deadline) |
-| `BRAINED_LLM_ATTEMPT_TIMEOUT_S` | `15` | Ceiling of **one attempt** of the sum_LLM/sel_LLM cascade (one model), and the step by which a call's envelope grows per available fallback: a slow model no longer consumes the budget of the next ones. Raise it if a synthesis needs more than 15 s on the first model |
-| `BRAINED_PLAN_TIMEOUT_S` | `45` | Budget of the GUI research plan (one sel_LLM call made *before* the search): its own deadline, not `BRAINED_LLM2_TIMEOUT_S`, which the model often exceeds while writing a full plan |
-| `BRAINED_CACHE_URL` | empty (in-process memory) | `redis://valkey:6379/1` in Docker |
-| `BRAINED_SEARCH_CACHE_TTL_S`, `BRAINED_PAGE_CACHE_TTL_S`, `BRAINED_ROBOTS_CACHE_TTL_S` | `86400`, `3600`, `21600` | Cache lifetimes |
-| `BRAINED_CACHE_MAX_BYTES` | `67108864` (64 MiB) | In-memory cache ceiling per instance (LRU eviction) |
-| `BRAINED_PAGE_TIMEOUT_S`, `BRAINED_MAX_PAGE_BYTES`, `BRAINED_PASSAGE_CHARS` | `10`, `2000000`, `1200` | Scraping limits |
-| `BRAINED_SCRAPE_CONCURRENCY`, `BRAINED_SEARXNG_MAX_CONCURRENCY` | `7`, `4` | Parallel scraping / parallel SearXNG queries |
-| `BRAINED_MAX_URLS_PER_DOMAIN`, `BRAINED_MAX_PASSAGES_PER_URL`, `BRAINED_MAX_PASSAGES_PER_DOMAIN` | `2`, `7`, `10` | Context caps |
-| `BRAINED_JINA_FALLBACK` | `true` | Send the URL to a third party (Jina) when local extraction fails |
-| `BRAINED_SEARXNG_ENGINES`, `BRAINED_SEARXNG_CATEGORIES`, `BRAINED_SEARXNG_SAFESEARCH` | `brave,duckduckgo,google,startpage` / `general` / `0` | Engines queried when the request names none, categories added on demand, adult filter sent with every query |
-| `BRAINED_SEARXNG_MAX_RETRIES`, `BRAINED_SEARXNG_ENGINE_COOLDOWN_S` | `2`, `3600` | Retries, suspension time of a failing engine |
-| `LANGSEARCH_API_KEY` | – | LangSearch API key ([dashboard](https://langsearch.com/dashboard)): second Web provider queried **in parallel** with SearXNG, its results are added to SearXNG's before the sel_LLM preselection; empty = second search skipped |
-| `BRAINED_LANGSEARCH_ENABLED`, `BRAINED_LANGSEARCH_COUNT` | `true`, `0` | Query LangSearch / results per LangSearch query (API `count`, 1–50; `0` = `results_per_query`) |
-| `BRAINED_LANGSEARCH_TIMEOUT_S`, `BRAINED_LANGSEARCH_MAX_RETRIES` | `10`, `1` | LangSearch timeout, retries (429/5xx only: a 400/401 is never replayed) |
-| `BRAINED_LANGSEARCH_FRESHNESS`, `BRAINED_LANGSEARCH_TEXT_MAX_CHARS` | empty, `0` | API freshness preset (`noLimit`, `oneDay`, `oneWeek`, `oneMonth`, `oneYear`; empty = the request recency) / `0` = snippets, `> 0` = page text (`contents.text`, truncated before sel_LLM) |
-| `BRAINED_DNS_TIMEOUT_S`, `BRAINED_HTTP_POOLS`, `BRAINED_USER_AGENT` | `5`, `16`, `brained-search/0.1 …` | Network guards |
-| `WEB_SEARCH_MAX_RESULTS`, `WEB_SEARCH_LANG` | `10`, `en` | `@WebSearch` in the chat |
+| Variable                                                                                         | Default                                                         | Role                                                                                                                                                                                                                                                                                               |
+| ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SEARXNG_URL`                                                                                    | `http://searxng:8080` (Docker)                                  | SearXNG instance; unset locally = embedded instance                                                                                                                                                                                                                                                |
+| `SEARXNG_TIMEOUT_S`                                                                              | `25`                                                            | SearXNG HTTP timeout                                                                                                                                                                                                                                                                               |
+| `BRAINED_MCP_TOKEN`                                                                              | empty                                                           | Bearer token of the MCP endpoint; empty = endpoint disabled                                                                                                                                                                                                                                        |
+| `BRAINED_MCP_USER`                                                                               | `default`                                                       | User whose read rights apply to MCP calls                                                                                                                                                                                                                                                          |
+| `BRAINED_MCP_HOST`, `BRAINED_MCP_PORT`                                                           | `127.0.0.1`, `8765`                                             | MCP listen address (`0.0.0.0:8765` in Compose)                                                                                                                                                                                                                                                     |
+| `BRAINED_MCP_ENABLED`                                                                            | enabled                                                         | `false` disables the endpoint even with a token                                                                                                                                                                                                                                                    |
+| `BRAINED_MCP_TOOLS`                                                                              | all                                                             | Comma-separated subset of `brained_search,deep_brained_search,fast_search,rag_search,list_collections,settings,get_source`                                                                                                                                                                         |
+| `BRAINED_MCP_DEADLINE_S`                                                                         | `29`                                                            | Default budget of `fast_search`; keep it under the client timeout (30 s on mammouth.ai), otherwise the call is cut instead of returning partial results                                                                                                                                            |
+| `BRAINED_MCP_OAUTH_CLIENT_ID`, `BRAINED_MCP_OAUTH_CLIENT_SECRET`                                 | empty                                                           | Pre-registered OAuth2 client for the endpoint's mini authorization server (platforms like Mammouth.ai, "Manual connection"); empty = OAuth off                                                                                                                                                     |
+| `BRAINED_MCP_OAUTH_DCR`                                                                          | `false`                                                         | `true` enables open dynamic client registration ("Automatic connection")                                                                                                                                                                                                                           |
+| `BRAINED_MCP_PUBLIC_URL`                                                                         | derived from Host header                                        | Public base URL (`https://…`) used as OAuth issuer; required when exposing the endpoint behind a TLS tunnel/proxy                                                                                                                                                                                  |
+| `BRAINED_MCP_OAUTH_TOKEN_TTL_S`                                                                  | `3600`                                                          | Lifetime of OAuth access tokens (JWT)                                                                                                                                                                                                                                                              |
+| `BRAINED_MCP_TAILSCALE_SERVE`                                                                    | off                                                             | `true` publishes the MCP endpoint on the tailnet with `tailscale serve` (HTTPS handled by Tailscale, no inbound port); see _Publishing on a Tailscale tailnet_                                                                                                                                     |
+| `BRAINED_MCP_TAILSCALE_HTTPS_PORT`, `BRAINED_MCP_TAILSCALE_BIN`                                  | `443`, `tailscale`                                              | tailnet HTTPS port (the URL carries the port when it is not 443) / command to run (`sudo tailscale` when the daemon needs privileges)                                                                                                                                                              |
+| `BRAINED_MCP_TAILSCALE_FUNNEL`                                                                   | `false`                                                         | `true` swaps `serve` for `tailscale funnel`: same URL, reachable from the Internet (hosted connectors such as mammouth.ai or chat.mistral.ai) — the node needs the `funnel` attribute in the tailnet ACLs                                                                                          |
+| `BRAINED_LLM1_NAME`, `BRAINED_LLM2_NAME`                                                         | `baidu/ernie-5.5-flash-preview:free` / `liquid/lfm-3-1.7b:free` | ktem models (precise model name, as shown in the GUI) used for synthesis / URL preselection (sum_LLM falls back to `nvidia/nemotron-3.5-super-vl:free` then `mistralai/mistral-small-3.2-24b-instruct`, sel_LLM to `inclusionai/ling-3.1-flash` then `~z-ai/glm-flash-latest`, all via OpenRouter) |
+| `BRAINED_VERIFIER_NAME`, `BRAINED_RERANKER_NAME`                                                 | pool defaults                                                   | citation judge / reranker (precise model name, as shown in the GUI)                                                                                                                                                                                                                                |
+| `BRAINED_LLM1_TIMEOUT_S`, `BRAINED_LLM2_TIMEOUT_S`, `BRAINED_VERIFIER_TIMEOUT_S`                 | `60`, `15`, `20`                                                | LLM timeouts (capped by the remaining request deadline)                                                                                                                                                                                                                                            |
+| `BRAINED_LLM_ATTEMPT_TIMEOUT_S`                                                                  | `15`                                                            | Ceiling of **one attempt** of the sum_LLM/sel_LLM cascade (one model), and the step by which a call's envelope grows per available fallback: a slow model no longer consumes the budget of the next ones. Raise it if a synthesis needs more than 15 s on the first model                          |
+| `BRAINED_PLAN_TIMEOUT_S`                                                                         | `45`                                                            | Budget of the GUI research plan (one sel*LLM call made \_before* the search): its own deadline, not `BRAINED_LLM2_TIMEOUT_S`, which the model often exceeds while writing a full plan                                                                                                              |
+| `BRAINED_CACHE_URL`                                                                              | empty (in-process memory)                                       | `redis://valkey:6379/1` in Docker                                                                                                                                                                                                                                                                  |
+| `BRAINED_SEARCH_CACHE_TTL_S`, `BRAINED_PAGE_CACHE_TTL_S`, `BRAINED_ROBOTS_CACHE_TTL_S`           | `86400`, `3600`, `21600`                                        | Cache lifetimes                                                                                                                                                                                                                                                                                    |
+| `BRAINED_CACHE_MAX_BYTES`                                                                        | `67108864` (64 MiB)                                             | In-memory cache ceiling per instance (LRU eviction)                                                                                                                                                                                                                                                |
+| `BRAINED_PAGE_TIMEOUT_S`, `BRAINED_MAX_PAGE_BYTES`, `BRAINED_PASSAGE_CHARS`                      | `10`, `2000000`, `1200`                                         | Scraping limits                                                                                                                                                                                                                                                                                    |
+| `BRAINED_SCRAPE_CONCURRENCY`, `BRAINED_SEARXNG_MAX_CONCURRENCY`                                  | `7`, `4`                                                        | Parallel scraping / parallel SearXNG queries                                                                                                                                                                                                                                                       |
+| `BRAINED_MAX_URLS_PER_DOMAIN`, `BRAINED_MAX_PASSAGES_PER_URL`, `BRAINED_MAX_PASSAGES_PER_DOMAIN` | `2`, `7`, `10`                                                  | Context caps                                                                                                                                                                                                                                                                                       |
+| `BRAINED_JINA_FALLBACK`                                                                          | `true`                                                          | Send the URL to a third party (Jina) when local extraction fails                                                                                                                                                                                                                                   |
+| `BRAINED_SEARXNG_ENGINES`, `BRAINED_SEARXNG_CATEGORIES`, `BRAINED_SEARXNG_SAFESEARCH`            | `brave,duckduckgo,google,startpage` / `general` / `0`           | Engines queried when the request names none, categories added on demand, adult filter sent with every query                                                                                                                                                                                        |
+| `BRAINED_SEARXNG_MAX_RETRIES`, `BRAINED_SEARXNG_ENGINE_COOLDOWN_S`                               | `2`, `3600`                                                     | Retries, suspension time of a failing engine                                                                                                                                                                                                                                                       |
+| `LANGSEARCH_API_KEY`                                                                             | –                                                               | LangSearch API key ([dashboard](https://langsearch.com/dashboard)): second Web provider queried **in parallel** with SearXNG, its results are added to SearXNG's before the sel_LLM preselection; empty = second search skipped                                                                    |
+| `BRAINED_LANGSEARCH_ENABLED`, `BRAINED_LANGSEARCH_COUNT`                                         | `true`, `0`                                                     | Query LangSearch / results per LangSearch query (API `count`, 1–50; `0` = `results_per_query`)                                                                                                                                                                                                     |
+| `BRAINED_LANGSEARCH_TIMEOUT_S`, `BRAINED_LANGSEARCH_MAX_RETRIES`                                 | `10`, `1`                                                       | LangSearch timeout, retries (429/5xx only: a 400/401 is never replayed)                                                                                                                                                                                                                            |
+| `BRAINED_LANGSEARCH_FRESHNESS`, `BRAINED_LANGSEARCH_TEXT_MAX_CHARS`                              | empty, `0`                                                      | API freshness preset (`noLimit`, `oneDay`, `oneWeek`, `oneMonth`, `oneYear`; empty = the request recency) / `0` = snippets, `> 0` = page text (`contents.text`, truncated before sel_LLM)                                                                                                          |
+| `BRAINED_DNS_TIMEOUT_S`, `BRAINED_HTTP_POOLS`, `BRAINED_USER_AGENT`                              | `5`, `16`, `brained-search/0.1 …`                               | Network guards                                                                                                                                                                                                                                                                                     |
+| `WEB_SEARCH_MAX_RESULTS`, `WEB_SEARCH_LANG`                                                      | `10`, `en`                                                      | `@WebSearch` in the chat                                                                                                                                                                                                                                                                           |
 
 `research.*` options of the MCP tool accept the same knobs per call, which lets
 an agent raise a limit without redeploying (`langsearch_enabled`,
@@ -426,19 +427,19 @@ interpolated.
 
 #### Service mode, authentication, ports
 
-| Variable | Default | Role |
-|---|---|---|
-| `KOTAEMON_PORT` | `7861` | GUI port, host and container (7860 is left for the original Kotaemon image) |
-| `KH_APP_NAME` | `Brained Search` | Name displayed in the GUI: browser tab, login and first-setup headings, chat label |
-| `GRADIO_SERVER_NAME`, `GRADIO_SERVER_PORT`, `GRADIO_TEMP_DIR` | `0.0.0.0` in Compose, `7861` | Low-level Gradio overrides |
-| `KH_GRADIO_SHARE` | `false` | Public Gradio share link |
-| `KH_SSO_ENABLED` | `false` | Serve the GUI behind SSO (FastAPI + gradiologin) |
-| `KH_DEMO_MODE` | `false` | Serve the GUI behind a Google demo login (FastAPI + authlib) |
-| `AUTHENTICATION_METHOD` | `GOOGLE` | With `KH_SSO_ENABLED`: `KEYCLOAK` or `GOOGLE` |
-| `KEYCLOAK_SERVER_URL`, `KEYCLOAK_REALM`, `KEYCLOAK_CLIENT_ID`, `KEYCLOAK_CLIENT_SECRET` | – | Keycloak OpenID Connect |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SECRET_KEY` | – | Google OIDC / session secret |
-| `KH_FEATURE_USER_MANAGEMENT`, `KH_FEATURE_USER_MANAGEMENT_ADMIN`, `KH_FEATURE_USER_MANAGEMENT_PASSWORD` | `true`, `admin`, `admin` | Built-in user management |
-| `KH_ENABLE_FIRST_SETUP`, `KH_FIRST_SETUP` | `true`, `false` | First-setup wizard |
+| Variable                                                                                                | Default                      | Role                                                                               |
+| ------------------------------------------------------------------------------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------- |
+| `KOTAEMON_PORT`                                                                                         | `7861`                       | GUI port, host and container (7860 is left for the original Kotaemon image)        |
+| `KH_APP_NAME`                                                                                           | `Brained Search`             | Name displayed in the GUI: browser tab, login and first-setup headings, chat label |
+| `GRADIO_SERVER_NAME`, `GRADIO_SERVER_PORT`, `GRADIO_TEMP_DIR`                                           | `0.0.0.0` in Compose, `7861` | Low-level Gradio overrides                                                         |
+| `KH_GRADIO_SHARE`                                                                                       | `false`                      | Public Gradio share link                                                           |
+| `KH_SSO_ENABLED`                                                                                        | `false`                      | Serve the GUI behind SSO (FastAPI + gradiologin)                                   |
+| `KH_DEMO_MODE`                                                                                          | `false`                      | Serve the GUI behind a Google demo login (FastAPI + authlib)                       |
+| `AUTHENTICATION_METHOD`                                                                                 | `GOOGLE`                     | With `KH_SSO_ENABLED`: `KEYCLOAK` or `GOOGLE`                                      |
+| `KEYCLOAK_SERVER_URL`, `KEYCLOAK_REALM`, `KEYCLOAK_CLIENT_ID`, `KEYCLOAK_CLIENT_SECRET`                 | –                            | Keycloak OpenID Connect                                                            |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SECRET_KEY`                                                | –                            | Google OIDC / session secret                                                       |
+| `KH_FEATURE_USER_MANAGEMENT`, `KH_FEATURE_USER_MANAGEMENT_ADMIN`, `KH_FEATURE_USER_MANAGEMENT_PASSWORD` | `true`, `admin`, `admin`     | Built-in user management                                                           |
+| `KH_ENABLE_FIRST_SETUP`, `KH_FIRST_SETUP`                                                               | `true`, `false`              | First-setup wizard                                                                 |
 
 ### 2. `flowsettings.py` — model pools and storage
 
@@ -453,7 +454,7 @@ Default selection rules:
   `OPENROUTER_API_KEY` is set — this is also the value of "LLM for relevant
   scoring" in collection settings. Ollama when `LOCAL_MODEL` is set. OpenAI and
   Google are **never** selected by default, even with a valid key (they remain
-  selectable in *Resources → LLMs*).
+  selectable in _Resources → LLMs_).
 - **Embeddings**: Nemotron (`nvidia/nemotron-3.5-embed-1b:free`) on OpenRouter
   when the key is set, otherwise the local ONNX Harrier model
   (`onnx-community/harrier-oss-v1-270m-ONNX`).
@@ -495,19 +496,19 @@ shared cache.
 
 - brief, keyword sets, sources (RAG and/or web), collections, sum_LLM and sel_LLM,
   and their fallbacks (2 per role: provider + exact model name);
-- *research plan*: with "Plan the search from the brief (sel_LLM)" checked (the
+- _research plan_: with "Plan the search from the brief (sel_LLM)" checked (the
   default), sel_LLM writes 2 to 4 queries, the search languages, the recency and
   the SearXNG category from the brief, filling only the fields you left empty;
   "Preview the plan" writes it into the fields without searching. This is a GUI
   setting only: MCP calls always bring their own keyword sets;
-- *Limits & budget*: max URLs (1–50), passages, token budget, deadline,
+- _Limits & budget_: max URLs (1–50), passages, token budget, deadline,
   results per query, query variants, RAG top-k, second pass;
-- *Web sources & scraping*: recency, languages, included/excluded domains,
+- _Web sources & scraping_: recency, languages, included/excluded domains,
   URL per domain, passages per URL, page timeout, max page size, robots.txt,
   sel_LLM preselection, ignore caches, Jina fallback and key;
-- *SearXNG engines*: engines, categories (loadable from the instance), adult
+- _SearXNG engines_: engines, categories (loadable from the instance), adult
   filtering, sum_LLM/sel_LLM timeouts;
-- *Answer quality*: output format, reranking toggle (off by default) with the
+- _Answer quality_: output format, reranking toggle (off by default) with the
   reranker it uses, citation verification, LLM judge and strict mode (the three
   unchecked by default).
 
@@ -526,14 +527,14 @@ ReWOO), language, max context length.
 
 ## Using the application
 
-1. **Index documents** — *Resources → Index Collections → Add* a collection,
+1. **Index documents** — _Resources → Index Collections → Add_ a collection,
    then upload files (`.pdf`, `.html`, `.mhtml`, `.xlsx` out of the box; more
    formats with the heavier Docker build options or Unstructured).
-2. **Ask the chat** — the *Chat* tab answers from the selected collections, with
+2. **Ask the chat** — the _Chat_ tab answers from the selected collections, with
    citations and a PDF viewer. `@WebSearch` adds live web results through
    SearXNG.
-3. **Run a unified search** — *Unified search*: write a brief, add keyword
-   sets, pick a profile, press *Lancer la recherche*. Read the synthesis, then
+3. **Run a unified search** — _Unified search_: write a brief, add keyword
+   sets, pick a profile, press _Lancer la recherche_. Read the synthesis, then
    audit it through the claims table and the passages.
 4. **Automate** — call the same engine through the MCP endpoint (below).
 
@@ -548,14 +549,14 @@ BRAINED_MCP_TOKEN=<a long random secret>
 BRAINED_MCP_USER=default
 ```
 
-| Tool | Usage |
-|---|---|
-| `brained_search` | brief + keyword sets + sources + profile + every UI option → structured, cited result |
-| `fast_search` | same retrieval as `brained_search`, but **no sum_LLM synthesis** (default profile `fast`): the ranked raw results are returned directly as the answer |
-| `rag_search` | internal documents only |
-| `list_collections` | accessible collections |
-| `settings` | categories accepted by `brained_search.categories`, the engines the instance loads (all of them, and grouped by SearXNG category), plus a description of every advanced parameter of the search tools (not in their schema, to save tokens) |
-| `get_source` | full text of one passage (`id`, plus `search_id`) |
+| Tool               | Usage                                                                                                                                                                                                                                       |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `brained_search`   | brief + keyword sets + sources + profile + every UI option → structured, cited result                                                                                                                                                       |
+| `fast_search`      | same retrieval as `brained_search`, but **no sum_LLM synthesis** (default profile `fast`): the ranked raw results are returned directly as the answer                                                                                       |
+| `rag_search`       | internal documents only                                                                                                                                                                                                                     |
+| `list_collections` | accessible collections                                                                                                                                                                                                                      |
+| `settings`         | categories accepted by `brained_search.categories`, the engines the instance loads (all of them, and grouped by SearXNG category), plus a description of every advanced parameter of the search tools (not in their schema, to save tokens) |
+| `get_source`       | full text of one passage (`id`, plus `search_id`)                                                                                                                                                                                           |
 
 Client-side registration example:
 
@@ -580,7 +581,7 @@ Notes:
 - The port is not published by Compose; publish `127.0.0.1:8765:8765` only if
   you need host access.
 - Which tools are exposed, by priority: the selection ticked in
-  *Resources → MCP tools* (persisted in `ktem_app_data/mcp_tools.json`), then
+  _Resources → MCP tools_ (persisted in `ktem_app_data/mcp_tools.json`), then
   `BRAINED_MCP_TOOLS`, then all tools.
 - A standalone server also exists for use outside the app
   (`python -m brained_search.mcp_server`, stdio or HTTP). It has no access to the
@@ -591,10 +592,10 @@ Notes:
 - **Connecting a remote platform (e.g. Mammouth.ai "Custom MCP")**: the platform
   must reach a **public HTTPS URL** (localhost/private IPs are refused; put a TLS
   tunnel or reverse proxy in front of port 8765). Two auth modes work:
-  - *API key*: paste `BRAINED_MCP_TOKEN` — the platform sends it as
+  - _API key_: paste `BRAINED_MCP_TOKEN` — the platform sends it as
     `Authorization: Bearer <key>` on every call, which the endpoint already
     accepts;
-  - *client ID + secret* (OAuth): set `BRAINED_MCP_OAUTH_CLIENT_ID` /
+  - _client ID + secret_ (OAuth): set `BRAINED_MCP_OAUTH_CLIENT_ID` /
     `BRAINED_MCP_OAUTH_CLIENT_SECRET` (manual registration) or
     `BRAINED_MCP_OAUTH_DCR=true` (dynamic registration) and
     `BRAINED_MCP_PUBLIC_URL` to the public HTTPS base URL. The endpoint then
@@ -625,7 +626,7 @@ tailscale serve --bg --https=443 http://127.0.0.1:8765
 Tailnet clients then use `https://<machine>.<tailnet>.ts.net/mcp`, with a
 certificate managed by Tailscale (HTTPS certificates must be enabled for the
 tailnet in the admin console). The tailnet URL also becomes the OAuth issuer
-when `BRAINED_MCP_PUBLIC_URL` is empty, and *Resources → MCP tools* shows both
+when `BRAINED_MCP_PUBLIC_URL` is empty, and _Resources → MCP tools_ shows both
 the local and the tailnet address.
 
 An OAuth connector ("custom connector") needs the bundled authorization server:
@@ -634,7 +635,7 @@ An OAuth connector ("custom connector") needs the bundled authorization server:
 `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-protected-resource"`,
 and that URL also answers with the resource path appended
 (`…/.well-known/oauth-protected-resource/mcp`, RFC 9728). Native clients coming
-back on `http://127.0.0.1:<port>/…` are accepted (RFC 8252). A *tailnet only*
+back on `http://127.0.0.1:<port>/…` are accepted (RFC 8252). A _tailnet only_
 `serve` is reachable from tailnet nodes only: Claude Desktop or Claude Code on a
 tailnet machine work, whereas hosted connectors (mammouth.ai, chat.mistral.ai,
 claude.ai, chatgpt.com) need `BRAINED_MCP_TAILSCALE_FUNNEL=true` — the app then
@@ -672,7 +673,7 @@ A plugin lives in the plugins folder (`BRAINED_PIPELINE_PLUGINS_DIR`, default
 
 `Resources → Plugins` shows the overview and does the gestures: **Activate**
 (writes `enabled` **and** adds to the allowlist after a trust checkbox),
-*Enable on disk only*, *Remove from the list*, configuration, file editing with
+_Enable on disk only_, _Remove from the list_, configuration, file editing with
 confirmation, a test that runs the plugin once **without activating it**,
 snapshots/versions/restore, ZIP import/export (secrets stripped from
 `config.toml`), and an optional link to a plugin download page (a clickable
@@ -685,11 +686,11 @@ guard, `robots.txt`, byte limit, timeout, Jina fallback) and returns the **page
 consulted, not a parsed SERP**, with passages scored by word overlap.
 
 An `output` plugin produces a direct result: its own block next to the answer
-in *Unified search*, and an MCP tool **`plugin_<name>`** (`query` required,
+in _Unified search_, and an MCP tool **`plugin_<name>`** (`query` required,
 `keyword_sets`/`lang` optional) that runs it once and returns
 `{ok, plugin, target, output, errors, duration_ms}` — no Web search, bounded to
 30 s and 2 concurrent calls. `run_direct_plugin()` is the same call from Python,
-used by the *Interroger un plugin directement* accordion. The tool list is frozen when the MCP server
+used by the _Interroger un plugin directement_ accordion. The tool list is frozen when the MCP server
 is built: activating a plugin, changing the allowlist or the MCP selection
 (`mcp_tools.json`) requires restarting the hosted endpoint (the Activate button
 does it) or the standalone server.
@@ -702,11 +703,11 @@ default: [`examples/brained_plugins/demo_echo/`](examples/brained_plugins/demo_e
 
 `app.py` is the single entry point; the mode is chosen by configuration.
 
-| Mode | Trigger | Behaviour |
-|---|---|---|
-| Simple (default) | – | The Gradio app listens directly on `GRADIO_SERVER_PORT` (7861) |
-| SSO | `KH_SSO_ENABLED=true` | FastAPI + `gradiologin`, GUI mounted at `/app`; Keycloak or Google per `AUTHENTICATION_METHOD` |
-| Demo | `KH_DEMO_MODE=true` | FastAPI + `authlib` Google login at `/login`, GUI at `/app`, file root `/app`, user management and LightRAG disabled |
+| Mode             | Trigger               | Behaviour                                                                                                            |
+| ---------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Simple (default) | –                     | The Gradio app listens directly on `GRADIO_SERVER_PORT` (7861)                                                       |
+| SSO              | `KH_SSO_ENABLED=true` | FastAPI + `gradiologin`, GUI mounted at `/app`; Keycloak or Google per `AUTHENTICATION_METHOD`                       |
+| Demo             | `KH_DEMO_MODE=true`   | FastAPI + `authlib` Google login at `/login`, GUI at `/app`, file root `/app`, user management and LightRAG disabled |
 
 In every mode the MCP server is started when `BRAINED_MCP_TOKEN` is set.
 
@@ -751,18 +752,18 @@ libs/brained_search/      unified RAG + web research engine
 
 ## Troubleshooting
 
-| Symptom | Likely cause and fix |
-|---|---|
-| GUI up, web results empty | SearXNG unreachable. Check `docker compose ps`, then `docker compose exec searxng wget -qO- 'http://localhost:8080/search?q=test&format=json'`. `search.formats` must include `json`. |
-| Stack refuses to start | `searxng/settings.yml` still contains `CHANGE_ME_INIT_STACK` (healthcheck) and/or `.env` has no `BRAINED_MCP_TOKEN`. Run `scripts/init_stack.sh`. |
-| MCP client gets 401 | Missing or wrong `Authorization: Bearer …`, or `BRAINED_MCP_TOKEN` is empty so the endpoint never started (see `docker compose logs kotaemon`). |
-| MCP client gets 404 | Wrong path: it is `/mcp`, on port 8765, not the GUI port. |
-| "no LLM available" / empty synthesis | No provider key. Set one in `.env`, then `docker compose up -d` (or restart `brained`). |
-| A collection lost after a rebuild | The volume was removed. Data lives in `kotaemon_app_data`. |
-| Office documents rejected | Slim build with `INSTALL_OFFICE=false`. Rebuild with `INSTALL_OFFICE=true docker compose build`. |
-| First indexing very slow | The local ONNX embedding model is downloading (~540 MB) — or set an API embedding key, or `LOCAL_EMBEDDINGS_ONNX_FILE=onnx/model_q4f16.onnx`. |
-| A specific site is never scraped | Check *URL écartées (motif)*: `robots.txt`, private address, timeout, or a domain cap. |
-| Scraping blocked behind a corporate proxy | Configure proxies in `searxng/settings.yml` (`outgoing.proxies`) and/or set `BRAINED_JINA_FALLBACK=false` for a strictly internal setup. |
+| Symptom                                   | Likely cause and fix                                                                                                                                                                  |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GUI up, web results empty                 | SearXNG unreachable. Check `docker compose ps`, then `docker compose exec searxng wget -qO- 'http://localhost:8080/search?q=test&format=json'`. `search.formats` must include `json`. |
+| Stack refuses to start                    | `searxng/settings.yml` still contains `CHANGE_ME_INIT_STACK` (healthcheck) and/or `.env` has no `BRAINED_MCP_TOKEN`. Run `scripts/init_stack.sh`.                                     |
+| MCP client gets 401                       | Missing or wrong `Authorization: Bearer …`, or `BRAINED_MCP_TOKEN` is empty so the endpoint never started (see `docker compose logs kotaemon`).                                       |
+| MCP client gets 404                       | Wrong path: it is `/mcp`, on port 8765, not the GUI port.                                                                                                                             |
+| "no LLM available" / empty synthesis      | No provider key. Set one in `.env`, then `docker compose up -d` (or restart `brained`).                                                                                               |
+| A collection lost after a rebuild         | The volume was removed. Data lives in `kotaemon_app_data`.                                                                                                                            |
+| Office documents rejected                 | Slim build with `INSTALL_OFFICE=false`. Rebuild with `INSTALL_OFFICE=true docker compose build`.                                                                                      |
+| First indexing very slow                  | The local ONNX embedding model is downloading (~540 MB) — or set an API embedding key, or `LOCAL_EMBEDDINGS_ONNX_FILE=onnx/model_q4f16.onnx`.                                         |
+| A specific site is never scraped          | Check _URL écartées (motif)_: `robots.txt`, private address, timeout, or a domain cap.                                                                                                |
+| Scraping blocked behind a corporate proxy | Configure proxies in `searxng/settings.yml` (`outgoing.proxies`) and/or set `BRAINED_JINA_FALLBACK=false` for a strictly internal setup.                                              |
 
 ## License and credits
 

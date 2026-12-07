@@ -29,7 +29,7 @@ from unittest import mock
 
 from brained_search import orchestrator as bs_orch
 from brained_search.categories import WebQuery
-from brained_search.config import BrainedSearchConfig, PROFILES
+from brained_search.config import PROFILES, BrainedSearchConfig
 from brained_search.llm2 import URLSelection
 from brained_search.models import SearchOptions, SearchRequest, Trace
 from brained_search.providers.base import SearchHit
@@ -183,9 +183,7 @@ class LoaderOnceTests(_Base):
     async def test_loader_runs_once_without_any_web_plugin(self):
         """Aucun plugin ``llm2``/``scraper`` : le Web ne recharge pas non plus."""
         calls: list = []
-        plugin = _Plugin(
-            "demo_llm1", "llm1", PluginOutput(passages=[])
-        )
+        plugin = _Plugin("demo_llm1", "llm1", PluginOutput(passages=[]))
         orchestrator = self._orchestrator(
             provider=_Provider(_hits("https://web.example/a")),
             loader=_loader(plugin, calls=calls),
@@ -312,9 +310,7 @@ class SerializableDataTests(_Base):
     """P3 : les ``data`` stockées passent ``model_dump(mode="json")``."""
 
     async def test_non_serialisable_value_is_stored_as_text(self):
-        plugin = _Plugin(
-            "demo_output", "output", PluginOutput(data={"obj": object()})
-        )
+        plugin = _Plugin("demo_output", "output", PluginOutput(data={"obj": object()}))
         orchestrator = self._orchestrator(loader=_loader(plugin))
         with self._offline(orchestrator), mock.patch.object(
             bs_orch, "scrape_urls", new=mock.AsyncMock(return_value=([], []))
@@ -342,7 +338,9 @@ class SerializableDataTests(_Base):
 
         self.assertEqual(result.plugin_results, {})
         refused = [
-            error for error in result.partial_errors if error.stage == "plugin:demo_output"
+            error
+            for error in result.partial_errors
+            if error.stage == "plugin:demo_output"
         ]
         self.assertEqual(len(refused), 1)
         self.assertIn("trop volumineuse", refused[0].error)
@@ -369,26 +367,18 @@ class PluginLanguagesTests(_Base):
         )
         settings = self._settings(orchestrator, request)
         with self._offline(orchestrator):
-            await orchestrator._run_plugins(
-                [plugin], request, settings, lambda: 20.0
-            )
+            await orchestrator._run_plugins([plugin], request, settings, lambda: 20.0)
 
         self.assertEqual(len(plugin.contexts), 1)
-        self.assertEqual(
-            plugin.contexts[0].languages, ["fr", "en", "zh-Hans"]
-        )
+        self.assertEqual(plugin.contexts[0].languages, ["fr", "en", "zh-Hans"])
 
     async def test_languages_are_deduplicated(self):
         plugin = _RecordingPlugin("demo_llm1", "llm1", PluginOutput())
         orchestrator = self._orchestrator(loader=_loader(plugin))
-        request = _request(
-            web_queries=[WebQuery(keywords=["quantic"], language="en")]
-        )
+        request = _request(web_queries=[WebQuery(keywords=["quantic"], language="en")])
         settings = self._settings(orchestrator, request)
         with self._offline(orchestrator):
-            await orchestrator._run_plugins(
-                [plugin], request, settings, lambda: 20.0
-            )
+            await orchestrator._run_plugins([plugin], request, settings, lambda: 20.0)
         self.assertEqual(plugin.contexts[0].languages, ["en"])
 
 
@@ -494,8 +484,7 @@ class ReserveIsExcludedFromPluginScrapesTests(_Base):
         self.assertEqual(
             scraped.count("https://web.example/3"),
             1,
-            "l'URL de réserve ne doit pas être lue par le plugin et par la "
-            "réserve",
+            "l'URL de réserve ne doit pas être lue par le plugin et par la " "réserve",
         )
         self.assertIn("https://plugin.example/page-1", scraped)
 

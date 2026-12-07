@@ -256,7 +256,8 @@ class SearchPlugin(Protocol):
     uses: Uses
     max_results: int
 
-    async def search(self, ctx: PluginContext) -> PluginOutput: ...
+    async def search(self, ctx: PluginContext) -> PluginOutput:
+        ...
 
 
 @dataclass

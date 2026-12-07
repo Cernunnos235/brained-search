@@ -37,12 +37,14 @@ from typing import Optional
 import httpx
 
 from ..cache import TTLCache
-from ..config import (
-    DEFAULT_KEENABLE_URL,
-    DEFAULT_KEENABLE_PUBLIC_URL,
-    _env_int,
+from ..config import DEFAULT_KEENABLE_PUBLIC_URL, DEFAULT_KEENABLE_URL, _env_int
+from .base import (
+    SearchHit,
+    SearchProvider,
+    freshness_since,
+    is_usable_url,
+    normalize_url,
 )
-from .base import SearchHit, SearchProvider, freshness_since, is_usable_url, normalize_url
 
 logger = logging.getLogger(__name__)
 
@@ -108,9 +110,9 @@ class KeenableProvider(SearchProvider):
         self._max_retries = max(0, int(max_retries))
         self._cache = cache
         self._cache_ttl_s = cache_ttl_s
-        self._clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = (
-            weakref.WeakKeyDictionary()
-        )
+        self._clients: (
+            "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]"
+        ) = weakref.WeakKeyDictionary()
 
     def _client(self) -> httpx.AsyncClient:
         loop = asyncio.get_running_loop()
@@ -195,7 +197,8 @@ class KeenableProvider(SearchProvider):
                     await asyncio.sleep(delay)
                     continue
                 raise RuntimeError(
-                    f"Keenable HTTP 429 : trop d'appels — {self._scrub(_body_excerpt(resp))}"
+                    "Keenable HTTP 429 : trop d'appels — "
+                    f"{self._scrub(_body_excerpt(resp))}"
                 )
             if resp.status_code >= 500:
                 last_exc = RuntimeError(

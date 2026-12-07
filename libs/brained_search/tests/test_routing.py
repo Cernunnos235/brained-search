@@ -19,7 +19,6 @@ import asyncio
 import unittest
 
 import httpx
-
 from brained_search import routing
 from brained_search.categories import (
     BAIDU_CATEGORIES,
@@ -92,7 +91,24 @@ class LanguageTableTests(unittest.TestCase):
         )
 
     def test_keyword_set_language_maps_to_a_serp_scope(self):
-        for code in ("en", "fr", "de", "es", "it", "pt", "nl", "sv", "pl", "ru", "zh", "ja", "ko", "ar", "tr", "hi"):
+        for code in (
+            "en",
+            "fr",
+            "de",
+            "es",
+            "it",
+            "pt",
+            "nl",
+            "sv",
+            "pl",
+            "ru",
+            "zh",
+            "ja",
+            "ko",
+            "ar",
+            "tr",
+            "hi",
+        ):
             gl, locale = routing.serp_scope(code)
             self.assertEqual(len(gl), 2, f"{code} : pays ISO à deux lettres")
             self.assertEqual(locale, code)
@@ -100,7 +116,13 @@ class LanguageTableTests(unittest.TestCase):
 
 class EngineLanguageTests(unittest.TestCase):
     def test_english_only_engines_serve_english_only(self):
-        for engine in ("github", "stackoverflow", "arxiv", "pubmed", "semantic scholar"):
+        for engine in (
+            "github",
+            "stackoverflow",
+            "arxiv",
+            "pubmed",
+            "semantic scholar",
+        ):
             self.assertTrue(routing.serves_language(engine, "en"), engine)
             self.assertFalse(routing.serves_language(engine, "fr"), engine)
 
@@ -265,13 +287,9 @@ class DocumentationTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("routing_matrix", script)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)  # type: ignore[union-attr]
-        self.assertEqual(
-            self._block("engines"), module.engines_table().splitlines()
-        )
+        self.assertEqual(self._block("engines"), module.engines_table().splitlines())
         self.assertEqual(self._block("apis"), module.apis_table().splitlines())
-        self.assertEqual(
-            self._block("baidu"), module.baidu_table().splitlines()
-        )
+        self.assertEqual(self._block("baidu"), module.baidu_table().splitlines())
 
 
 if __name__ == "__main__":

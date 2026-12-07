@@ -27,15 +27,12 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
-
 from brained_search import BrainedSearchConfig, UnifiedSearchOrchestrator
 from brained_search.cascade import DEFAULT_LLM_ATTEMPT_TIMEOUT_S, LLMCascade
 from brained_search.config import PROFILES, _env_float, _env_str, resolve_profile
 from brained_search.fusion import rrf
-from brained_search.providers.searxng import SearXNGProvider
 from brained_search.provider_labels import strip_provider_prefix
+from brained_search.providers.searxng import SearXNGProvider
 from brained_search.rag import RAGHit
 from brained_search.search_plugins import (
     describe_plugins,
@@ -205,10 +202,14 @@ def _resolve_pool_llm(name: Optional[str]):
     wanted = name.strip()
     for entry_name, llm in (llms.options() or {}).items():
         if str(getattr(llm, "model", "") or "").strip() == wanted:
-            logger.info("modèle « %s » résolu vers l'entrée de pool « %s »", name, entry_name)
+            logger.info(
+                "modèle « %s » résolu vers l'entrée de pool « %s »", name, entry_name
+            )
             return llm
         if strip_provider_prefix(entry_name) == wanted:
-            logger.info("modèle « %s » résolu vers l'entrée de pool « %s »", name, entry_name)
+            logger.info(
+                "modèle « %s » résolu vers l'entrée de pool « %s »", name, entry_name
+            )
             return llm
     return None
 
@@ -283,9 +284,7 @@ def _llm_callable(name: Optional[str] = None, role: str = "llm1", fallbacks=None
         return None
 
     if len(chain) > 1:
-        logger.info(
-            "chaîne %s : %s", role, " -> ".join(label for label, _ in chain)
-        )
+        logger.info("chaîne %s : %s", role, " -> ".join(label for label, _ in chain))
     return _cascade(chain)
 
 
@@ -319,10 +318,9 @@ class KtemRAGBackend:
         return out
 
     def _source_ids(self, index) -> list[str]:
+        from ktem.db.engine import engine
         from sqlalchemy import select
         from sqlalchemy.orm import Session
-
-        from ktem.db.engine import engine
 
         key = str(index.id)
         now = time.monotonic()
@@ -393,9 +391,7 @@ class KtemRAGBackend:
             # aucun index exploitable : remonter la cause (erreur partielle
             # visible côté résultat) au lieu d'un silence
             raise first_error
-        fused = rrf(
-            ranked_lists, k=60, id_of=lambda h: (h.doc_id, h.text[:80])
-        )
+        fused = rrf(ranked_lists, k=60, id_of=lambda h: (h.doc_id, h.text[:80]))
         return [hit for hit, _score in fused][: top_k * 2]
 
 
@@ -409,9 +405,10 @@ def _make_reranker(name: Optional[str] = None):
 
     try:
         selected = (name or "").strip() or _env_str("RERANKER_NAME")
-        reranker = reranking_models_manager.get(selected, None) or reranking_models_manager[
-            reranking_models_manager.get_default_name()
-        ]
+        reranker = (
+            reranking_models_manager.get(selected, None)
+            or reranking_models_manager[reranking_models_manager.get_default_name()]
+        )
     except Exception as e:
         logger.warning("reranker indisponible: %s", e)
         return None
@@ -419,9 +416,7 @@ def _make_reranker(name: Optional[str] = None):
     from kotaemon.base import Document
 
     def _rerank(query: str, passages: list):
-        docs = [
-            Document(text=p.text, metadata={"__pid__": p.id}) for p in passages
-        ]
+        docs = [Document(text=p.text, metadata={"__pid__": p.id}) for p in passages]
         try:
             ranked = reranker.run(docs, query)
         except Exception as e:
@@ -431,9 +426,7 @@ def _make_reranker(name: Optional[str] = None):
         for d in ranked:
             pid = (d.metadata or {}).get("__pid__")
             score_by_id[pid] = getattr(d, "score", 0.0) or 0.0
-        out = sorted(
-            passages, key=lambda p: score_by_id.get(p.id, 0.0), reverse=True
-        )
+        out = sorted(passages, key=lambda p: score_by_id.get(p.id, 0.0), reverse=True)
         for p in out:
             p.rerank_score = score_by_id.get(p.id, p.rerank_score)
         return out
@@ -630,7 +623,9 @@ def save_profile_settings(default, profiles: dict):
     from brained_search.config import apply_profile_overrides
 
     current = load_profile_settings()
-    clean_profiles = {tool: dict(values) for tool, values in current["profiles"].items()}
+    clean_profiles = {
+        tool: dict(values) for tool, values in current["profiles"].items()
+    }
     for name, values in (profiles or {}).items():
         tool = _tool_of(name)
         if tool and isinstance(values, dict):
@@ -693,13 +688,11 @@ def build_orchestrator(app, user_id) -> UnifiedSearchOrchestrator:
         searxng_url=provider_config.searxng_url,
         searxng_timeout_s=provider_config.searxng_timeout_s,
         llm1=_llm_callable(
-            _env_str("LLM1_NAME", getattr(flowsettings, "KH_LLM1_DEFAULT", ""))
-            or None,
+            _env_str("LLM1_NAME", getattr(flowsettings, "KH_LLM1_DEFAULT", "")) or None,
             "llm1",
         ),
         llm2=_llm_callable(
-            _env_str("LLM2_NAME", getattr(flowsettings, "KH_LLM2_DEFAULT", ""))
-            or None,
+            _env_str("LLM2_NAME", getattr(flowsettings, "KH_LLM2_DEFAULT", "")) or None,
             "llm2",
         ),
         llm_resolver=_llm_callable,
@@ -844,7 +837,9 @@ def _pipeline_plugins_snapshot() -> dict:
             {
                 "name": name,
                 "manifest": {
-                    field: entry.get(field) if field != "active_version" else entry.get("active_version")
+                    field: entry.get(field)
+                    if field != "active_version"
+                    else entry.get("active_version")
                     for field in PIPELINE_MANIFEST_FIELDS
                 },
                 "target": entry.get("target"),
@@ -919,7 +914,11 @@ def _pipeline_env_source(key: str) -> str:
     """Source de la valeur effective : fichier, environnement ou absente."""
     if os.environ.get(key) is None:
         return "absent"
-    return "fichier" if _APPLIED_PLUGIN_ENV.get(key) == os.environ.get(key) else "environnement"
+    return (
+        "fichier"
+        if _APPLIED_PLUGIN_ENV.get(key) == os.environ.get(key)
+        else "environnement"
+    )
 
 
 def load_pipeline_plugin_settings() -> dict:
@@ -951,9 +950,7 @@ def load_pipeline_plugin_settings() -> dict:
         )
         return settings
     if not isinstance(data, dict):
-        settings["errors"].append(
-            f"{PIPELINE_PLUGINS_FILE} : objet JSON attendu"
-        )
+        settings["errors"].append(f"{PIPELINE_PLUGINS_FILE} : objet JSON attendu")
         return settings
     if "plugins" in data:
         raw = data.get("plugins")
@@ -1150,9 +1147,7 @@ def plugin_dashboard_state(root=None) -> dict:
         is_allowed = entry.get("name") in allowed
         is_enabled = bool(entry.get("enabled"))
         tool = (
-            f"plugin_{entry.get('name')}"
-            if entry.get("target") == "output"
-            else None
+            f"plugin_{entry.get('name')}" if entry.get("target") == "output" else None
         )
         plugins.append(
             dict(
@@ -1230,9 +1225,7 @@ def apply_plugin_settings(payload) -> dict:
         for plugin_name, entry in plugins_value.items():
             if not isinstance(entry, dict):
                 continue
-            config = {
-                key: value for key, value in entry.items() if key != "free_keys"
-            }
+            config = {key: value for key, value in entry.items() if key != "free_keys"}
             free = entry.get("free_keys")
             if isinstance(free, dict):
                 config.update(free)

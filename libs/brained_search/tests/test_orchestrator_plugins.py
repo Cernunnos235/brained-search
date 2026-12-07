@@ -25,7 +25,7 @@ import unittest
 from unittest import mock
 
 from brained_search import orchestrator as bs_orch
-from brained_search.config import BrainedSearchConfig, PROFILES
+from brained_search.config import PROFILES, BrainedSearchConfig
 from brained_search.llm2 import URLSelection
 from brained_search.models import PartialError, SearchOptions, SearchRequest, Trace
 from brained_search.providers.base import SearchHit
@@ -135,9 +135,7 @@ class _Base(unittest.IsolatedAsyncioTestCase):
             langsearch_enabled=False,
         )
         orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
-        orchestrator.plugin_loader = (
-            loader if loader is not None else _loader(*plugins)
-        )
+        orchestrator.plugin_loader = loader if loader is not None else _loader(*plugins)
         return orchestrator
 
     @contextlib.contextmanager
@@ -206,9 +204,7 @@ class Llm2RoutingTests(_Base):
             weight=0.8,
         )
         orchestrator = self._orchestrator([plugin], provider=provider)
-        captured, trace = await self._run_web_capture(
-            orchestrator, self._request()
-        )
+        captured, trace = await self._run_web_capture(orchestrator, self._request())
 
         urls = [hit.url for hit in captured]
         self.assertEqual(
@@ -228,9 +224,7 @@ class Llm2RoutingTests(_Base):
             weight=2.0,
         )
         orchestrator = self._orchestrator([plugin], provider=provider)
-        captured, _trace = await self._run_web_capture(
-            orchestrator, self._request()
-        )
+        captured, _trace = await self._run_web_capture(orchestrator, self._request())
         self.assertEqual(captured[0].url, "https://plugin.example/hit")
 
     async def test_plugin_url_is_selected_and_scraped_for_real(self):
@@ -261,7 +255,6 @@ class Llm2RoutingTests(_Base):
         self.assertEqual(trace.urls_selected, ["https://plugin.example/hit"])
         self.assertEqual([p.url for p in passages], ["https://plugin.example/hit"])
         self.assertTrue(all(error.stage != "web_search" for error in errors))
-
 
     async def test_plugin_url_is_accepted_by_sel_llm_reconciliation(self):
         """reconcile_urls garde l'URL du plugin et écarte une URL inventée."""
@@ -353,9 +346,7 @@ class ScraperRoutingTests(_Base):
         )
         self.assertEqual(trace.urls_selected, [])
         self.assertIn("plugin:demo_scraper", trace.providers)
-        self.assertFalse(
-            [error for error in errors if error.stage == "web_search"]
-        )
+        self.assertFalse([error for error in errors if error.stage == "web_search"])
 
     async def test_plugin_pages_survive_an_empty_web_selection(self):
         plugin = _FakePlugin(
@@ -386,9 +377,7 @@ class ScraperRoutingTests(_Base):
         self.assertEqual(passage.kind, "web")
         self.assertEqual(passage.id, "w1")
         self.assertEqual(passage.metadata["selection"]["plugin"], "demo_scraper")
-        self.assertEqual(
-            passage.metadata["selection"]["reason"], "plugin scraper"
-        )
+        self.assertEqual(passage.metadata["selection"]["reason"], "plugin scraper")
         self.assertFalse(
             [error for error in errors if error.stage == "web_search"],
             "un plugin scraper qui rend des pages ne doit pas produire "
@@ -484,27 +473,31 @@ class Llm1RoutingTests(_Base):
             for index in range(1, 61)
         )
         self.assertGreater(len(document_text), 2000)
-        return _FakePlugin(
-            "demo_llm1",
-            "llm1",
-            PluginOutput(
-                passages=[
-                    PluginPassage(
-                        text=passage_text,
-                        source="plugin:demo/passage",
-                        title="Passage",
-                    )
-                ],
-                documents=[
-                    PluginDocument(
-                        text=document_text,
-                        source="plugin:demo/document",
-                        title="Document",
-                        url="https://plugin.example/doc",
-                    )
-                ],
+        return (
+            _FakePlugin(
+                "demo_llm1",
+                "llm1",
+                PluginOutput(
+                    passages=[
+                        PluginPassage(
+                            text=passage_text,
+                            source="plugin:demo/passage",
+                            title="Passage",
+                        )
+                    ],
+                    documents=[
+                        PluginDocument(
+                            text=document_text,
+                            source="plugin:demo/document",
+                            title="Document",
+                            url="https://plugin.example/doc",
+                        )
+                    ],
+                ),
             ),
-        ), passage_text, document_text
+            passage_text,
+            document_text,
+        )
 
     async def test_passages_and_documents_are_split_with_x_ids(self):
         plugin, passage_text, _document_text = self._plugin()
@@ -515,20 +508,14 @@ class Llm1RoutingTests(_Base):
         plugin_passages = [p for p in result.passages if p.kind == "plugin"]
         self.assertTrue(plugin_passages)
         self.assertTrue(all(p.id.startswith("x") for p in plugin_passages))
-        self.assertEqual(
-            len({p.id for p in plugin_passages}), len(plugin_passages)
-        )
+        self.assertEqual(len({p.id for p in plugin_passages}), len(plugin_passages))
         # texte complet conservé pour la vérification des citations
-        first = next(
-            p for p in plugin_passages if p.source == "plugin:demo/passage"
-        )
+        first = next(p for p in plugin_passages if p.source == "plugin:demo/passage")
         self.assertEqual(first.text, passage_text)
         self.assertEqual(first.quote, passage_text[:300])
         self.assertEqual(first.metadata, {"plugin": "demo_llm1"})
         document_parts = [
-            p
-            for p in plugin_passages
-            if p.source == "plugin:demo/document"
+            p for p in plugin_passages if p.source == "plugin:demo/document"
         ]
         self.assertGreaterEqual(len(document_parts), 2)
         # get_source retrouve les passages par le registre normal
@@ -689,15 +676,11 @@ class TimeoutAndErrorTests(_Base):
     """Une panne de plugin est nommée et n'interrompt pas la recherche."""
 
     async def test_failure_and_timeout_are_reported_and_search_continues(self):
-        output = _FakePlugin(
-            "demo_output", "output", PluginOutput(data={"kept": True})
-        )
+        output = _FakePlugin("demo_output", "output", PluginOutput(data={"kept": True}))
         broken = _FakePlugin(
             "demo_broken", "llm2", error=RuntimeError("panne simulée du plugin")
         )
-        slow = _FakePlugin(
-            "demo_slow", "llm2", delay=1.0, timeout_s=0.1
-        )
+        slow = _FakePlugin("demo_slow", "llm2", delay=1.0, timeout_s=0.1)
         orchestrator = self._orchestrator([output, broken, slow])
         started = time.monotonic()
         with self._offline(orchestrator):
@@ -735,7 +718,8 @@ class TimeoutAndErrorTests(_Base):
         with self._offline(orchestrator):
             result = await orchestrator.research_raw(self._request())
         loader_errors = [
-            e for e in result.partial_errors
+            e
+            for e in result.partial_errors
             if e.stage == "plugin" and e.target == "loader"
         ]
         self.assertTrue(loader_errors)
@@ -783,9 +767,7 @@ class BlockingPluginTests(_Base):
         with self._offline(orchestrator):
             result = await orchestrator.research_raw(self._request())
 
-        self.assertEqual(
-            result.plugin_results, {"demo_blocking": {"threaded": True}}
-        )
+        self.assertEqual(result.plugin_results, {"demo_blocking": {"threaded": True}})
         self.assertNotEqual(seen["thread"], threading.get_ident())
         self.assertAlmostEqual(seen["timeout_s"], 2.0)
 
@@ -813,8 +795,7 @@ class BlockingPluginTests(_Base):
         self.assertLess(elapsed, 0.9)
         self.assertEqual(result.plugin_results, {})
         errors = [
-            e for e in result.partial_errors
-            if e.stage == "plugin:demo_blocking_slow"
+            e for e in result.partial_errors if e.stage == "plugin:demo_blocking_slow"
         ]
         self.assertTrue(errors)
 
@@ -842,9 +823,7 @@ class SourcesWithoutWebTests(_Base):
                 ]
             ),
         )
-        output = _FakePlugin(
-            "demo_output", "output", PluginOutput(data={"ok": True})
-        )
+        output = _FakePlugin("demo_output", "output", PluginOutput(data={"ok": True}))
         orchestrator = self._orchestrator([llm2, llm1, output])
         request = self._request(sources=("rag",))
         with self._offline(orchestrator):
@@ -859,9 +838,7 @@ class ProfileAliasTests(_Base):
     """Les alias de profil (noms d'outils MCP, anciens noms) sont acceptés."""
 
     def _output_plugin(self):
-        return _FakePlugin(
-            "demo_alias", "output", PluginOutput(data={"ok": True})
-        )
+        return _FakePlugin("demo_alias", "output", PluginOutput(data={"ok": True}))
 
     async def _run(self, profiles, profile):
         plugin = self._output_plugin()
@@ -891,9 +868,7 @@ class ParallelismTests(_Base):
     """Les groupes de plugins ne s'attendent pas les uns les autres."""
 
     async def test_slow_web_plugin_does_not_lose_llm1_output_results(self):
-        output = _FakePlugin(
-            "demo_output", "output", PluginOutput(data={"kept": True})
-        )
+        output = _FakePlugin("demo_output", "output", PluginOutput(data={"kept": True}))
         slow_llm2 = _FakePlugin(
             "demo_slow_llm2",
             "llm2",
@@ -926,9 +901,7 @@ class ParallelismTests(_Base):
         # ``output`` (branche séparée, terminée tout de suite) sont conservées
         self.assertEqual(result.plugin_results, {"demo_output": {"kept": True}})
         self.assertLess(elapsed, 2.0)
-        self.assertFalse(
-            [e for e in result.partial_errors if e.target == "plugins"]
-        )
+        self.assertFalse([e for e in result.partial_errors if e.target == "plugins"])
 
     async def test_slow_output_plugin_does_not_delay_the_web_branch(self):
         output = _FakePlugin(
@@ -992,9 +965,7 @@ class SecondPassTests(_Base):
 
         self.assertEqual(plan.await_count, 1)
         self.assertEqual(len(recorder), 1)
-        self.assertIn(
-            "second_pass", result.trace.tokens
-        )
+        self.assertIn("second_pass", result.trace.tokens)
 
 
 class DataVolumeTests(_Base):
@@ -1017,9 +988,7 @@ class DataVolumeTests(_Base):
     async def test_non_serialisable_data_is_rejected(self):
         circular: dict = {}
         circular["self"] = circular
-        plugin = _FakePlugin(
-            "demo_circular", "output", PluginOutput(data=circular)
-        )
+        plugin = _FakePlugin("demo_circular", "output", PluginOutput(data=circular))
         orchestrator = self._orchestrator([plugin])
         with self._offline(orchestrator):
             result = await orchestrator.research_raw(self._request())
@@ -1070,6 +1039,7 @@ class NoProviderAndEmptyLoaderTests(_Base):
 
         async def fake_scrape(urls, **_kwargs):
             return ([_page(url) for url in urls], [])
+
         with self._offline(orchestrator), mock.patch.object(
             bs_orch, "scrape_urls", new=mock.AsyncMock(side_effect=fake_scrape)
         ):
@@ -1112,9 +1082,7 @@ class NoProviderAndEmptyLoaderTests(_Base):
 
     async def test_loader_receives_the_shared_searxng_client(self):
         recorder: list = []
-        orchestrator = self._orchestrator(
-            loader=_loader(recorder=recorder)
-        )
+        orchestrator = self._orchestrator(loader=_loader(recorder=recorder))
         await orchestrator._load_runtime_plugins(lambda: 20.0)
         self.assertEqual(len(recorder), 1)
         self.assertIsNone(recorder[0].searxng)

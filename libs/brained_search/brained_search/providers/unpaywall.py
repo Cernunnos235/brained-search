@@ -36,7 +36,7 @@ from typing import Optional
 from urllib.parse import quote
 
 from ..config import DEFAULT_UNPAYWALL_URL
-from .api_base import ApiProvider, NEGATIVE_CACHE_TTL_S, _get_cache
+from .api_base import NEGATIVE_CACHE_TTL_S, ApiProvider, _get_cache
 from .base import SearchHit, is_usable_url, normalize_url
 
 logger = logging.getLogger(__name__)
@@ -187,6 +187,10 @@ class UnpaywallResolver(ApiProvider):
             return []
         return [
             SearchHit(
-                title=str(query), url=url, snippet="", engine=self.name, query=str(query)
+                title=str(query),
+                url=url,
+                snippet="",
+                engine=self.name,
+                query=str(query),
             )
         ]

@@ -16,7 +16,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from brained_search import mcp_server, orchestrator as orchestrator_module  # noqa: E402
+from brained_search import mcp_server  # noqa: E402
+from brained_search import orchestrator as orchestrator_module  # noqa: E402
 from brained_search.config import BrainedSearchConfig  # noqa: E402
 from brained_search.orchestrator import UnifiedSearchOrchestrator  # noqa: E402
 from brained_search.providers.base import SearchHit, SearchProvider  # noqa: E402
@@ -37,9 +38,7 @@ def _clean_web_env() -> dict[str, str]:
         "RAG_DOCS_DIR",
     )
     return {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith(prefixes)
+        key: value for key, value in os.environ.items() if not key.startswith(prefixes)
     }
 
 

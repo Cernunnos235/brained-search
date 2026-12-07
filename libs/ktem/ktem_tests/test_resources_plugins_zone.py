@@ -16,7 +16,6 @@ from types import SimpleNamespace
 
 import gradio as gr
 import pytest
-
 from ktem.pages import resources
 from ktem.utils import plugins as plugin_api
 
@@ -192,12 +191,12 @@ def test_disable_only_changes_enabled_and_unlist_removes_from_list(tab, monkeypa
         "set_plugin_enabled",
         lambda root, name, enabled: calls.append((name, enabled)),
     )
-    monkeypatch.setattr(
-        plugin_api,
-        "apply_plugin_settings",
-        lambda payload: calls.append(("list", payload["allowlist"]))
-        or {"message": "ok", "errors": []},
-    )
+
+    def _apply_settings(payload):
+        calls.append(("list", payload["allowlist"]))
+        return {"message": "ok", "errors": []}
+
+    monkeypatch.setattr(plugin_api, "apply_plugin_settings", _apply_settings)
 
     assert "désactivé" in tab.disable_plugin("demo")
     assert calls[0] == ("demo", False)
@@ -230,7 +229,7 @@ def test_root_is_resolved_at_call_not_from_the_frozen_textbox(
     new_root.mkdir()
     _write_plugin(new_root, "demo")
     plugin_api.set_pipeline_plugins_root(str(new_root))
-    recorded = {}
+    recorded: dict = {}
     monkeypatch.setattr(
         plugin_api,
         "set_plugin_config",
@@ -244,7 +243,7 @@ def test_root_is_resolved_at_call_not_from_the_frozen_textbox(
 
 
 def test_plugin_config_is_written_through_the_agreed_api(tab, monkeypatch):
-    recorded = {}
+    recorded: dict = {}
     monkeypatch.setattr(
         plugin_api,
         "set_plugin_config",
@@ -272,14 +271,12 @@ def test_plugin_config_is_written_through_the_agreed_api(tab, monkeypatch):
         "local": True,
         "api_url": "https://example.org/search",
     }
-    bad = tab.save_plugin_config(
-        "demo", 5, 2.5, 0.7, "fast", False, "ligne sans égal"
-    )
+    bad = tab.save_plugin_config("demo", 5, 2.5, 0.7, "fast", False, "ligne sans égal")
     assert bad.startswith("❌")
 
 
 def test_files_can_be_read_and_written_only_with_confirmation(tab, monkeypatch):
-    written = {}
+    written: dict = {}
     monkeypatch.setattr(
         plugin_api, "read_plugin_file", lambda root, name, filename: "# demo\n"
     )
@@ -315,7 +312,7 @@ def test_test_plugin_shows_bounded_output_and_keeps_activation_state(tab, monkey
         "set_plugin_enabled",
         lambda *args, **kwargs: enabled_calls.append(args),
     )
-    seen = {}
+    seen: dict = {}
 
     def fake_test(root, name, brief, keyword_sets, languages, services=None):
         seen.update(
@@ -359,18 +356,18 @@ def test_test_plugin_shows_bounded_output_and_keeps_activation_state(tab, monkey
 
 def test_snapshot_activate_and_restore_call_the_agreed_api(tab, monkeypatch):
     calls = []
-    monkeypatch.setattr(
-        plugin_api,
-        "create_snapshot",
-        lambda root, name: calls.append(("snapshot", name))
-        or Path("/tmp/v0002"),
-    )
-    monkeypatch.setattr(
-        plugin_api,
-        "activate_version",
-        lambda root, name, version=None: calls.append(("activate", name, version))
-        or {"name": name},
-    )
+
+    def _create_snapshot(root, name):
+        calls.append(("snapshot", name))
+        return Path("/tmp/v0002")
+
+    monkeypatch.setattr(plugin_api, "create_snapshot", _create_snapshot)
+
+    def _activate_version(root, name, version=None):
+        calls.append(("activate", name, version))
+        return {"name": name}
+
+    monkeypatch.setattr(plugin_api, "activate_version", _activate_version)
 
     assert "v0002" in tab.snapshot_plugin("demo")
     assert "confirmation" in tab.activate_plugin_version("demo", "v0001", False)
@@ -388,18 +385,14 @@ def test_snapshot_activate_and_restore_call_the_agreed_api(tab, monkeypatch):
 def test_export_and_import_archives(tab, monkeypatch, tmp_path):
     archive = tmp_path / "demo.zip"
     archive.write_bytes(b"PK")
-    monkeypatch.setattr(
-        plugin_api, "export_plugin_archive", lambda root, name: archive
-    )
-    imported = {}
-    monkeypatch.setattr(
-        plugin_api,
-        "import_plugin_archive",
-        lambda root, path, overwrite=False: imported.update(
-            path=str(path), overwrite=overwrite
-        )
-        or {"name": "demo"},
-    )
+    monkeypatch.setattr(plugin_api, "export_plugin_archive", lambda root, name: archive)
+    imported: dict = {}
+
+    def _import_archive(root, path, overwrite=False):
+        imported.update(path=str(path), overwrite=overwrite)
+        return {"name": "demo"}
+
+    monkeypatch.setattr(plugin_api, "import_plugin_archive", _import_archive)
 
     status, update = tab.export_plugin("demo")
     assert str(archive) in status
@@ -412,15 +405,13 @@ def test_export_and_import_archives(tab, monkeypatch, tmp_path):
 
 
 def test_create_skeleton_calls_the_agreed_api(tab, monkeypatch):
-    created = {}
-    monkeypatch.setattr(
-        plugin_api,
-        "create_plugin",
-        lambda root, name, target, uses: created.update(
-            name=name, target=target, uses=uses
-        )
-        or {"name": name},
-    )
+    created: dict = {}
+
+    def _create_plugin(root, name, target, uses):
+        created.update(name=name, target=target, uses=uses)
+        return {"name": name}
+
+    monkeypatch.setattr(plugin_api, "create_plugin", _create_plugin)
 
     message = tab.create_plugin("demo2", "scraper", "both")
 
@@ -429,28 +420,26 @@ def test_create_skeleton_calls_the_agreed_api(tab, monkeypatch):
 
 
 def test_create_url_plugin_and_its_test_activate_actions(tab, monkeypatch):
-    created = {}
-    monkeypatch.setattr(
-        plugin_api,
-        "create_url_plugin",
-        lambda root, name, url, title: created.update(
-            root=str(root), name=name, url=url, title=title
-        )
-        or {"name": name},
-    )
-    tested = {}
-    monkeypatch.setattr(
-        plugin_api,
-        "test_plugin",
-        lambda root, name, brief, keyword_sets, languages, services=None: tested.update(
+    created: dict = {}
+
+    def _create_url_plugin(root, name, url, title):
+        created.update(root=str(root), name=name, url=url, title=title)
+        return {"name": name}
+
+    monkeypatch.setattr(plugin_api, "create_url_plugin", _create_url_plugin)
+    tested: dict = {}
+
+    def _test_plugin(root, name, brief, keyword_sets, languages, services=None):
+        tested.update(
             name=name,
             brief=brief,
             keywords=keyword_sets,
             languages=languages,
             services=services,
         )
-        or {"ok": True, "output": "ok"},
-    )
+        return {"ok": True, "output": "ok"}
+
+    monkeypatch.setattr(plugin_api, "test_plugin", _test_plugin)
     monkeypatch.setattr(
         plugin_api,
         "apply_plugin_settings",
@@ -478,12 +467,13 @@ def test_create_url_plugin_and_its_test_activate_actions(tab, monkeypatch):
 
 
 def test_url_plugin_name_is_derived_when_blank(tab, monkeypatch):
-    created = {}
-    monkeypatch.setattr(
-        plugin_api,
-        "create_url_plugin",
-        lambda root, name, url, title: created.update(name=name) or {"name": name},
-    )
+    created: dict = {}
+
+    def _record_name(root, name, url, title):
+        created.update(name=name)
+        return {"name": name}
+
+    monkeypatch.setattr(plugin_api, "create_url_plugin", _record_name)
 
     message, name_update = tab.create_url_plugin(
         "", "https://www.exemple.org/docs/page.html", ""
@@ -501,12 +491,13 @@ def test_url_plugin_name_is_derived_when_blank(tab, monkeypatch):
 
 
 def test_url_plugin_name_collision_gets_a_suffix(tab, monkeypatch):
-    created = {}
-    monkeypatch.setattr(
-        plugin_api,
-        "create_url_plugin",
-        lambda root, name, url, title: created.update(name=name) or {"name": name},
-    )
+    created: dict = {}
+
+    def _record_name(root, name, url, title):
+        created.update(name=name)
+        return {"name": name}
+
+    monkeypatch.setattr(plugin_api, "create_url_plugin", _record_name)
     monkeypatch.setattr(
         plugin_api,
         "safe_dashboard_state",
@@ -518,9 +509,7 @@ def test_url_plugin_name_collision_gets_a_suffix(tab, monkeypatch):
         },
     )
 
-    _message, name_update = tab.create_url_plugin(
-        "", "https://exemple.org/page", ""
-    )
+    _message, name_update = tab.create_url_plugin("", "https://exemple.org/page", "")
 
     assert created["name"] == "page_exemple_org_page_2"
     assert name_update["value"] == created["name"]
@@ -528,11 +517,12 @@ def test_url_plugin_name_collision_gets_a_suffix(tab, monkeypatch):
 
 def test_url_plugin_refuses_reserved_or_invalid_names(tab, monkeypatch):
     calls = []
-    monkeypatch.setattr(
-        plugin_api,
-        "create_url_plugin",
-        lambda *args, **kwargs: calls.append(args) or {"name": "x"},
-    )
+
+    def _record_args(*args, **kwargs):
+        calls.append(args)
+        return {"name": "x"}
+
+    monkeypatch.setattr(plugin_api, "create_url_plugin", _record_args)
 
     reserved, _ = tab.create_url_plugin("output", "https://exemple.org/page", "")
     invalid, _ = tab.create_url_plugin("Mon Plugin", "https://exemple.org/page", "")
@@ -545,12 +535,13 @@ def test_url_plugin_refuses_reserved_or_invalid_names(tab, monkeypatch):
 
 
 def test_url_plugin_warns_about_userinfo_and_tokens_without_blocking(tab, monkeypatch):
-    created = {}
-    monkeypatch.setattr(
-        plugin_api,
-        "create_url_plugin",
-        lambda root, name, url, title: created.update(name=name) or {"name": name},
-    )
+    created: dict = {}
+
+    def _record_name(root, name, url, title):
+        created.update(name=name)
+        return {"name": name}
+
+    monkeypatch.setattr(plugin_api, "create_url_plugin", _record_name)
 
     token_message, _ = tab.create_url_plugin(
         "", "https://exemple.org/search?q=python&api_key=secret", ""
@@ -648,11 +639,12 @@ def test_activation_restarts_the_hosted_mcp_when_available(plugins_root, monkeyp
     import ktem.mcp.server as mcp_server
 
     restarted = []
-    monkeypatch.setattr(
-        mcp_server,
-        "restart_mcp_server",
-        lambda target: restarted.append(target) or "Serveur MCP hébergé redémarré.",
-    )
+
+    def _restart(target):
+        restarted.append(target)
+        return "Serveur MCP hébergé redémarré."
+
+    monkeypatch.setattr(mcp_server, "restart_mcp_server", _restart)
 
     message = built.activate_plugin("demo", True)
 

@@ -71,10 +71,7 @@ def apis_table() -> str:
         ("langue du SERP (`hl`)", [f"`{code}`" for code in codes]),
         (
             "SERP à quota",
-            [
-                "Baidu" if "zh" == code else "Google"
-                for code in codes
-            ],
+            ["Baidu" if "zh" == code else "Google" for code in codes],
         ),
         ("LangSearch", ["—" if code == "zh" else "oui" for code in codes]),
     ]

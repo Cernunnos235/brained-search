@@ -6,7 +6,7 @@ Paquet isolé du cœur de kotaemon (plus facile à maintenir/fusionner) :
 - serveur MCP `brained_search` (voir mcp_server).
 """
 
-from .config import BrainedSearchConfig, PROFILES
+from .config import PROFILES, BrainedSearchConfig
 from .models import (
     Claim,
     Contradiction,

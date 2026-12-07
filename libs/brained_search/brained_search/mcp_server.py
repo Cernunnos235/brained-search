@@ -249,7 +249,10 @@ ADVANCED_PARAMETER_DOCS = {
     "max_passages_per_domain": "Maximum passages from one domain.",
     "llm1_name": "Pool model used for synthesis (brained tools only).",
     "llm2_name": "Pool model used for URL selection and query variants.",
-    "verify_citations": "Lexically check each claim against its cited passages (free, on by default).",
+    "verify_citations": (
+        "Lexically check each claim against its cited passages "
+        "(free, on by default)."
+    ),
     "semantic_verify": "Use an LLM judge for citations not lexically verified.",
     "strict_citations": "Remove claims without verified evidence from the answer.",
     "use_reranker": "Use cross-encoder reranking instead of RRF/BM25 alone.",

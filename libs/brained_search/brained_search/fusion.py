@@ -77,7 +77,9 @@ def rrf(
     return [(items[key], score) for key, score in ranked]
 
 
-def dedupe_by_text(items: list, text_of=lambda x: x.text, seen: set | None = None) -> list:
+def dedupe_by_text(
+    items: list, text_of=lambda x: x.text, seen: set | None = None
+) -> list:
     """Supprime les doublons de contenu (même empreinte normalisée)."""
     seen = seen if seen is not None else set()
     out = []
@@ -131,7 +133,9 @@ def minhash_signature(text: str, num_perm: int = _MINHASH_PERM) -> tuple[int, ..
     if not shingles:
         return ()
     values = [
-        int.from_bytes(hashlib.blake2b(s.encode("utf-8"), digest_size=8).digest(), "big")
+        int.from_bytes(
+            hashlib.blake2b(s.encode("utf-8"), digest_size=8).digest(), "big"
+        )
         % _MERSENNE
         for s in shingles
     ]
@@ -240,7 +244,7 @@ def cap_passages(
     """Applique les plafonds globaux (nombre de passages, tokens)."""
     out = passages[:max_passages]
     total = 0
-    kept = []
+    kept: list = []
     for p in out:
         t = token_of(p.text if hasattr(p, "text") else str(p))
         if total + t > max_tokens and kept:
@@ -316,7 +320,9 @@ def _tokenize(text: str) -> list[str]:
     return re.findall(r"\w+", (text or "").lower(), re.UNICODE)
 
 
-def bm25_scores(query: str, texts: list[str], k1: float = 1.5, b: float = 0.75) -> list[float]:
+def bm25_scores(
+    query: str, texts: list[str], k1: float = 1.5, b: float = 0.75
+) -> list[float]:
     """Score BM25 de chaque texte par rapport à ``query`` (pur Python, sans
     dépendance) : repli de classement local quand aucun cross-encoder n'est
     configuré, pour que les passages Web ne soient pas pénalisés à l'arrivée.

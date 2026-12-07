@@ -100,7 +100,8 @@ def normalize_url(url: str) -> str:
     if path != "/" and path.endswith("/"):
         path = path.rstrip("/")
     query = "&".join(
-        p for p in parts.query.split("&")
+        p
+        for p in parts.query.split("&")
         if p and not _TRACKING_PARAMS.match(p.split("=", 1)[0])
     )
     return urlunsplit((scheme, netloc, path, query, ""))
@@ -173,7 +174,6 @@ def freshness_since(
 def freshness_cache_ttl(freshness: Optional[str]) -> Optional[int]:
     """TTL de cache d'une fraîcheur (mêmes fenêtres que SearXNG), sinon ``None``."""
     return _FRESHNESS_TTL_S.get(str(freshness or "").strip().lower())
-
 
 
 class SearchProvider(ABC):

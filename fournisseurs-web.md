@@ -5,12 +5,12 @@ une clé, à un quota ou au routage. Les numéros de section sont ceux de `1.md`
 
 **Routage actuel en un tableau** (§4.27) :
 
-| Ensemble de mots-clés | Créneau payant | Secours |
-|---|---|---|
-| 1er ensemble (langue de la requête) | **Decodo** `gl=US`, `locale=en` | ReefAPI (relais sur panne) |
-| ensemble **chinois** d'une catégorie de `BAIDU_CATEGORIES` | **Bright Data** → Baidu | aucun (pas d'autre index chinois) |
-| 2ᵉ ensemble et suivants | LangSearch (pas de quota) | — |
-| SerpApi (moteur `baidu`) | **aucun** : conservé, hors routage | — |
+| Ensemble de mots-clés                                      | Créneau payant                     | Secours                           |
+| ---------------------------------------------------------- | ---------------------------------- | --------------------------------- |
+| 1er ensemble (langue de la requête)                        | **Decodo** `gl=US`, `locale=en`    | ReefAPI (relais sur panne)        |
+| ensemble **chinois** d'une catégorie de `BAIDU_CATEGORIES` | **Bright Data** → Baidu            | aucun (pas d'autre index chinois) |
+| 2ᵉ ensemble et suivants                                    | LangSearch (pas de quota)          | —                                 |
+| SerpApi (moteur `baidu`)                                   | **aucun** : conservé, hors routage | —                                 |
 
 SearXNG sert **tous** les ensembles. Le réglage d'usage (`BRAINED_QUOTA_MODE`,
 `light` par défaut) et le rôle du cache sont décrits dans [`1.md`](1.md) §4.24.
@@ -20,13 +20,13 @@ Attention à l'ordre de lecture : §4.19 et §4.25 décrivent l'état d'**avant*
 sont conservées pour le raisonnement et les mesures ; c'est la §4.27 qui décrit
 le routage réel.
 
-| § | Sujet |
-|---|---|
-| §4.19 | le SERP payant de Bright Data, premier ensemble |
-| §4.22 | ReefAPI, second SERP payant du même créneau |
+| §     | Sujet                                                                 |
+| ----- | --------------------------------------------------------------------- |
+| §4.19 | le SERP payant de Bright Data, premier ensemble                       |
+| §4.22 | ReefAPI, second SERP payant du même créneau                           |
 | §4.23 | un créneau payant muet : relais sur panne, dernier recours LangSearch |
-| §4.25 | le canal chinois (Baidu) et son filtrage agressif |
-| §4.27 | routage actuel : Bright Data sur Baidu, Decodo sur le SERP Google |
+| §4.25 | le canal chinois (Baidu) et son filtrage agressif                     |
+| §4.27 | routage actuel : Bright Data sur Baidu, Decodo sur le SERP Google     |
 
 Retour : [`1.md`](1.md) · [`mcp.md`](mcp.md) ·
 [`diagnostics.md`](diagnostics.md) · [`publication.md`](publication.md)
@@ -41,7 +41,7 @@ SearXNG et LangSearch — exactement ce que `6.md` §7 esquissait.
 **Répartition des ensembles, sans doublon facturé.** `CategorySourceRegistry.dispatch`
 place désormais le SERP sur le **premier** ensemble de mots-clés et LangSearch
 sur le **deuxième et les suivants** (`categories.py`), au lieu d'interroger
-LangSearch sur *tous* les ensembles `general`/`news` : les deux API avec quotas gratuits
+LangSearch sur _tous_ les ensembles `general`/`news` : les deux API avec quotas gratuits
 ne paient plus la même requête. LangSearch n'est **pas** un secours : il a son
 propre ensemble. Conséquences assumées : une recherche à un seul ensemble
 appelle le SERP (et pas LangSearch) ; sans clé ni zone Bright Data, le premier
@@ -56,15 +56,15 @@ n'a rendu d'URL.
 **La requête est celle du SERP, pas un agrégat.** `build_url` met `q` en
 **premier** paramètre (exigence de l'API : rien avant `q=`), puis :
 
-| Contrat Brained Search | Paramètre SERP |
-|---|---|
-| `language` de l'ensemble | `hl` (`fr-CA` → `hl=fr`) |
-| région de la langue ou `BRAINED_BRIGHTDATA_COUNTRY` | `gl` (`fr-CA` → `gl=ca`) |
-| `BRAINED_BRIGHTDATA_LOCATION` | `uule` (ville, « Paris,IDF,France ») |
-| `freshness` (`day/week/month/year`) | `tbs=qdr:d|w|m|y` |
-| catégorie `news` (et images/videos/shopping si un jour) | `tbm=nws` |
-| `include_domains` / `exclude_domains` | `site:` / `-site:` ajoutés à `q` |
-| `max_results` | une seule page (~10 organiques) : `num` est déprécié et chaque page serait facturée |
+| Contrat Brained Search                                  | Paramètre SERP                                                                      |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------- | --- | --- | --- |
+| `language` de l'ensemble                                | `hl` (`fr-CA` → `hl=fr`)                                                            |
+| région de la langue ou `BRAINED_BRIGHTDATA_COUNTRY`     | `gl` (`fr-CA` → `gl=ca`)                                                            |
+| `BRAINED_BRIGHTDATA_LOCATION`                           | `uule` (ville, « Paris,IDF,France »)                                                |
+| `freshness` (`day/week/month/year`)                     | `tbs=qdr:d                                                                          | w   | m   | y`  |
+| catégorie `news` (et images/videos/shopping si un jour) | `tbm=nws`                                                                           |
+| `include_domains` / `exclude_domains`                   | `site:` / `-site:` ajoutés à `q`                                                    |
+| `max_results`                                           | une seule page (~10 organiques) : `num` est déprécié et chaque page serait facturée |
 
 Les autres moteurs ouverts dans la zone restent utilisables
 (`BRAINED_BRIGHTDATA_ENGINE=bing|duckduckgo|yandex`) : Yandex prend `text=` et
@@ -151,12 +151,12 @@ Ce qui a été ajouté, calqué sur Bright Data :
 
 Mesures réelles (clé de `.env`) :
 
-| Vérification | Résultat |
-|---|---|
-| `ReefApiProvider.search` « postgres replication slots » (bing, `freshness=month`, `safesearch=1`) | **10 résultats en 4,1 s**, payload `{q, count=10, hl=en, freshness=month, safe=moderate}` |
-| Appel d'outil MCP `fast_search`, **un** ensemble | `providers ['searxng', 'reefapi']`, **7 URL / 22 passages**, compteur `('reefapi', '2026-12', 1)` |
-| Appel d'outil MCP, **deux** ensembles | `providers ['searxng', 'reefapi', 'langsearch']`, 7 URL / 17 passages |
-| `trace.providers` | ne liste plus que les fournisseurs **réellement** appelés (correction du défaut signalé en §4.21 : un ensemble ne montre plus `langsearch` s'il ne l'a pas interrogé) |
+| Vérification                                                                                      | Résultat                                                                                                                                                              |
+| ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ReefApiProvider.search` « postgres replication slots » (bing, `freshness=month`, `safesearch=1`) | **10 résultats en 4,1 s**, payload `{q, count=10, hl=en, freshness=month, safe=moderate}`                                                                             |
+| Appel d'outil MCP `fast_search`, **un** ensemble                                                  | `providers ['searxng', 'reefapi']`, **7 URL / 22 passages**, compteur `('reefapi', '2026-12', 1)`                                                                     |
+| Appel d'outil MCP, **deux** ensembles                                                             | `providers ['searxng', 'reefapi', 'langsearch']`, 7 URL / 17 passages                                                                                                 |
+| `trace.providers`                                                                                 | ne liste plus que les fournisseurs **réellement** appelés (correction du défaut signalé en §4.21 : un ensemble ne montre plus `langsearch` s'il ne l'a pas interrogé) |
 
 Suites relancées : **389 tests** `libs/brained_search/tests` (373 avant, +16
 dans `test_reefapi.py` : contrat des deux moteurs, enveloppe, `NOT_FOUND`,
@@ -173,8 +173,7 @@ compteur, refus avant tout appel HTTP, priorité Bright Data → ReefAPI) et
 
 Symptôme rapporté : l'outil MCP « ne marche pas ». Le client collait une
 recherche réelle (`search_id` `9605d929251c`, « durée de vie d'un corbeau ») :
-**« No passages retained »**, 0 URL, `trace.providers =
-['searxng', 'brightdata']`, étage web bouclé en **0,66 s** — un vide, sans
+**« No passages retained »**, 0 URL, `trace.providers = ['searxng', 'brightdata']`, étage web bouclé en **0,66 s** — un vide, sans
 seconde chance.
 
 Mesuré, en rejouant la même recherche hors de l'application
@@ -183,8 +182,7 @@ mots-clés, via une sonde jetable supprimée depuis) :
 
 1. **Bright Data est « configuré » mais refuse tous les appels.** `.env` porte
    `BRAINED_BRIGHTDATA_ZONE=serp_api1`, une zone qui n'existe pas sur le compte
-   (`GET /status` → `zone_not_found`, §4.21) : chaque appel rend **`HTTP 401:
-   Customer not found` en 0,45 s**. Comme `paid_web_provider` juge la
+   (`GET /status` → `zone_not_found`, §4.21) : chaque appel rend **`HTTP 401: Customer not found` en 0,45 s**. Comme `paid_web_provider` juge la
    configuration sur la seule **présence** d'une clé et d'une zone, ce 401 ne
    change rien : Bright Data garde le créneau du premier ensemble.
 2. **ReefAPI n'est donc jamais appelé**, alors que sa clé est valide et qu'il
@@ -214,7 +212,7 @@ Correctifs de cette passe (`orchestrator.py`) :
   menteur), et le `partial_error` dit la panne **et** son relais
   (`Bright Data HTTP 401: Customer not found ; relais reefapi`).
 - **LangSearch en dernier recours** (`_langsearch_last_resort`), dans les deux
-  voies web : quand **aucun** fournisseur n'a rendu d'URL (SearXNG muet *et*
+  voies web : quand **aucun** fournisseur n'a rendu d'URL (SearXNG muet _et_
   API payantes en panne), LangSearch répond pour le premier ensemble, et la
   trace note `web last resort: … [langsearch]`. Il garde son rôle normal
   (son propre ensemble de mots-clés) : ce n'est pas un secours d'une API
@@ -222,11 +220,11 @@ Correctifs de cette passe (`orchestrator.py`) :
 
 Mesures après correctif (mêmes conditions, appels réels) :
 
-| Vérification | Résultat |
-|---|---|
-| Recherche « corbeau durée de vie captivité », un ensemble | **7 URL / 25 passages en 13,4 s** (au lieu de 0/0), `providers ['searxng', 'brightdata', 'reefapi']`, erreur nommée `… 401: Customer not found ; relais reefapi` |
-| Deuxième passe du même jour | Bright Data coupé par le quota de l'étape (10,5 s) : le relais n'a pas eu le temps d'aboutir, mais le **dernier recours LangSearch** a rendu 7 URL / 11 passages — plus de vide muet dans aucun des deux cas |
-| `trace.providers` / ligne de requête | nomment l'API qui a répondu (`… searxng engines=brave; reefapi]`) |
+| Vérification                                              | Résultat                                                                                                                                                                                                     |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Recherche « corbeau durée de vie captivité », un ensemble | **7 URL / 25 passages en 13,4 s** (au lieu de 0/0), `providers ['searxng', 'brightdata', 'reefapi']`, erreur nommée `… 401: Customer not found ; relais reefapi`                                             |
+| Deuxième passe du même jour                               | Bright Data coupé par le quota de l'étape (10,5 s) : le relais n'a pas eu le temps d'aboutir, mais le **dernier recours LangSearch** a rendu 7 URL / 11 passages — plus de vide muet dans aucun des deux cas |
+| `trace.providers` / ligne de requête                      | nomment l'API qui a répondu (`… searxng engines=brave; reefapi]`)                                                                                                                                            |
 
 Suites relancées : **395 tests** `libs/brained_search/tests` (389 avant, +6
 dans `test_reefapi.py` : relais sur panne, panne sans relais, LangSearch en
@@ -248,8 +246,7 @@ La branche locale `publication-github` a été reconstruite sur l'arbre de
 clair, §8.7) — **468 fichiers**, vérifiés sans occurrence de jeton — et elle
 **avance rapidement** sur le commit publié `12d3aae` (pas de `--force`
 nécessaire). Le push `git push github publication-github:main` a été **rejeté
-par GitHub** : `remote: Invalid username or token. Password authentication is
-not supported for Git operations` → le jeton d'`AGENTS.md` est **révoqué ou
+par GitHub** : `remote: Invalid username or token. Password authentication is not supported for Git operations` → le jeton d'`AGENTS.md` est **révoqué ou
 expiré** (ce que §8.7 recommandait), aucun autre identifiant n'existe sur la
 machine (`credential.helper` vide, pas de `~/.git-credentials`, pas de clé SSH,
 pas de `gh`). **Rien n'a donc été publié : `main` reste à `12d3aae`.** Il faut
@@ -286,26 +283,26 @@ moteur `baidu` complet : `organic_results[]` avec `title`, `link`, `snippet`,
 
 **Ce qui est ajouté.**
 
-| Couche | Ajout |
-|---|---|
-| `providers/serpapi.py` | `SerpApiBaiduProvider` : `GET https://serpapi.com/search` (`engine=baidu`, clé en paramètre — jamais journalisée, tout message d'erreur en est expurgé), `ct=2`, `rn` plafonné à 50, `pn` sur la première page (chaque page est facturée), `gpc` pour la fraîcheur, cache TTL par paramètres (négatif 300 s) |
-| `providers/blocklist.py` | `DomainBlocklist` : **une** liste, **deux** filtres — `query_suffix()` pour les opérateurs `-site:` de la requête, `blocks()` pour le rejet après parsing ; lecture d'un fichier **uBlacklist** (`site:`, `*.`, `*://*.domaine/*`, commentaires, chemins ignorés) ; `is_redirect()` pour `www.baidu.com/link` |
-| `categories.py` | `BAIDU_CATEGORIES` (les neuf catégories), `has_cjk`, `is_chinese_language`, `is_chinese_group` (langue **ou** idéogrammes : un appelant qui écrit une requête chinoise sans changer `language` est rattrapé), `is_baidu_group` (catégorie **et** ensemble chinois) |
-| `orchestrator.py` | `serpapi_provider()`, `SERPAPI_PROVIDER`, `_baidu()` (aucun relais : relayer vers Bright Data consommerait un autre compte pour un index qui n'indexe pas le chinois), `_with_chinese_group()` (§ ci-dessous) |
-| `llm2.py` | `chinese_keywords()` : mots-clés chinois à partir du brief, rejet de toute réponse sans idéogramme (une requête latine coûterait un crédit pour du hors sujet) |
-| `config.py` / `models.py` | `SERPAPI_ENABLED`, `SERPAPI_API_KEY` (lue aussi sans préfixe), `_URL`, `_ENGINE`, `_CT`, `_TIMEOUT_S` (15 s), `_MAX_RETRIES`, `BAIDU_BLOCK_DOMAINS`, `UBLACKLIST_FILES` ; options `serpapi_enabled` / `_api_key` / `_engine` / `_timeout_s` |
-| `mcp_server.py` | consigne « ADD ONE GROUP IN CHINESE » dans les **trois** outils de recherche (et l'outil de lecture `searxng_settings` : `serpapi` + `category_hint`), paramètre `serpapi_enabled`, `ADVANCED_PARAMETER_DOCS` |
+| Couche                    | Ajout                                                                                                                                                                                                                                                                                                         |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `providers/serpapi.py`    | `SerpApiBaiduProvider` : `GET https://serpapi.com/search` (`engine=baidu`, clé en paramètre — jamais journalisée, tout message d'erreur en est expurgé), `ct=2`, `rn` plafonné à 50, `pn` sur la première page (chaque page est facturée), `gpc` pour la fraîcheur, cache TTL par paramètres (négatif 300 s)  |
+| `providers/blocklist.py`  | `DomainBlocklist` : **une** liste, **deux** filtres — `query_suffix()` pour les opérateurs `-site:` de la requête, `blocks()` pour le rejet après parsing ; lecture d'un fichier **uBlacklist** (`site:`, `*.`, `*://*.domaine/*`, commentaires, chemins ignorés) ; `is_redirect()` pour `www.baidu.com/link` |
+| `categories.py`           | `BAIDU_CATEGORIES` (les neuf catégories), `has_cjk`, `is_chinese_language`, `is_chinese_group` (langue **ou** idéogrammes : un appelant qui écrit une requête chinoise sans changer `language` est rattrapé), `is_baidu_group` (catégorie **et** ensemble chinois)                                            |
+| `orchestrator.py`         | `serpapi_provider()`, `SERPAPI_PROVIDER`, `_baidu()` (aucun relais : relayer vers Bright Data consommerait un autre compte pour un index qui n'indexe pas le chinois), `_with_chinese_group()` (§ ci-dessous)                                                                                                 |
+| `llm2.py`                 | `chinese_keywords()` : mots-clés chinois à partir du brief, rejet de toute réponse sans idéogramme (une requête latine coûterait un crédit pour du hors sujet)                                                                                                                                                |
+| `config.py` / `models.py` | `SERPAPI_ENABLED`, `SERPAPI_API_KEY` (lue aussi sans préfixe), `_URL`, `_ENGINE`, `_CT`, `_TIMEOUT_S` (15 s), `_MAX_RETRIES`, `BAIDU_BLOCK_DOMAINS`, `UBLACKLIST_FILES` ; options `serpapi_enabled` / `_api_key` / `_engine` / `_timeout_s`                                                                   |
+| `mcp_server.py`           | consigne « ADD ONE GROUP IN CHINESE » dans les **trois** outils de recherche (et l'outil de lecture `searxng_settings` : `serpapi` + `category_hint`), paramètre `serpapi_enabled`, `ADVANCED_PARAMETER_DOCS`                                                                                                 |
 
 **Le routage : un seul quota par ensemble.** SerpApi ne partage pas le créneau
 de Bright Data/ReefAPI, il a le sien — mais un ensemble ne consomme jamais deux
 quotas :
 
-| Ensemble | Fournisseurs |
-|---|---|
-| ensemble **chinois** d'une des neuf catégories (le premier seulement) | SearXNG (langue `zh`) + **SerpApi/Baidu** + LangSearch si l'ensemble n'est pas le premier |
-| ensemble **latin** de ces mêmes catégories | comme avant : SearXNG, puis Bright Data/ReefAPI sur le premier ensemble (ou tous, en usage `light`), LangSearch ensuite |
-| ensemble **chinois** d'une autre catégorie (`news`, `economy`…) | comme avant : **aucun crédit Baidu** |
-| un seul appel Baidu par recherche | deux ensembles chinois n'en paient qu'un (le premier) |
+| Ensemble                                                              | Fournisseurs                                                                                                            |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| ensemble **chinois** d'une des neuf catégories (le premier seulement) | SearXNG (langue `zh`) + **SerpApi/Baidu** + LangSearch si l'ensemble n'est pas le premier                               |
+| ensemble **latin** de ces mêmes catégories                            | comme avant : SearXNG, puis Bright Data/ReefAPI sur le premier ensemble (ou tous, en usage `light`), LangSearch ensuite |
+| ensemble **chinois** d'une autre catégorie (`news`, `economy`…)       | comme avant : **aucun crédit Baidu**                                                                                    |
+| un seul appel Baidu par recherche                                     | deux ensembles chinois n'en paient qu'un (le premier)                                                                   |
 
 Dans le chemin sans groupes (l'onglet, qui envoie `keyword_sets`), il n'y a pas
 de catégorie applicative : le seul signal est la **langue demandée** (`zh` dans
@@ -332,15 +329,15 @@ les opérateurs `-site:` de la requête **et** le rejet après parsing — un mo
 ne respecte pas toujours ses propres opérateurs, 开发者搜索 réapparaît sinon à
 chaque appel. Liste de départ, mesurée sur des requêtes techniques réelles :
 
-| Domaine | Pourquoi |
-|---|---|
-| `kaifa.baidu.com` | 开发者搜索 : agrégateur, rend une page de résultats au lieu du document |
-| `csdn.net` | ferme de contenu qui recopie la documentation officielle |
-| `zhihu.com` | réponses recopiées, souvent sans source |
-| `juejin.cn` | billets recyclés, très bien référencés sur Baidu |
+| Domaine                                                  | Pourquoi                                                                                       |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `kaifa.baidu.com`                                        | 开发者搜索 : agrégateur, rend une page de résultats au lieu du document                        |
+| `csdn.net`                                               | ferme de contenu qui recopie la documentation officielle                                       |
+| `zhihu.com`                                              | réponses recopiées, souvent sans source                                                        |
+| `juejin.cn`                                              | billets recyclés, très bien référencés sur Baidu                                               |
 | `baijiahao.baidu.com`, `mbd.baidu.com`, `word.baidu.com` | les propres fermes de Baidu (百家号, fil mobile, « notes ») : première source de bruit mesurée |
-| `book118.com` | banque de PDF/DOCX payants, remonte sur toutes les requêtes |
-| `51cto.com` | même ferme de recopie que CSDN (mesuré : billet SEO recopié d'un outil de traduction) |
+| `book118.com`                                            | banque de PDF/DOCX payants, remonte sur toutes les requêtes                                    |
+| `51cto.com`                                              | même ferme de recopie que CSDN (mesuré : billet SEO recopié d'un outil de traduction)          |
 
 Plus les **redirections** `www.baidu.com/link?url=…` (page cible inconnue avant
 le rebond) et les URL sans hôte. Une liste vide désactive le filtrage ; un motif
@@ -349,14 +346,14 @@ ignoré.
 
 **Mesures réelles (clé `SERPAPI_API_KEY` de `.env`).**
 
-| Vérification | Résultat |
-|---|---|
-| `SerpApiBaiduProvider.search("量子计算 退相干")`, liste noire par défaut | 10 hits en **2,1 s** ; après extension de la liste : **6 hits en 5,1 s** (百家号, `word.baidu.com`, `book118` écartés) |
-| idem sur « 机器学习 入门 教程 » | **5 hits en 8,4 s**, 11 résultats écartés (CSDN, 51CTO, 百家号, `book118`, GitHub de spam) |
-| latence | 2 à 9,5 s selon la requête (SerpApi interroge Baidu en direct) ; un dépassement de 12 s a été observé, d'où `SERPAPI_TIMEOUT_S=15` |
-| `brained_search` (catégorie `physics`, **un seul** groupe anglais) | **41,2 s**, `providers ['searxng', 'serpapi', 'langsearch']`, sel_LLM a écrit trois requêtes chinoises (`超导量子比特 退相干机制`…), **11 résultats pollués écartés**, 6 passages, synthèse produite |
-| `fast_search` (groupes `en` + `zh-Hans`, catégorie `coding`) | **13,7 s**, `providers ['searxng', 'serpapi']`, sources chinoises retenues (`osgeo.cn`, `segmentfault`, `cnblogs`), aucun `partial_error` côté SerpApi |
-| `fast_search` rejoué (autre requête) | **14,3 s**, `['searxng', 'serpapi']`, ligne de trace du groupe chinois finissant par `; langsearch; serpapi` — le canal est nommé, et les pages retenues sont chinoises (`cloud.tencent.com`, `cnblogs`, `jb51.net`) |
+| Vérification                                                             | Résultat                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SerpApiBaiduProvider.search("量子计算 退相干")`, liste noire par défaut | 10 hits en **2,1 s** ; après extension de la liste : **6 hits en 5,1 s** (百家号, `word.baidu.com`, `book118` écartés)                                                                                               |
+| idem sur « 机器学习 入门 教程 »                                          | **5 hits en 8,4 s**, 11 résultats écartés (CSDN, 51CTO, 百家号, `book118`, GitHub de spam)                                                                                                                           |
+| latence                                                                  | 2 à 9,5 s selon la requête (SerpApi interroge Baidu en direct) ; un dépassement de 12 s a été observé, d'où `SERPAPI_TIMEOUT_S=15`                                                                                   |
+| `brained_search` (catégorie `physics`, **un seul** groupe anglais)       | **41,2 s**, `providers ['searxng', 'serpapi', 'langsearch']`, sel_LLM a écrit trois requêtes chinoises (`超导量子比特 退相干机制`…), **11 résultats pollués écartés**, 6 passages, synthèse produite                 |
+| `fast_search` (groupes `en` + `zh-Hans`, catégorie `coding`)             | **13,7 s**, `providers ['searxng', 'serpapi']`, sources chinoises retenues (`osgeo.cn`, `segmentfault`, `cnblogs`), aucun `partial_error` côté SerpApi                                                               |
+| `fast_search` rejoué (autre requête)                                     | **14,3 s**, `['searxng', 'serpapi']`, ligne de trace du groupe chinois finissant par `; langsearch; serpapi` — le canal est nommé, et les pages retenues sont chinoises (`cloud.tencent.com`, `cnblogs`, `jb51.net`) |
 
 **Ce qui n'est pas fait, et pourquoi.**
 
@@ -415,28 +412,28 @@ tu peux mettre Decodo pour chercher sur Google américain en anglais. »
 Le routage ne change donc pas de **forme** — un ensemble de mots-clés, un appel
 payant, un seul fournisseur par créneau — seulement de **titulaires** :
 
-| Ensemble de mots-clés | Créneau payant | Secours |
-|---|---|---|
-| 1er ensemble (langue de la requête) | **Decodo** `gl=US`, `locale=en` | ReefAPI (relais sur panne) |
-| ensemble **chinois** d'une catégorie de `BAIDU_CATEGORIES` | **Bright Data** → Baidu | aucun (pas d'autre index chinois) |
-| 2ᵉ ensemble et suivants | LangSearch (pas de quota) | — |
-| SerpApi (moteur `baidu`) | **aucun** : conservé, hors routage | — |
+| Ensemble de mots-clés                                      | Créneau payant                     | Secours                           |
+| ---------------------------------------------------------- | ---------------------------------- | --------------------------------- |
+| 1er ensemble (langue de la requête)                        | **Decodo** `gl=US`, `locale=en`    | ReefAPI (relais sur panne)        |
+| ensemble **chinois** d'une catégorie de `BAIDU_CATEGORIES` | **Bright Data** → Baidu            | aucun (pas d'autre index chinois) |
+| 2ᵉ ensemble et suivants                                    | LangSearch (pas de quota)          | —                                 |
+| SerpApi (moteur `baidu`)                                   | **aucun** : conservé, hors routage | —                                 |
 
 **Ce qui change, par couche.**
 
-| Fichier | Changement |
-|---|---|
-| `providers/brightdata.py` | **réécrit** : `POST /request` avec `{"zone", "url": baidu_url(query), "format": "raw"}` ; parseur maison du HTML Baidu (`div.result` / `div.c-container`, `h3` = titre, attribut **`mu`** = URL réelle, extrait `*abstract*` sinon texte du bloc) ; tout le code Google/Bing/Yandex (`hl`, `gl`, `uule`, `tbs`, `tbm`, `parsed_light`) est supprimé, pas laissé en place |
-| `providers/decodo.py` | **nouveau** : `POST https://data.decodo.com/v1/search`, `Authorization: Bearer`, corps `{query, gl, locale, page}` ; `original_link` prioritaire sur `link`, rebonds `google.com/goto`/`/url` rejetés ; `status: faulted` → `RuntimeError` ; cache TTL |
-| `providers/base.py` | `primary_language()` et `country_of()` (ex-`brightdata`) déménagent ici : ReefAPI et Decodo en dépendent |
-| `config.py` | `decodo_enabled` / `_api_key` (`DECODO_API_KEY` **ou** `DECODO`) / `_url` / `_gl` / `_locale` / `_uule` / `_timeout_s` / `_max_retries` ; `brightdata_engine` / `_country` / `_location` / `_data_format` **supprimés** ; `brightdata_timeout_s` 8 → **20 s** ; `serpapi_enabled` par défaut **False** ; `DECODO` et `DECODO_API_KEY` dans `_SHARED_ENV_NAMES` |
-| `categories.py` | `BAIDU_CATEGORIES`, `has_cjk`, `is_chinese_language`, `is_chinese_group`, `is_baidu_group` ; `dispatch()` et `trace()` rendent `paid="decodo"` par défaut |
-| `orchestrator.py` | `PAID_PROVIDER_NAMES = ("decodo", "reefapi")`, `BAIDU_PROVIDER = "brightdata"` (ex-`SERPAPI_PROVIDER`), `decodo_provider()` (nouveau), `brightdata_provider()` = canal Baidu (liste noire, zone), chaîne du créneau `[decodo, reefapi]` ; `serpapi_provider()` subsiste mais **n'est plus appelé** ; `located` vient de `decodo_uule` |
-| `mcp_server.py` | `decodo_enabled` dans les trois outils de recherche et dans `_request_options` ; `_decodo_status` (nouveau), `_brightdata_status` (canal chinois), `_serpapi_status` (« hors routage ») ; `searxng_settings` expose `decodo`, `reefapi`, `brightdata`, `serpapi` ; docstrings « ADD ONE GROUP IN CHINESE » réécrites en « the Bright Data SERP API answers it from Baidu » |
-| `pages/brained_search.py` (onglet) | **accordéon « Decodo search API (quota) »** ajouté (activation, clé masquée, délai) et câblé jusqu'à `SearchOptions` ; l'accordéon Bright Data devient « Bright Data SERP API (quota) — Baidu » (canal chinois, ce que le filtre écarte, ~850 Ko) ; ReefAPI est présenté comme le **relais** de Decodo ; les avertissements de clé manquante suivent (Decodo → premier ensemble, Bright Data → ensemble chinois) |
-| `config.py` (`DEFAULT_BLOCKED_DOMAINS`) | `recommend_list.baidu.com` et `top.baidu.com` ajoutés : mesurés en tête de SERP réel, ce sont les créneaux de recommandation et de tendances de Baidu, jamais une source |
-| `tests/` | `test_brightdata.py` **réécrit** (27 tests : payload Baidu, `mu`, pollution dont les deux créneaux internes, erreurs, cache, routage), `test_decodo.py` **nouveau** (11 tests), `test_serpapi.py` réduit au fournisseur + `SerpApiIsNotWiredTests` (17), `test_reefapi.py` / `test_quota_mode.py` / `test_web_categories.py` basculés de `brightdata` à `decodo` |
-| `.env.example`, `libs/brained_search/README.md` | sections Bright Data/Decodo/SerpApi réécrites, `BRAINED_BRIGHTDATA_ENGINE`/`_COUNTRY`/`_LOCATION`/`_DATA_FORMAT` retirés, `DECODO`/`DECODO_API_KEY` documentés, `BRAINED_SERPAPI_ENABLED=false` |
+| Fichier                                         | Changement                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `providers/brightdata.py`                       | **réécrit** : `POST /request` avec `{"zone", "url": baidu_url(query), "format": "raw"}` ; parseur maison du HTML Baidu (`div.result` / `div.c-container`, `h3` = titre, attribut **`mu`** = URL réelle, extrait `*abstract*` sinon texte du bloc) ; tout le code Google/Bing/Yandex (`hl`, `gl`, `uule`, `tbs`, `tbm`, `parsed_light`) est supprimé, pas laissé en place                                         |
+| `providers/decodo.py`                           | **nouveau** : `POST https://data.decodo.com/v1/search`, `Authorization: Bearer`, corps `{query, gl, locale, page}` ; `original_link` prioritaire sur `link`, rebonds `google.com/goto`/`/url` rejetés ; `status: faulted` → `RuntimeError` ; cache TTL                                                                                                                                                           |
+| `providers/base.py`                             | `primary_language()` et `country_of()` (ex-`brightdata`) déménagent ici : ReefAPI et Decodo en dépendent                                                                                                                                                                                                                                                                                                         |
+| `config.py`                                     | `decodo_enabled` / `_api_key` (`DECODO_API_KEY` **ou** `DECODO`) / `_url` / `_gl` / `_locale` / `_uule` / `_timeout_s` / `_max_retries` ; `brightdata_engine` / `_country` / `_location` / `_data_format` **supprimés** ; `brightdata_timeout_s` 8 → **20 s** ; `serpapi_enabled` par défaut **False** ; `DECODO` et `DECODO_API_KEY` dans `_SHARED_ENV_NAMES`                                                   |
+| `categories.py`                                 | `BAIDU_CATEGORIES`, `has_cjk`, `is_chinese_language`, `is_chinese_group`, `is_baidu_group` ; `dispatch()` et `trace()` rendent `paid="decodo"` par défaut                                                                                                                                                                                                                                                        |
+| `orchestrator.py`                               | `PAID_PROVIDER_NAMES = ("decodo", "reefapi")`, `BAIDU_PROVIDER = "brightdata"` (ex-`SERPAPI_PROVIDER`), `decodo_provider()` (nouveau), `brightdata_provider()` = canal Baidu (liste noire, zone), chaîne du créneau `[decodo, reefapi]` ; `serpapi_provider()` subsiste mais **n'est plus appelé** ; `located` vient de `decodo_uule`                                                                            |
+| `mcp_server.py`                                 | `decodo_enabled` dans les trois outils de recherche et dans `_request_options` ; `_decodo_status` (nouveau), `_brightdata_status` (canal chinois), `_serpapi_status` (« hors routage ») ; `searxng_settings` expose `decodo`, `reefapi`, `brightdata`, `serpapi` ; docstrings « ADD ONE GROUP IN CHINESE » réécrites en « the Bright Data SERP API answers it from Baidu »                                       |
+| `pages/brained_search.py` (onglet)              | **accordéon « Decodo search API (quota) »** ajouté (activation, clé masquée, délai) et câblé jusqu'à `SearchOptions` ; l'accordéon Bright Data devient « Bright Data SERP API (quota) — Baidu » (canal chinois, ce que le filtre écarte, ~850 Ko) ; ReefAPI est présenté comme le **relais** de Decodo ; les avertissements de clé manquante suivent (Decodo → premier ensemble, Bright Data → ensemble chinois) |
+| `config.py` (`DEFAULT_BLOCKED_DOMAINS`)         | `recommend_list.baidu.com` et `top.baidu.com` ajoutés : mesurés en tête de SERP réel, ce sont les créneaux de recommandation et de tendances de Baidu, jamais une source                                                                                                                                                                                                                                         |
+| `tests/`                                        | `test_brightdata.py` **réécrit** (27 tests : payload Baidu, `mu`, pollution dont les deux créneaux internes, erreurs, cache, routage), `test_decodo.py` **nouveau** (11 tests), `test_serpapi.py` réduit au fournisseur + `SerpApiIsNotWiredTests` (17), `test_reefapi.py` / `test_quota_mode.py` / `test_web_categories.py` basculés de `brightdata` à `decodo`                                                 |
+| `.env.example`, `libs/brained_search/README.md` | sections Bright Data/Decodo/SerpApi réécrites, `BRAINED_BRIGHTDATA_ENGINE`/`_COUNTRY`/`_LOCATION`/`_DATA_FORMAT` retirés, `DECODO`/`DECODO_API_KEY` documentés, `BRAINED_SERPAPI_ENABLED=false`                                                                                                                                                                                                                  |
 
 **Pourquoi un parseur maison plutôt que du JSON.** La zone SERP de Bright Data
 rend du HTML pour Baidu et n'expose pas de JSON parsé pour ce moteur. Le contrat
@@ -456,17 +453,17 @@ Le parseur retient 12 blocs `mu` sur une page réelle et écarte les blocs sans
    les deux premiers résultats étaient `28616.recommend_list.baidu.com` et
    `top.baidu.com/board` : des panneaux de recommandation et de tendances, pas
    des documents. Ils rejoignent la liste noire (le site est rejeté après
-   parsing *et* exclu par `-site:` dans la requête).
+   parsing _et_ exclu par `-site:` dans la requête).
 
 **Mesures réelles (clés de `.env`, 2026-12-04).**
 
-| Vérification | Résultat |
-|---|---|
-| Bright Data seul, `RAG 检索增强生成` | 12 blocs `mu`, **10 résultats retenus**, 1 écarté, 909 230 octets, ~5 s |
-| Bright Data seul, `向量数据库 评测` / `quantum error correction 纠错` | 4 résultats / 8 écartés en 4,4 s ; 7 résultats / 5 écartés en 3,9 s |
-| Decodo seul, `vector database benchmark 2025` | **7 résultats**, `gl=US`, `locale=en`, `original_link` utilisé (aucun rebond `google.com/goto`) |
-| e2e `brained_search` (1 ensemble `en` + 1 ensemble `zh-Hans`, catégorie `it`) | `providers ['searxng', 'decodo', 'brightdata']`, **8 passages** (aws/ibm/nvidia/wikipedia + `baike.baidu.com` et `learn.microsoft.com/zh-cn`), **aucune erreur partielle** |
-| `searxng_settings` (MCP, appel réel) | `decodo` configuré (`gl=US`, `locale=en`, relais `reefapi`), `brightdata` configuré (`zone serp_api1`, moteur `baidu`, 9 catégories), `serpapi` `enabled=false` « hors routage » |
+| Vérification                                                                  | Résultat                                                                                                                                                                         |
+| ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Bright Data seul, `RAG 检索增强生成`                                          | 12 blocs `mu`, **10 résultats retenus**, 1 écarté, 909 230 octets, ~5 s                                                                                                          |
+| Bright Data seul, `向量数据库 评测` / `quantum error correction 纠错`         | 4 résultats / 8 écartés en 4,4 s ; 7 résultats / 5 écartés en 3,9 s                                                                                                              |
+| Decodo seul, `vector database benchmark 2025`                                 | **7 résultats**, `gl=US`, `locale=en`, `original_link` utilisé (aucun rebond `google.com/goto`)                                                                                  |
+| e2e `brained_search` (1 ensemble `en` + 1 ensemble `zh-Hans`, catégorie `it`) | `providers ['searxng', 'decodo', 'brightdata']`, **8 passages** (aws/ibm/nvidia/wikipedia + `baike.baidu.com` et `learn.microsoft.com/zh-cn`), **aucune erreur partielle**       |
+| `searxng_settings` (MCP, appel réel)                                          | `decodo` configuré (`gl=US`, `locale=en`, relais `reefapi`), `brightdata` configuré (`zone serp_api1`, moteur `baidu`, 9 catégories), `serpapi` `enabled=false` « hors routage » |
 
 **Décisions assumées.**
 

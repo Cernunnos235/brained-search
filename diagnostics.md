@@ -6,15 +6,15 @@ la vérification exécutée. Rien ici n'est nécessaire pour comprendre le
 fonctionnement courant — c'est la mémoire technique du dépôt, pas sa
 documentation d'usage. Les numéros de section sont ceux de `1.md`.
 
-| § | Sujet | État |
-|---|---|---|
-| §4.9 | l'étiquette fournisseur ne franchit jamais une requête HTTP | règle en vigueur |
-| §4.10 | audit des cinq défauts de la recherche Web | corrigés |
-| §4.13 | pourquoi `fast_search` dépassait 30 s | corrigé, une réserve |
-| §4.15 | les moteurs en échec sont nommés dans la réponse | corrigé |
-| §4.16 | un hit déjà reçu survit à la coupure de l'étape | corrigé, une limite |
-| §4.17 | le compteur d'API facturées, et pourquoi il a disparu | retiré |
-| §8.1 | les neuf défauts corrigés de la liste d'améliorations | corrigés |
+| §     | Sujet                                                       | État                 |
+| ----- | ----------------------------------------------------------- | -------------------- |
+| §4.9  | l'étiquette fournisseur ne franchit jamais une requête HTTP | règle en vigueur     |
+| §4.10 | audit des cinq défauts de la recherche Web                  | corrigés             |
+| §4.13 | pourquoi `fast_search` dépassait 30 s                       | corrigé, une réserve |
+| §4.15 | les moteurs en échec sont nommés dans la réponse            | corrigé              |
+| §4.16 | un hit déjà reçu survit à la coupure de l'étape             | corrigé, une limite  |
+| §4.17 | le compteur d'API facturées, et pourquoi il a disparu       | retiré               |
+| §8.1  | les neuf défauts corrigés de la liste d'améliorations       | corrigés             |
 
 Retour : [`1.md`](1.md) · [`fournisseurs-web.md`](fournisseurs-web.md) ·
 [`mcp.md`](mcp.md) · [`publication.md`](publication.md)
@@ -26,13 +26,13 @@ Retour : [`1.md`](1.md) · [`fournisseurs-web.md`](fournisseurs-web.md) ·
 Les menus de l'interface affichent chaque entrée du pool sous un nom préfixé de
 2–3 lettres identifiant le fournisseur (`or-` OpenRouter, `lgw-` LLM Gateway,
 `oc-` Ollama Cloud, `oai-` OpenAI…). Ce préfixe est une **étiquette
-d'affichage** construite par `flowsettings._p()` — mais il est stocké *dans la
-clé* du pool, d'où deux confusions possibles :
+d'affichage** construite par `flowsettings._p()` — mais il est stocké _dans la
+clé_ du pool, d'où deux confusions possibles :
 
-| Nom | Rôle | Qui le consomme |
-|---|---|---|
+| Nom                              | Rôle                          | Qui le consomme             |
+| -------------------------------- | ----------------------------- | --------------------------- |
 | `or-particle-ai/particle-1:free` | clé du pool + libellé de menu | `llms.get(name)`, menus GUI |
-| `particle-ai/particle-1:free` | **nom réel du modèle** | l'API du fournisseur |
+| `particle-ai/particle-1:free`    | **nom réel du modèle**        | l'API du fournisseur        |
 
 La règle appliquée depuis la correction : **l'étiquette ne franchit jamais une
 requête HTTP**. Elle est retirée au dernier moment par
@@ -50,7 +50,7 @@ trouve désormais l'entrée `or-…` quand un client demande le modèle nu `baid
 Corollaire côté comportement : la chaîne OpenRouter du rôle est maintenant
 **toujours** ajoutée en dernier recours de `_llm_callable` (les doublons de
 modèle étant écartés), conformément à ce que sa docstring annonçait déjà. Avant,
-elle n'était utilisée que si le pool ne résolvait *rien* : un slug mort présent
+elle n'était utilisée que si le pool ne résolvait _rien_ : un slug mort présent
 dans le pool (`particle-ai/particle-1:free`) suffisait à rendre la synthèse vide
 alors que des modèles valides étaient configurés.
 
@@ -62,13 +62,13 @@ Cinq défauts avaient été signalés sur la recherche Web. Tous sont **déjà
 corrigés** dans l'arbre de travail ; cette passe n'a modifié aucun fichier de
 code, seulement relu et exécuté les tests correspondants.
 
-| # | Défaut signalé | État | Où c'est traité |
-|---|---|---|---|
-| 1 | sel_LLM peut faire tomber le Web à zéro page (`valid_urls` vidait la sélection ; URL normalisées perdues) | **corrigé** | `llm2.py:308-318` (`_url_keys` : deux clés, URL normalisée + forme schéma/`www`/slash libres), `llm2.py:443-491` (`reconcile_urls` : une URL seulement normalisée n'est plus perdue, une URL inconnue est écartée avec sa raison), `llm2.py:555-566` (complément par `rule_based_select` quand il reste moins de `k` URL exploitables, `used_fallback=True`) |
-| 2 | La première requête prenait presque toute la place (`all_hits` bout à bout) | **corrigé** | `orchestrator.py:670-695` (`_run_web`) et `:543-560` (`_run_grouped_web`) : fusion **RRF pondérée** des classements par requête (`fusion.py:24-54`, poids 1,0 requête demandée / 0,7 variante, `VARIANT_WEIGHT` `orchestrator.py:78`) avant dédup d'URL ; une URL trouvée par plusieurs requêtes ou moteurs cumule donc les contributions |
-| 3 | Les expressions de plusieurs mots étaient cassées (découpage sur les espaces, dépassement de `MAX_TERMS_PER_SET`) | **corrigé** | `pages/brained_search.py:119-143` (`_split_expressions` : virgules seules, expressions entre guillemets respectées), `:145-169` (`parse_keyword_sets` : au-delà de 8 termes, **troncature + avertissement**, plus d'échec de validation) |
-| 4 | Les variantes sel_LLM utilisaient `after:`/`before:`/`filetype:`/`inurl:` | **corrigé** | `llm2.py:578-596` (prompt : synonymes, traductions FR/EN, au plus un `site:`), `llm2.py:597-610` (`_UNSUPPORTED_OPERATORS` + `clean_variant` : opérateurs retirés à la sortie du modèle, variante réduite à rien = écartée) ; fraîcheur transmise par `time_range` (`providers/searxng.py:463-464`) ; même consigne dans `planner.py:121-122` et pour les requêtes de comblement (`llm2.py:661-667`) |
-| 5 | Cache : TTL insensible à la fraîcheur, moteurs suspendus dans la clé, réponses vides jamais mises en cache | **corrigé** | `providers/searxng.py:43-48` + `:330-334` (`_cache_ttl` borné par `_FRESHNESS_TTL_S` : jour 900 s, semaine 1 h, mois 3 h, année 6 h), `:472-481` (l'état des moteurs suspendus n'est **plus** dans la clé), `:50-53` et `:536-543` (cache négatif court, 300 s, sur réponse vide), `cache.py:178-192` (`TTLCache.set` accepte un TTL par entrée) |
+| #   | Défaut signalé                                                                                                    | État        | Où c'est traité                                                                                                                                                                                                                                                                                                                                                                                      |
+| --- | ----------------------------------------------------------------------------------------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | sel_LLM peut faire tomber le Web à zéro page (`valid_urls` vidait la sélection ; URL normalisées perdues)         | **corrigé** | `llm2.py:308-318` (`_url_keys` : deux clés, URL normalisée + forme schéma/`www`/slash libres), `llm2.py:443-491` (`reconcile_urls` : une URL seulement normalisée n'est plus perdue, une URL inconnue est écartée avec sa raison), `llm2.py:555-566` (complément par `rule_based_select` quand il reste moins de `k` URL exploitables, `used_fallback=True`)                                         |
+| 2   | La première requête prenait presque toute la place (`all_hits` bout à bout)                                       | **corrigé** | `orchestrator.py:670-695` (`_run_web`) et `:543-560` (`_run_grouped_web`) : fusion **RRF pondérée** des classements par requête (`fusion.py:24-54`, poids 1,0 requête demandée / 0,7 variante, `VARIANT_WEIGHT` `orchestrator.py:78`) avant dédup d'URL ; une URL trouvée par plusieurs requêtes ou moteurs cumule donc les contributions                                                            |
+| 3   | Les expressions de plusieurs mots étaient cassées (découpage sur les espaces, dépassement de `MAX_TERMS_PER_SET`) | **corrigé** | `pages/brained_search.py:119-143` (`_split_expressions` : virgules seules, expressions entre guillemets respectées), `:145-169` (`parse_keyword_sets` : au-delà de 8 termes, **troncature + avertissement**, plus d'échec de validation)                                                                                                                                                             |
+| 4   | Les variantes sel_LLM utilisaient `after:`/`before:`/`filetype:`/`inurl:`                                         | **corrigé** | `llm2.py:578-596` (prompt : synonymes, traductions FR/EN, au plus un `site:`), `llm2.py:597-610` (`_UNSUPPORTED_OPERATORS` + `clean_variant` : opérateurs retirés à la sortie du modèle, variante réduite à rien = écartée) ; fraîcheur transmise par `time_range` (`providers/searxng.py:463-464`) ; même consigne dans `planner.py:121-122` et pour les requêtes de comblement (`llm2.py:661-667`) |
+| 5   | Cache : TTL insensible à la fraîcheur, moteurs suspendus dans la clé, réponses vides jamais mises en cache        | **corrigé** | `providers/searxng.py:43-48` + `:330-334` (`_cache_ttl` borné par `_FRESHNESS_TTL_S` : jour 900 s, semaine 1 h, mois 3 h, année 6 h), `:472-481` (l'état des moteurs suspendus n'est **plus** dans la clé), `:50-53` et `:536-543` (cache négatif court, 300 s, sur réponse vide), `cache.py:178-192` (`TTLCache.set` accepte un TTL par entrée)                                                     |
 
 Précision sur le point 3 : le découpage ne casse plus les expressions, mais
 `SearchRequest.queries()` (`models.py:329-340`) ne les met **plus** entre
@@ -103,7 +103,7 @@ deadline 25 s) :
    `scrape.py` résolvait les hôtes par `asyncio.to_thread(resolve_public_ips, …)`,
    donc dans le pool **par défaut** de la boucle. `asyncio.run()` appelle
    `loop.shutdown_default_executor()`, qui **joint** ces threads : une résolution
-   encore en vol à l'échéance ajoutait son délai *après* la deadline. Une
+   encore en vol à l'échéance ajoutait son délai _après_ la deadline. Une
    recherche déclenche 8 à 15 résolutions (une par page et par redirection, plus
    robots.txt) sur un `_DNS_POOL` de 4 fils, chacune bornée à
    `BRAINED_DNS_TIMEOUT_S` (5 s) : de quoi dépasser 18 s de plus.
@@ -145,8 +145,7 @@ deadline 25 s) :
 **Ce qui reste (constaté le 2026-12-02, `fast_search` en production).** Les
 quatre causes ci-dessus sont bien corrigées : sur 3 recherches réelles, l'outil
 rend en 16,1 s / 16,5 s / 16,1 s (deadline 29 s), avec 21 et 19 passages, et un
-cas d'échec explicite — `deadline_s=12` → `étape interrompue à l'échéance
-(12 s)`, 0 passage, réponse honnête. Une réserve subsiste sur la **granularité**
+cas d'échec explicite — `deadline_s=12` → `étape interrompue à l'échéance (12 s)`, 0 passage, réponse honnête. Une réserve subsiste sur la **granularité**
 de la coupure : quand l'étape `search` est coupée à son quota, les hits déjà
 reçus par la tâche sont abandonnés (`orchestrator._retrieve` rend `[]` pour la
 branche `web`), donc la présélection et le scraping ne reçoivent rien et la
@@ -164,23 +163,23 @@ même chiffre sert de budget par défaut à l'outil MCP
 (`DEFAULT_MCP_DEADLINE_S`, `BRAINED_MCP_DEADLINE_S`), et c'est la valeur du
 curseur de l'onglet « Unified search » quand le profil `fast_search` est choisi.
 
-| Étape | Avant (`fast`, deadline 25 s) | Après (`fast`, deadline 29 s) |
-|---|---|---|
-| recherche Web (une requête, tous fournisseurs) | temps restant | **10,5 s** |
-| présélection sel_LLM | `LLM2_TIMEOUT_S` + 45 s par repli, borné au restant | **7,5 s** |
-| scraping (une vague + réserve) | `PAGE_TIMEOUT_S` × 2 vagues | **10 s** partagés |
-| RAG (en parallèle du Web) | temps restant | temps restant (conservé si le Web est coupé) |
-| toute étape coupée | tout perdu | ce qui est terminé est rendu, l'erreur dit pourquoi |
+| Étape                                          | Avant (`fast`, deadline 25 s)                       | Après (`fast`, deadline 29 s)                       |
+| ---------------------------------------------- | --------------------------------------------------- | --------------------------------------------------- |
+| recherche Web (une requête, tous fournisseurs) | temps restant                                       | **10,5 s**                                          |
+| présélection sel_LLM                           | `LLM2_TIMEOUT_S` + 45 s par repli, borné au restant | **7,5 s**                                           |
+| scraping (une vague + réserve)                 | `PAGE_TIMEOUT_S` × 2 vagues                         | **10 s** partagés                                   |
+| RAG (en parallèle du Web)                      | temps restant                                       | temps restant (conservé si le Web est coupé)        |
+| toute étape coupée                             | tout perdu                                          | ce qui est terminé est rendu, l'erreur dit pourquoi |
 
 Mesures après correctif, sur l'**appel MCP complet** (`mcp_local.call_tool` :
 `asyncio.run`, serveur FastMCP, orchestrateur, sérialisation) :
 
-| Scénario simulé | Durée de l'appel |
-|---|---|
-| nominal (recherche 2 s, pages 1 s) | **3,0 s** |
-| pages à 14 s (au-delà du quota de 10 s) | **12,0 s** (0 passage, erreurs nommées) |
-| recherche à 20 s (au-delà du quota de 10,5 s) | **10,5 s** (erreur nommée) |
-| pages 3 s + résolution DNS de 30 s encore en vol | **5,0 s** |
+| Scénario simulé                                                                 | Durée de l'appel                        |
+| ------------------------------------------------------------------------------- | --------------------------------------- |
+| nominal (recherche 2 s, pages 1 s)                                              | **3,0 s**                               |
+| pages à 14 s (au-delà du quota de 10 s)                                         | **12,0 s** (0 passage, erreurs nommées) |
+| recherche à 20 s (au-delà du quota de 10,5 s)                                   | **10,5 s** (erreur nommée)              |
+| pages 3 s + résolution DNS de 30 s encore en vol                                | **5,0 s**                               |
 | les trois étapes à leur quota (recherche 10 s, présélection muette, pages 20 s) | **27,6 s** (0 passage, erreurs nommées) |
 
 Vérification exécutée : `libs/brained_search/tests/test_fast_budget.py`
@@ -217,12 +216,12 @@ ne distinguait « aucun résultat sur ce sujet » de « moteur indisponible ».
 Chaîne de la correction (le contrat `SearchProvider.search() -> list[SearchHit]`
 ne change pas) :
 
-| Couche | Ajout |
-|---|---|
-| `providers/base.py` | `EngineReport` (`requested`, `failed` = couples **(moteur, raison)**, `all_failed`, `describe()`, `as_dicts()`) |
-| `providers/searxng.py` | `_unresponsive()` conserve désormais la **raison** ; `last_engine_report` publié après chaque recherche (réinitialisé avant l'appel et sur un résultat servi par le cache) |
-| `models.py` | `Trace.engines_failed` : `[{"engine", "reason", "query"}]` |
-| `orchestrator.py` | `_report_failed_engines()` verse les échecs dans la trace ; si **tous** les moteurs demandés ont échoué **et** qu'aucun hit n'est revenu, une `PartialError(stage="web_search")` nomme la cause |
+| Couche                 | Ajout                                                                                                                                                                                           |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `providers/base.py`    | `EngineReport` (`requested`, `failed` = couples **(moteur, raison)**, `all_failed`, `describe()`, `as_dicts()`)                                                                                 |
+| `providers/searxng.py` | `_unresponsive()` conserve désormais la **raison** ; `last_engine_report` publié après chaque recherche (réinitialisé avant l'appel et sur un résultat servi par le cache)                      |
+| `models.py`            | `Trace.engines_failed` : `[{"engine", "reason", "query"}]`                                                                                                                                      |
+| `orchestrator.py`      | `_report_failed_engines()` verse les échecs dans la trace ; si **tous** les moteurs demandés ont échoué **et** qu'aucun hit n'est revenu, une `PartialError(stage="web_search")` nomme la cause |
 
 Vérifié en conditions réelles (instance `127.0.0.1:8888`) :
 
@@ -261,6 +260,7 @@ rapport du fournisseur, absence de rapport périmé sur cache, versement dans
 `test_unresponsive_engines_are_suspended` est passé au format (moteur, raison).
 
 ---
+
 ## 4.16 Option A : un hit déjà reçu survit à la coupure de l'étape
 
 Jusqu'ici, quand le quota de l'étape `search` expirait, `asyncio.wait` annulait
@@ -273,12 +273,12 @@ pour seul motif « étape interrompue »).
 `SearchProvider.search() -> list[SearchHit]` reste inchangé (option A) ; le
 partiel voyage à côté, comme `EngineReport` en §4.15.
 
-| Couche | Ajout |
-|---|---|
+| Couche                 | Ajout                                                                                                                                                                                                     |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `providers/searxng.py` | `_partial_hits` : tampon publié **au fil de l'eau** (une entrée par langue dès qu'elle répond) ; `last_partial_hits` en lecture ; `_collect_hits()` factorisé (déduplication, URL inutilisables écartées) |
-| `orchestrator.py` | `_partial_hits_of(provider)` lit le tampon ; aux coupures, les hits récupérés reçoivent `partial=True` ; `PartialSearchTimeout(TimeoutError)` transporte `hits` sur le chemin `wait_for` |
-| `orchestrator.py` | fusion RRF : un hit partiel **ne peut pas déloger** un hit d'une recherche menée à son terme (`PARTIAL_HIT_WEIGHT = 0.3`, classement séparé) |
-| `PartialError` | le motif dit combien de résultats survivent : « recherche interrompue après 10,5 s **(5 résultat(s) conservé(s))** » |
+| `orchestrator.py`      | `_partial_hits_of(provider)` lit le tampon ; aux coupures, les hits récupérés reçoivent `partial=True` ; `PartialSearchTimeout(TimeoutError)` transporte `hits` sur le chemin `wait_for`                  |
+| `orchestrator.py`      | fusion RRF : un hit partiel **ne peut pas déloger** un hit d'une recherche menée à son terme (`PARTIAL_HIT_WEIGHT = 0.3`, classement séparé)                                                              |
+| `PartialError`         | le motif dit combien de résultats survivent : « recherche interrompue après 10,5 s **(5 résultat(s) conservé(s))** »                                                                                      |
 
 Deux points d'implémentation qui comptent :
 
@@ -320,8 +320,7 @@ classement d'un hit partiel derrière un hit complet.
 
 Cette section décrivait un **compteur mensuel local** (`brained_search/budget.py`,
 `ApiBudget` : table `api_usage(provider, month, used)`, réservation atomique
-avant l'appel, `refund()` sur échec, plafond lissé par `budget × fraction du
-mois + marge` selon un score d'utilité 1/2/3).
+avant l'appel, `refund()` sur échec, plafond lissé par `budget × fraction du mois + marge` selon un score d'utilité 1/2/3).
 
 **Il n'existe plus** (voir §4.24) : module supprimé, et avec lui
 `config.budget_factory` / `config.budget_for`, `BRAINED_<FOURNISSEUR>_MONTHLY_BUDGET`
@@ -367,14 +366,13 @@ après les 75 s entières — soit 44 s perdus entre la fin du Web et l'échéan
    **`max_retries=6`** (boucle de retry du client gRPC, backoff exponentiel
    jusqu'à 60 s). Mesuré : l'appel est **bloqué > 40 s** sans timeout, et
    **encore bloqué > 40 s avec `timeout=20` seul** — parce que `timeout` borne
-   *chaque tentative HTTP*, jamais la boucle de reprises. Avec
+   _chaque tentative HTTP_, jamais la boucle de reprises. Avec
    `max_retries=0` : la main est rendue en **6,2 s**. La pile d'appels au moment
-   du blocage (faulthandler) le confirme : `google.api_core.retry.retry_unary.
-   retry_target` → `grpc._channel._blocking`.
+   du blocage (faulthandler) le confirme : `google.api_core.retry.retry_unary. retry_target` → `grpc._channel._blocking`.
 3. **La cascade ne peut pas tuer un thread.** `LLMCascade` borne chaque
    tentative par `asyncio.wait_for` (`cascade.py:122`), mais un modèle
    **synchrone** du pool tourne dans `LLM_POOL` via `run_in_executor` : à
-   l'expiration, la tentative est *abandonnée*, le thread **continue**. À 4
+   l'expiration, la tentative est _abandonnée_, le thread **continue**. À 4
    threads dans le pool, quelques recherches suffisent à le saturer.
 
 **Correctif** (`libs/kotaemon/kotaemon/llms/chats/langchain_based.py`) : un
@@ -382,14 +380,14 @@ helper `_attempt_timeout_s()` lit `LLM_ATTEMPT_TIMEOUT_S` (45 s, même valeur
 que la cascade — **sans importer** `brained_search`, kotaemon devant rester
 indépendant de lui) et chaque wrapper du pool passe deux bornes à son client :
 un **délai par tentative** et **zéro reprise interne** (la cascade retente
-déjà, avec un *autre modèle*, ce qui vaut mieux que retenter le même).
+déjà, avec un _autre modèle_, ce qui vaut mieux que retenter le même).
 
-| Wrapper | Champ de délai lu par le client | Reprises internes |
-|---|---|---|
-| `LCGeminiChat` | `timeout` | `max_retries` (défaut 6 → 0) |
-| `LCAnthropicChat` | **`default_request_timeout`** — pas `timeout`, qui partirait dans `**params` et serait ignoré | `max_retries` (défaut 2 → 0) |
-| `LCCohereChat` | `timeout_seconds` | aucune (le client n'en a pas) |
-| `LCOllamaChat` | **aucun** : `ChatOllama` n'expose pas de délai, un serveur local bloqué ne peut pas être borné côté client | aucune |
+| Wrapper           | Champ de délai lu par le client                                                                            | Reprises internes             |
+| ----------------- | ---------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| `LCGeminiChat`    | `timeout`                                                                                                  | `max_retries` (défaut 6 → 0)  |
+| `LCAnthropicChat` | **`default_request_timeout`** — pas `timeout`, qui partirait dans `**params` et serait ignoré              | `max_retries` (défaut 2 → 0)  |
+| `LCCohereChat`    | `timeout_seconds`                                                                                          | aucune (le client n'en a pas) |
+| `LCOllamaChat`    | **aucun** : `ChatOllama` n'expose pas de délai, un serveur local bloqué ne peut pas être borné côté client | aucune                        |
 
 Un réglage explicite (`timeout=…`, `max_retries=…`) reste honoré.
 
@@ -404,7 +402,7 @@ fichier d'origine, vérifié par `git stash`).
 **Deux réserves honnêtes.**
 
 - **Le correctif borne, il ne guérit pas.** Un modèle du pool qui bloque
-  *malgré* son délai client (Ollama) reste uninterruptible : la cascade
+  _malgré_ son délai client (Ollama) reste uninterruptible : la cascade
   abandonne mais le thread survit. La vraie parade serait de rendre l'appel
   du pool **annulable** (un client async par modèle, comme
   `is_async_callable` le prévoit déjà) — c'est une évolution, pas un correctif.
@@ -424,14 +422,14 @@ Les entrées ci-dessous figuraient dans la liste §8.1 de `1.md` ; elles sont
 corrigées, et leurs preuves sont conservées ici. Les entrées **ouvertes**
 (2, 6, 7, 9, 11) restent dans `1.md` §8.1.
 
-| # | Problème | Preuve | Correctif |
-|---|---|---|---|
-| 1 | ~~Le second passage du profil `deep` fabrique ses mots-clés en coupant les phrases de `missing` aux 8 premiers mots~~ **corrigé** | `orchestrator.py:_followup_sets` | `llm2.queries_for_gaps()` demande 2 à 3 requêtes ciblées à sel_LLM (déjà résolu pour la présélection), chacune devenant un ensemble d'un terme ; repli sur l'heuristique des 8 premiers mots (`_heuristic_followup_sets`) si sel_LLM est absent, rend un JSON inexploitable ou dépasse son délai. Tests : `test_second_pass_asks_llm2_for_targeted_queries`, `test_gap_queries_are_cleaned_deduped_and_bounded` |
-| 3 | **Le serveur MCP n'avait aucun repli sum_LLM** : `llm1_fallbacks` n'était jamais rempli et restait `[]` | `mcp_server.py:404-415` vs `pages/brained_search.py:1275` ; les 7 recherches `general` avaient `answer=""` et `partial_errors[].stage="synthesis"` en 404 | ~~corrigé~~ : les outils exposent `llm1_fallbacks`/`llm2_fallbacks` (objets ou `fournisseur/modèle`), `_research` les transmet, et le serveur autonome lit `BRAINED_LLM1_FALLBACKS`/`_LLM2_FALLBACKS` via `_with_fallbacks` (cascade primaire → replis). Tests : `test_brained_search_forwards_llm_fallbacks`, `WithFallbacksTests` |
-| 4 | **L'étiquette fournisseur fuit dans le nom du modèle** : `or-baidu/…` partait en HTTP | `curl` OpenRouter : `baidu/ernie-5.5-flash-preview:free` → 200, `or-baidu/…` → **400 « is not a valid model ID »** | ~~corrigé~~ : module `provider_labels.py`, nettoyage dans `_openai_compatible_llm`, `_fallback_specs` et `_resolve_pool_llm` (nom nu résolu vers l'entrée `or-…`) ; `.env.example` documente les noms réels. Tests : `libs/brained_search/tests/test_provider_labels.py` (17 tests) |
-| 5 | **Un slug mort dans le pool bloquait la synthèse sans repli** | `particle-ai/particle-1:free` → 404 ; `_llm_callable` n'ajoutait la chaîne OpenRouter que si le pool ne résolvait rien | ~~corrigé~~ : la chaîne du rôle est toujours ajoutée en dernier recours (doublons écartés), **et le défaut sum_LLM passe à `baidu/ernie-5.5-flash-preview:free`** (vérifié 200). Test : `test_llm_callable_resolves_a_bare_model_name_to_its_pool_entry` |
-| 8 | **`searxng_settings` exposait une clé `categories` ambiguë** (33 catégories SearXNG) là où `category` n'en accepte que 5 | `categories.py:20` ; erreur de validation `input_value='q&a'` | ~~corrigé~~ : `search_categories` (valeurs admises), `search_category_engines` (moteurs par catégorie, `it` apparaît vide tant que `CATEGORY_IT_ENGINES` n'est pas réglé), `searxng_categories` (vocabulaire distinct) et `category_hint`. Tests : `test_searxng_settings_separates_the_two_category_vocabularies` |
-| 10 | **La cascade sum_LLM épuisait la deadline de synthèse** : trois modèles à 30 s (clients HTTP) pour un budget de 60 s, et 15 s pour *tout* appel sel_LLM, donc le premier modèle lent consommait le budget et le repli n'avait plus rien | symptôme mesuré : `synthèse sum_LLM en échec:` vide (dépassement), aucun modèle n'ayant répondu | ~~corrigé~~ : `brained_search/cascade.py` (`LLMCascade`) plafonne **une tentative** à `BRAINED_LLM_ATTEMPT_TIMEOUT_S` (15 s à l'origine, **45 s** depuis §4.12) et annonce son nombre de tentatives ; `orchestrator._llm_budget` allonge l'enveloppe d'un pas par repli (`min(base + 45 × (modèles − 1), temps restant)`). Tests : `libs/brained_search/tests/test_cascade.py` (14 tests, §4.12) |
-| 12 | **Le plafond de 15 s par tentative était mal calibré** : il éliminait le modèle de synthèse avant sa réponse | mesuré le 2026-12-02 sur un prompt réaliste (20 passages, 18,7 k car.) : `baidu/ernie-5.5-flash-preview:free` **30,6 s**, `mistralai/mistral-small-3.2-24b-instruct` **10,2 s**, `tencent/hy4-flash` **> 70 s** (jamais) ; symptôme : `délai de synthèse dépassé (58,4 s pour 3 modèle(s))`, `answer` vide | ~~corrigé~~ : `DEFAULT_LLM_ATTEMPT_TIMEOUT_S` **15 → 45 s**, délai client du sum_LLM du pool aligné sur le même réglage (`flowsettings.py`, import de la constante ajouté — sans quoi `NameError` au démarrage), `tencent/hy4-flash` remplacé par **`nvidia/nemotron-3.5-super-vl:free` (repli 1, 15,7 s mesurées)**, `mistralai/mistral-small-3.2-24b-instruct` passant en repli 2 (10,2 s) ; chaîne finale : `baidu/… → nvidia/nemotron-3.5-super-vl:free → mistralai/mistral-small-3.2-24b-instruct`. Vérifié de bout en bout : **2774 car., 12 affirmations, 1 contradiction, 0 erreur de synthèse** |
-| 13 | **`fast_search` dépassait les 30 s d'un client** (33–43 s observés) | `asyncio.run()` rendait la main à **43,05 s** pour une deadline de 25 s : il joint les threads du pool par défaut, où `scrape.py` lançait ses résolutions DNS ; aucune étape n'avait de quota, donc SearXNG (25 s + 2 reprises) mangeait la deadline et la recherche rendait **0** passage | ~~corrigé~~ : `scrape._RESOLVE_POOL` dédié, `PROFILES["fast"]["stage_caps"]` (10,5 / 7,5 / 10 s) et deadline **25 → 29 s**, appliqués par `orchestrator._stage_budget`, `_retrieve` en `asyncio.wait` (branche terminée conservée), `scrape_urls(budget_s=…)` qui rend les pages déjà lues, réserve partageant le quota ; `scrape._CPU_POOL` sort l'extraction Trafilatura de la boucle (les trois profils, même résultat). Mesures après : 3,0 s nominal, 10–12 s en scénario dégradé, pire cas = deadline. Tests : `libs/brained_search/tests/test_fast_budget.py` (9 tests, §4.13) |
-| 14 | **Les outils de lecture étaient classés « écriture/suppression »** par les clients MCP | `tools/list` partait avec `"annotations": null` pour les 7 outils ; la spec donne `readOnlyHint: false` et `destructiveHint: true` par défaut (`mcp/types.py`, `ToolAnnotations`), donc `get_source` était indiscernable d'un outil destructif | ~~corrigé~~ : `_maybe_tool(tool_name, annotations=…)` et un `ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)` porté par `list_collections`, `searxng_settings`, `get_source` ; les outils de recherche restent sans annotation (l'auto-approbation est une politique de client). Tests : `test_read_only_tools_declare_read_only_annotations`, `test_search_tools_do_not_claim_to_be_read_only` (§4.14) |
+| #   | Problème                                                                                                                                                                                                                                | Preuve                                                                                                                                                                                                                                                                                                     | Correctif                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | ~~Le second passage du profil `deep` fabrique ses mots-clés en coupant les phrases de `missing` aux 8 premiers mots~~ **corrigé**                                                                                                       | `orchestrator.py:_followup_sets`                                                                                                                                                                                                                                                                           | `llm2.queries_for_gaps()` demande 2 à 3 requêtes ciblées à sel_LLM (déjà résolu pour la présélection), chacune devenant un ensemble d'un terme ; repli sur l'heuristique des 8 premiers mots (`_heuristic_followup_sets`) si sel_LLM est absent, rend un JSON inexploitable ou dépasse son délai. Tests : `test_second_pass_asks_llm2_for_targeted_queries`, `test_gap_queries_are_cleaned_deduped_and_bounded`                                                                                                                                                                                          |
+| 3   | **Le serveur MCP n'avait aucun repli sum_LLM** : `llm1_fallbacks` n'était jamais rempli et restait `[]`                                                                                                                                 | `mcp_server.py:404-415` vs `pages/brained_search.py:1275` ; les 7 recherches `general` avaient `answer=""` et `partial_errors[].stage="synthesis"` en 404                                                                                                                                                  | ~~corrigé~~ : les outils exposent `llm1_fallbacks`/`llm2_fallbacks` (objets ou `fournisseur/modèle`), `_research` les transmet, et le serveur autonome lit `BRAINED_LLM1_FALLBACKS`/`_LLM2_FALLBACKS` via `_with_fallbacks` (cascade primaire → replis). Tests : `test_brained_search_forwards_llm_fallbacks`, `WithFallbacksTests`                                                                                                                                                                                                                                                                      |
+| 4   | **L'étiquette fournisseur fuit dans le nom du modèle** : `or-baidu/…` partait en HTTP                                                                                                                                                   | `curl` OpenRouter : `baidu/ernie-5.5-flash-preview:free` → 200, `or-baidu/…` → **400 « is not a valid model ID »**                                                                                                                                                                                         | ~~corrigé~~ : module `provider_labels.py`, nettoyage dans `_openai_compatible_llm`, `_fallback_specs` et `_resolve_pool_llm` (nom nu résolu vers l'entrée `or-…`) ; `.env.example` documente les noms réels. Tests : `libs/brained_search/tests/test_provider_labels.py` (17 tests)                                                                                                                                                                                                                                                                                                                      |
+| 5   | **Un slug mort dans le pool bloquait la synthèse sans repli**                                                                                                                                                                           | `particle-ai/particle-1:free` → 404 ; `_llm_callable` n'ajoutait la chaîne OpenRouter que si le pool ne résolvait rien                                                                                                                                                                                     | ~~corrigé~~ : la chaîne du rôle est toujours ajoutée en dernier recours (doublons écartés), **et le défaut sum_LLM passe à `baidu/ernie-5.5-flash-preview:free`** (vérifié 200). Test : `test_llm_callable_resolves_a_bare_model_name_to_its_pool_entry`                                                                                                                                                                                                                                                                                                                                                 |
+| 8   | **`searxng_settings` exposait une clé `categories` ambiguë** (33 catégories SearXNG) là où `category` n'en accepte que 5                                                                                                                | `categories.py:20` ; erreur de validation `input_value='q&a'`                                                                                                                                                                                                                                              | ~~corrigé~~ : `search_categories` (valeurs admises), `search_category_engines` (moteurs par catégorie, `it` apparaît vide tant que `CATEGORY_IT_ENGINES` n'est pas réglé), `searxng_categories` (vocabulaire distinct) et `category_hint`. Tests : `test_searxng_settings_separates_the_two_category_vocabularies`                                                                                                                                                                                                                                                                                       |
+| 10  | **La cascade sum_LLM épuisait la deadline de synthèse** : trois modèles à 30 s (clients HTTP) pour un budget de 60 s, et 15 s pour _tout_ appel sel_LLM, donc le premier modèle lent consommait le budget et le repli n'avait plus rien | symptôme mesuré : `synthèse sum_LLM en échec:` vide (dépassement), aucun modèle n'ayant répondu                                                                                                                                                                                                            | ~~corrigé~~ : `brained_search/cascade.py` (`LLMCascade`) plafonne **une tentative** à `BRAINED_LLM_ATTEMPT_TIMEOUT_S` (15 s à l'origine, **45 s** depuis §4.12) et annonce son nombre de tentatives ; `orchestrator._llm_budget` allonge l'enveloppe d'un pas par repli (`min(base + 45 × (modèles − 1), temps restant)`). Tests : `libs/brained_search/tests/test_cascade.py` (14 tests, §4.12)                                                                                                                                                                                                         |
+| 12  | **Le plafond de 15 s par tentative était mal calibré** : il éliminait le modèle de synthèse avant sa réponse                                                                                                                            | mesuré le 2026-12-02 sur un prompt réaliste (20 passages, 18,7 k car.) : `baidu/ernie-5.5-flash-preview:free` **30,6 s**, `mistralai/mistral-small-3.2-24b-instruct` **10,2 s**, `tencent/hy4-flash` **> 70 s** (jamais) ; symptôme : `délai de synthèse dépassé (58,4 s pour 3 modèle(s))`, `answer` vide | ~~corrigé~~ : `DEFAULT_LLM_ATTEMPT_TIMEOUT_S` **15 → 45 s**, délai client du sum_LLM du pool aligné sur le même réglage (`flowsettings.py`, import de la constante ajouté — sans quoi `NameError` au démarrage), `tencent/hy4-flash` remplacé par **`nvidia/nemotron-3.5-super-vl:free` (repli 1, 15,7 s mesurées)**, `mistralai/mistral-small-3.2-24b-instruct` passant en repli 2 (10,2 s) ; chaîne finale : `baidu/… → nvidia/nemotron-3.5-super-vl:free → mistralai/mistral-small-3.2-24b-instruct`. Vérifié de bout en bout : **2774 car., 12 affirmations, 1 contradiction, 0 erreur de synthèse** |
+| 13  | **`fast_search` dépassait les 30 s d'un client** (33–43 s observés)                                                                                                                                                                     | `asyncio.run()` rendait la main à **43,05 s** pour une deadline de 25 s : il joint les threads du pool par défaut, où `scrape.py` lançait ses résolutions DNS ; aucune étape n'avait de quota, donc SearXNG (25 s + 2 reprises) mangeait la deadline et la recherche rendait **0** passage                 | ~~corrigé~~ : `scrape._RESOLVE_POOL` dédié, `PROFILES["fast"]["stage_caps"]` (10,5 / 7,5 / 10 s) et deadline **25 → 29 s**, appliqués par `orchestrator._stage_budget`, `_retrieve` en `asyncio.wait` (branche terminée conservée), `scrape_urls(budget_s=…)` qui rend les pages déjà lues, réserve partageant le quota ; `scrape._CPU_POOL` sort l'extraction Trafilatura de la boucle (les trois profils, même résultat). Mesures après : 3,0 s nominal, 10–12 s en scénario dégradé, pire cas = deadline. Tests : `libs/brained_search/tests/test_fast_budget.py` (9 tests, §4.13)                    |
+| 14  | **Les outils de lecture étaient classés « écriture/suppression »** par les clients MCP                                                                                                                                                  | `tools/list` partait avec `"annotations": null` pour les 7 outils ; la spec donne `readOnlyHint: false` et `destructiveHint: true` par défaut (`mcp/types.py`, `ToolAnnotations`), donc `get_source` était indiscernable d'un outil destructif                                                             | ~~corrigé~~ : `_maybe_tool(tool_name, annotations=…)` et un `ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)` porté par `list_collections`, `searxng_settings`, `get_source` ; les outils de recherche restent sans annotation (l'auto-approbation est une politique de client). Tests : `test_read_only_tools_declare_read_only_annotations`, `test_search_tools_do_not_claim_to_be_read_only` (§4.14)                                                                                                                                              |

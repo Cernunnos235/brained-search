@@ -268,7 +268,11 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         server = create_server(orchestrator)
         await server.call_tool(
             "fast_search",
-            {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}], "deadline_s": 12},
+            {
+                "brief": "état de l'art",
+                "keyword_sets": [{"keywords": ["rag"]}],
+                "deadline_s": 12,
+            },
         )
         self.assertEqual(orchestrator.raw_requests[0].options.deadline_s, 12)
 
@@ -387,7 +391,8 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         orchestrator = _FakeOrchestrator()
         server = create_server(orchestrator)
         await server.call_tool(
-            "brained_search", {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]}
+            "brained_search",
+            {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
         )
         options = orchestrator.requests[0].options
         self.assertFalse(options.use_reranker)
@@ -462,9 +467,13 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         # ``arxiv`` a laissé la place à ``it`` : la liste applicative n'a plus
         # de vocabulaire SearXNG en son sein
         self.assertNotIn("arxiv", data["search_categories"])
-        self.assertEqual(data["search_categories_labeled"]["science_other"], "Science other")
+        self.assertEqual(
+            data["search_categories_labeled"]["science_other"], "Science other"
+        )
         self.assertEqual(data["search_categories_labeled"]["ai"], "AI")
-        self.assertEqual(data["search_categories_labeled"]["social_media"], "Social media")
+        self.assertEqual(
+            data["search_categories_labeled"]["social_media"], "Social media"
+        )
         self.assertIn("searxng_categories", data)
         self.assertIn("category_hint", data)
         self.assertIn("search_category_engines", data)
@@ -473,7 +482,10 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         """``searxng_settings`` a été renommé ``settings`` : une sélection
         existante (env, fichier de la GUI) doit continuer d'exposer l'outil."""
         self.assertEqual(parse_tools("searxng_settings"), {"settings"})
-        self.assertEqual(parse_tools("brained_search,searxng_settings"), {"brained_search", "settings"})
+        self.assertEqual(
+            parse_tools("brained_search,searxng_settings"),
+            {"brained_search", "settings"},
+        )
         server = create_server(_FakeOrchestrator(), tools=["searxng_settings"])
         self.assertEqual(await self._tool_names(server), {"settings"})
 
@@ -491,7 +503,10 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
                 "brief": "état de l'art",
                 "keyword_sets": [{"keywords": ["rag"]}],
                 "llm1_fallbacks": [
-                    {"provider": "openrouter", "model": "or-particle-ai/particle-1:free"}
+                    {
+                        "provider": "openrouter",
+                        "model": "or-particle-ai/particle-1:free",
+                    }
                 ],
                 "llm2_fallbacks": "openrouter/liquid/lfm-3-1.7b:free",
             },
@@ -537,8 +552,15 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertLess(len(description), 3300, name)
             # le guide des catégories usuelles est bien dans chaque outil
             for category in (
-                "general", "it", "legal", "cybersecurity", "finance", "ai",
-                "coding", "academic", "social_media",
+                "general",
+                "it",
+                "legal",
+                "cybersecurity",
+                "finance",
+                "ai",
+                "coding",
+                "academic",
+                "social_media",
             ):
                 self.assertIn(category, description, name)
             # et le renvoi vers ``settings`` pour les autres catégories
@@ -645,7 +667,9 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("error", str(other))
         self.assertNotIn("texte complet", str(other))
 
-        unknown = await server.call_tool("get_source", {"id": "p1", "search_id": "zzzz"})
+        unknown = await server.call_tool(
+            "get_source", {"id": "p1", "search_id": "zzzz"}
+        )
         self.assertIn("unknown search_id", str(unknown))
 
         # sans search_id, la dernière recherche reste servie (compatibilité)
@@ -835,7 +859,9 @@ def _asgi_request(app, method, path, headers=None, body=b"", query_string=b""):
         "method": method,
         "path": path,
         "query_string": query_string,
-        "headers": [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()],
+        "headers": [
+            (k.lower().encode(), v.encode()) for k, v in (headers or {}).items()
+        ],
     }
     messages = [{"type": "http.request", "body": body, "more_body": False}]
 
@@ -849,7 +875,9 @@ def _asgi_request(app, method, path, headers=None, body=b"", query_string=b""):
 
     asyncio.run(app(scope, receive, send))
     start = next(m for m in sent if m["type"] == "http.response.start")
-    body_out = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    body_out = b"".join(
+        m.get("body", b"") for m in sent if m["type"] == "http.response.body"
+    )
     return start["status"], dict(start["headers"]), body_out
 
 
@@ -885,9 +913,7 @@ class _FakeServer:
 class OAuthConfigTests(unittest.TestCase):
     def test_inactive_without_env(self):
         self.assertIsNone(oauth_config_from_env({}))
-        self.assertIsNone(
-            oauth_config_from_env({"BRAINED_MCP_OAUTH_DCR": "false"})
-        )
+        self.assertIsNone(oauth_config_from_env({"BRAINED_MCP_OAUTH_DCR": "false"}))
 
     def test_client_from_env(self):
         cfg = oauth_config_from_env(
@@ -921,9 +947,7 @@ class OAuthEndpointTests(unittest.TestCase):
         self.assertEqual(status, 200)
         meta = json.loads(body)
         self.assertEqual(meta["issuer"], "https://mcp.example.com")
-        self.assertEqual(
-            meta["token_endpoint"], "https://mcp.example.com/oauth/token"
-        )
+        self.assertEqual(meta["token_endpoint"], "https://mcp.example.com/oauth/token")
         self.assertIn("authorization_code", meta["grant_types_supported"])
         self.assertIn("client_credentials", meta["grant_types_supported"])
         self.assertEqual(
@@ -1024,9 +1048,11 @@ class OAuthEndpointTests(unittest.TestCase):
     def test_authorization_code_flow_with_pkce(self):
         app = _oauth_app(client_secret=None)  # client public : PKCE requis
         verifier = "v" * 64
-        challenge = base64.urlsafe_b64encode(
-            hashlib.sha256(verifier.encode()).digest()
-        ).rstrip(b"=").decode()
+        challenge = (
+            base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+            .rstrip(b"=")
+            .decode()
+        )
         qs = urllib.parse.urlencode(
             {
                 "response_type": "code",
@@ -1042,7 +1068,9 @@ class OAuthEndpointTests(unittest.TestCase):
         )
         self.assertEqual(status, 302)
         location = headers[b"location"].decode()
-        self.assertTrue(location.startswith("https://app.mammouth.ai/oauth/callback?code="))
+        self.assertTrue(
+            location.startswith("https://app.mammouth.ai/oauth/callback?code=")
+        )
         self.assertIn("state=xyz", location)
         code = urllib.parse.parse_qs(urllib.parse.urlparse(location).query)["code"][0]
 
@@ -1077,9 +1105,11 @@ class OAuthEndpointTests(unittest.TestCase):
     def test_authorization_code_flow_ok(self):
         app = _oauth_app()  # client confidentiel
         verifier = "v" * 64
-        challenge = base64.urlsafe_b64encode(
-            hashlib.sha256(verifier.encode()).digest()
-        ).rstrip(b"=").decode()
+        challenge = (
+            base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+            .rstrip(b"=")
+            .decode()
+        )
         qs = urllib.parse.urlencode(
             {
                 "response_type": "code",
@@ -1090,7 +1120,9 @@ class OAuthEndpointTests(unittest.TestCase):
             }
         ).encode()
         _, headers, _ = _asgi_request(app, "GET", "/oauth/authorize", query_string=qs)
-        code = urllib.parse.parse_qs(urllib.parse.urlparse(headers[b"location"].decode()).query)["code"][0]
+        code = urllib.parse.parse_qs(
+            urllib.parse.urlparse(headers[b"location"].decode()).query
+        )["code"][0]
         body = urllib.parse.urlencode(
             {
                 "grant_type": "authorization_code",
@@ -1175,7 +1207,11 @@ class OAuthEndpointTests(unittest.TestCase):
             }
         ).encode()
         status, _, resp = _asgi_request(
-            app, "POST", "/oauth/register", headers={"content-type": "application/json"}, body=body
+            app,
+            "POST",
+            "/oauth/register",
+            headers={"content-type": "application/json"},
+            body=body,
         )
         self.assertEqual(status, 201)
         reg = json.loads(resp)
@@ -1201,7 +1237,11 @@ class OAuthEndpointTests(unittest.TestCase):
     def test_dcr_disabled(self):
         app = _oauth_app(dcr=False)
         status, _, _ = _asgi_request(
-            app, "POST", "/oauth/register", headers={"content-type": "application/json"}, body=b"{}"
+            app,
+            "POST",
+            "/oauth/register",
+            headers={"content-type": "application/json"},
+            body=b"{}",
         )
         self.assertEqual(status, 404)
 
@@ -1233,19 +1273,26 @@ class BearerAcceptanceTests(unittest.TestCase):
 
     def test_static_token_accepted(self):
         status, _, _ = _asgi_request(
-            self._app(), "POST", "/mcp", headers={"authorization": "Bearer master-token"}
+            self._app(),
+            "POST",
+            "/mcp",
+            headers={"authorization": "Bearer master-token"},
         )
         self.assertEqual(status, 200)
 
     def test_oauth_jwt_accepted(self):
-        token = _issue_access_token("master-token", "https://mcp.example.com", "mammouth", 3600)
+        token = _issue_access_token(
+            "master-token", "https://mcp.example.com", "mammouth", 3600
+        )
         status, _, _ = _asgi_request(
             self._app(), "POST", "/mcp", headers={"authorization": f"Bearer {token}"}
         )
         self.assertEqual(status, 200)
 
     def test_forged_jwt_rejected(self):
-        token = _issue_access_token("autre-master", "https://mcp.example.com", "mammouth", 3600)
+        token = _issue_access_token(
+            "autre-master", "https://mcp.example.com", "mammouth", 3600
+        )
         status, _, resp = _asgi_request(
             self._app(), "POST", "/mcp", headers={"authorization": f"Bearer {token}"}
         )
@@ -1253,7 +1300,9 @@ class BearerAcceptanceTests(unittest.TestCase):
         self.assertEqual(json.loads(resp), {"error": "unauthorized"})
 
     def test_expired_jwt_rejected(self):
-        token = _issue_access_token("master-token", "https://mcp.example.com", "mammouth", -10)
+        token = _issue_access_token(
+            "master-token", "https://mcp.example.com", "mammouth", -10
+        )
         status, _, _ = _asgi_request(
             self._app(), "POST", "/mcp", headers={"authorization": f"Bearer {token}"}
         )
@@ -1281,7 +1330,10 @@ class BearerAcceptanceTests(unittest.TestCase):
             app,
             "POST",
             "/mcp",
-            headers={"host": "poste-brained.tail112782.ts.net", "x-forwarded-proto": "https"},
+            headers={
+                "host": "poste-brained.tail112782.ts.net",
+                "x-forwarded-proto": "https",
+            },
         )
         self.assertEqual(status, 401)
         self.assertEqual(
@@ -1302,7 +1354,9 @@ class BearerAcceptanceTests(unittest.TestCase):
 
     def test_oauth_routes_public(self):
         # /.well-known/* et /oauth/* passent sans bearer (testé partout au-dessus)
-        status, _, _ = _asgi_request(self._app(), "GET", "/.well-known/oauth-authorization-server")
+        status, _, _ = _asgi_request(
+            self._app(), "GET", "/.well-known/oauth-authorization-server"
+        )
         self.assertEqual(status, 200)
 
     def test_inactive_oauth_keeps_bearer_only(self):
@@ -1312,7 +1366,9 @@ class BearerAcceptanceTests(unittest.TestCase):
         ):
             app = http_app(_FakeServer(), "master-token")
         # sans mini AS, /.well-known/* retombe sur le middleware bearer -> 401
-        status, _, _ = _asgi_request(app, "GET", "/.well-known/oauth-authorization-server")
+        status, _, _ = _asgi_request(
+            app, "GET", "/.well-known/oauth-authorization-server"
+        )
         self.assertEqual(status, 401)
         status, _, _ = _asgi_request(
             app, "POST", "/mcp", headers={"authorization": "Bearer master-token"}

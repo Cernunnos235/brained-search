@@ -17,7 +17,6 @@ from types import SimpleNamespace
 import gradio as gr
 import pytest
 from brained_search.config import PROFILES
-
 from ktem.pages import resources
 
 

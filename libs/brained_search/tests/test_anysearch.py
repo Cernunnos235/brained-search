@@ -89,8 +89,12 @@ class AnySearchContractTests(unittest.TestCase):
         """``max_results`` va de 1 à 10 : au-delà, l'API répond 400."""
         payload = self.provider.build_payload("q", max_results=50)
         self.assertEqual(payload["max_results"], MAX_RESULTS)
-        self.assertEqual(self.provider.build_payload("q", max_results=0)["max_results"], 10)
-        self.assertEqual(self.provider.build_payload("q", max_results=-3)["max_results"], 1)
+        self.assertEqual(
+            self.provider.build_payload("q", max_results=0)["max_results"], 10
+        )
+        self.assertEqual(
+            self.provider.build_payload("q", max_results=-3)["max_results"], 1
+        )
 
     def test_tag_language_and_zone_follow_the_group(self):
         payload = self.provider.build_payload(
@@ -132,9 +136,7 @@ class AnySearchContractTests(unittest.TestCase):
 
     def test_the_configured_zone_wins(self):
         forced = AnySearchProvider("k", zone="cn")
-        self.assertEqual(
-            forced.build_payload("quantum", lang=["en"])["zone"], "cn"
-        )
+        self.assertEqual(forced.build_payload("quantum", lang=["en"])["zone"], "cn")
 
     def test_an_invalid_language_code_is_dropped(self):
         payload = self.provider.build_payload("q", lang=["fr FR; drop"])
@@ -153,13 +155,17 @@ class AnySearchParsingTests(unittest.TestCase):
             ),
             "query",
         )
-        self.assertEqual([h.url for h in hits], ["https://example.com/a", "https://example.com/b"])
+        self.assertEqual(
+            [h.url for h in hits], ["https://example.com/a", "https://example.com/b"]
+        )
         self.assertEqual(hits[0].engine, "anysearch")
         self.assertEqual(hits[0].snippet, "A short summary.")
 
     def test_content_serves_as_snippet_when_snippet_is_missing(self):
         hits = AnySearchProvider.parse_hits(
-            _envelope([{"title": "", "url": "https://example.com/c", "content": "Page text."}]),
+            _envelope(
+                [{"title": "", "url": "https://example.com/c", "content": "Page text."}]
+            ),
             "query",
         )
         self.assertEqual(hits[0].snippet, "Page text.")
@@ -201,13 +207,18 @@ class AnySearchSearchTests(unittest.IsolatedAsyncioTestCase):
             _envelope(
                 [],
                 code=-1,
-                message="Missing required params for tag 'cybersecurity.threat_intel': target.",
+                message=(
+                    "Missing required params for tag "
+                    "'cybersecurity.threat_intel': target."
+                ),
                 error_code="MISSING_REQUIRED_PARAMS",
             ),
             _envelope([_result()]),
         )
         with mock.patch.object(provider, "_post", fake):
-            hits = await provider.search("xz backdoor", tag="cybersecurity.threat_intel")
+            hits = await provider.search(
+                "xz backdoor", tag="cybersecurity.threat_intel"
+            )
         self.assertEqual(len(hits), 1)
         self.assertEqual(fake.payloads[0]["tag"], "cybersecurity.threat_intel")
         self.assertNotIn("tag", fake.payloads[1])
@@ -320,7 +331,9 @@ class AnySearchRoutingTests(unittest.TestCase):
             {"target": "log4j CVE-2021-44228"},
         )
         # ``finance.news`` exige ``type`` : la valeur est fixe, jamais devinée
-        self.assertEqual(anysearch_params("finance", "AAPL earnings"), {"type": "general"})
+        self.assertEqual(
+            anysearch_params("finance", "AAPL earnings"), {"type": "general"}
+        )
         # aucune catégorie n'envoie de paramètre sans capacité qui l'exige
         self.assertEqual(anysearch_params("academic", "graph theory"), {})
         self.assertEqual(
@@ -353,7 +366,9 @@ class AnySearchDispatchTests(unittest.TestCase):
     def test_every_keyword_set_asks_anysearch_with_its_own_domain(self):
         registry = CategorySourceRegistry()
         for index in (0, 1, 2):
-            specs = registry.dispatch(WebQuery(keywords=["q"], category="coding"), index)
+            specs = registry.dispatch(
+                WebQuery(keywords=["q"], category="coding"), index
+            )
             names = [spec["provider"] for spec in specs]
             self.assertIn(ANYSEARCH_PROVIDER, names)
             spec = next(s for s in specs if s["provider"] == ANYSEARCH_PROVIDER)
@@ -368,7 +383,9 @@ class AnySearchDispatchTests(unittest.TestCase):
         """Sans clé, AnySearch ne part pas : la trace ne doit pas l'annoncer."""
         registry = CategorySourceRegistry()
         line = registry.trace(
-            WebQuery(keywords=["graph"], category="academic"), 0, skip=(ANYSEARCH_PROVIDER,)
+            WebQuery(keywords=["graph"], category="academic"),
+            0,
+            skip=(ANYSEARCH_PROVIDER,),
         )
         self.assertNotIn("anysearch", line)
 
@@ -382,18 +399,35 @@ class _RecordingProvider(SearchProvider):
     async def search(self, query, **kwargs):
         self.calls.append({"query": query, **kwargs})
         tag = kwargs.get("tag") or ""
-        return [SearchHit(title=tag or "general", url=f"https://example.com/{len(self.calls)}", snippet="t", engine=self.name)]
+        return [
+            SearchHit(
+                title=tag or "general",
+                url=f"https://example.com/{len(self.calls)}",
+                snippet="t",
+                engine=self.name,
+            )
+        ]
 
 
 class _FakeSearx(SearchProvider):
     name = "searxng"
 
     async def search(self, query, **kwargs):
-        return [SearchHit(title="searx", url="https://searx.example/1", snippet="s", engine="searxng")]
+        return [
+            SearchHit(
+                title="searx",
+                url="https://searx.example/1",
+                snippet="s",
+                engine="searxng",
+            )
+        ]
 
 
 async def _no_scrape(urls, **kwargs):
-    return [{"url": u, "title": "Title", "text": "Source passage", "date": None} for u in urls], []
+    return [
+        {"url": u, "title": "Title", "text": "Source passage", "date": None}
+        for u in urls
+    ], []
 
 
 class AnySearchOrchestrationTests(unittest.IsolatedAsyncioTestCase):
@@ -401,7 +435,9 @@ class AnySearchOrchestrationTests(unittest.IsolatedAsyncioTestCase):
 
     def _orchestrator(self, provider, **config):
         orchestrator = bs_orch.UnifiedSearchOrchestrator(
-            BrainedSearchConfig(search_provider=_FakeSearx(), langsearch_enabled=False, **config)
+            BrainedSearchConfig(
+                search_provider=_FakeSearx(), langsearch_enabled=False, **config
+            )
         )
         orchestrator.anysearch_provider = lambda options: provider
         orchestrator.decodo_provider = lambda options: None
@@ -421,7 +457,9 @@ class AnySearchOrchestrationTests(unittest.IsolatedAsyncioTestCase):
             sources=["web"],
             profile="fast",
         )
-        settings = bs_orch.effective_settings(request, bs_config.PROFILES["fast"], config)
+        settings = bs_orch.effective_settings(
+            request, bs_config.PROFILES["fast"], config
+        )
         trace = Trace()
         with mock.patch.object(bs_orch, "scrape_urls", _no_scrape):
             await orchestrator._run_grouped_web(request, settings, trace, lambda: 100)
@@ -461,9 +499,7 @@ class AnySearchOrchestrationTests(unittest.IsolatedAsyncioTestCase):
         request = SearchRequest(
             brief="Trace the exploitation of the xz backdoor",
             keyword_sets=[["xz", "backdoor"]],
-            web_queries=[
-                {"keywords": ["xz", "backdoor"], "category": "cybersecurity"}
-            ],
+            web_queries=[{"keywords": ["xz", "backdoor"], "category": "cybersecurity"}],
             sources=["web"],
             profile="fast",
         )
@@ -524,9 +560,14 @@ class AnySearchOrchestrationTests(unittest.IsolatedAsyncioTestCase):
             BrainedSearchConfig(search_provider=_FakeSearx(), anysearch_api_key="")
         )
         options = bs_config.BrainedSearchConfig()
-        self.assertIsNone(orchestrator.anysearch_provider(SearchRequest(
-            brief="A brief long enough to validate", keyword_sets=[["q"]],
-        ).options))
+        self.assertIsNone(
+            orchestrator.anysearch_provider(
+                SearchRequest(
+                    brief="A brief long enough to validate",
+                    keyword_sets=[["q"]],
+                ).options
+            )
+        )
         # la clé de la requête ou de l'environnement suffit
         request = SearchRequest(
             brief="A brief long enough to validate",

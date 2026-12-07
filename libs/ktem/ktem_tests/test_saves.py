@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 
 import pytest
-
 from ktem import saves
 
 
@@ -141,9 +140,7 @@ def test_element_ids_are_stable_and_dom_safe():
     assert saves._element_id("index_collections.json") == (
         "saves-index-collections-json"
     )
-    assert saves._element_id("tools/get_source.json") == (
-        "saves-tools-get-source-json"
-    )
+    assert saves._element_id("tools/get_source.json") == ("saves-tools-get-source-json")
 
 
 def test_dump_llms_masks_api_keys(saves_directory):

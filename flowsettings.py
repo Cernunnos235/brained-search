@@ -3,9 +3,9 @@ from importlib.metadata import version
 from inspect import currentframe, getframeinfo
 from pathlib import Path
 
+from brained_search.config import DEFAULT_LLM_ATTEMPT_TIMEOUT_S
 from decouple import config
 from ktem.utils.lang import SUPPORTED_LANGUAGE_MAP
-from brained_search.config import DEFAULT_LLM_ATTEMPT_TIMEOUT_S
 from theflow.settings.default import *  # noqa
 
 cur_frame = currentframe()
@@ -145,9 +145,7 @@ KH_RERANKINGS = {}
 # Noms précis des modèles, lus une seule fois (les entrées du pool et la carte
 # de renommage KH_POOL_RENAMES utilisent les mêmes valeurs).
 _AZURE_CHAT_DEPLOYMENT = config("AZURE_OPENAI_CHAT_DEPLOYMENT", default="")
-_AZURE_EMBEDDINGS_DEPLOYMENT = config(
-    "AZURE_OPENAI_EMBEDDINGS_DEPLOYMENT", default=""
-)
+_AZURE_EMBEDDINGS_DEPLOYMENT = config("AZURE_OPENAI_EMBEDDINGS_DEPLOYMENT", default="")
 _OPENAI_CHAT_MODEL = config("OPENAI_CHAT_MODEL", default="gpt-luna")
 _OPENAI_EMBEDDINGS_MODEL = config(
     "OPENAI_EMBEDDINGS_MODEL", default="text-embedding-3-large"
@@ -161,9 +159,7 @@ _LOCAL_EMBEDDINGS_MODEL = config(
 _FAST_EMBED_MODEL = config("FAST_EMBED_MODEL", default="BAAI/bge-base-en-v1.5")
 _ANTHROPIC_CHAT_MODEL = config("ANTHROPIC_CHAT_MODEL", default="claude-sonnet-5.5")
 # Modèle Anthropic léger (Haiku), proposé comme LLM1 de la recherche unifiée.
-_ANTHROPIC_HAIKU_MODEL = config(
-    "ANTHROPIC_HAIKU_MODEL", default="claude-haiku-4.5"
-)
+_ANTHROPIC_HAIKU_MODEL = config("ANTHROPIC_HAIKU_MODEL", default="claude-haiku-4.5")
 _GOOGLE_CHAT_MODEL = config("GOOGLE_CHAT_MODEL", default="gemini-3.8-flash")
 # LLM2 (présélection d'URL) : un modèle Google distinct du LLM1 de synthèse.
 _GOOGLE_LLM2_MODEL = config("GOOGLE_LLM2_MODEL", default="gemini-3.5-flash-lite")
@@ -255,7 +251,7 @@ _PROVIDER_LABELS = {
 # Noms déjà attribués (identiques pour le pool et la carte de renommage) :
 # le premier fournisseur d'un modèle garde le nom nu, un deuxième fournisseur
 # du même modèle reçoit « modèle (Fournisseur) » pour rester distinguishable.
-_p_names: dict[str, str] = {}
+_p_names: dict[tuple[str, str], str] = {}
 
 
 def _p(prefix: str, model: str) -> str:
@@ -272,8 +268,10 @@ def _p(prefix: str, model: str) -> str:
         return model
     key = (prefix, model)
     if key not in _p_names:
-        name = model if model not in _p_names.values() else (
-            f"{model} ({_PROVIDER_LABELS.get(prefix, prefix)})"
+        name = (
+            model
+            if model not in _p_names.values()
+            else (f"{model} ({_PROVIDER_LABELS.get(prefix, prefix)})")
         )
         _p_names[key] = name
     return _p_names[key]
@@ -326,8 +324,6 @@ def _api_key(name: str) -> str:
     """Clé d'API réellement fournie, ou "" pour un placeholder / une absence."""
     value = str(config(name, default="")).strip()
     return "" if value in PLACEHOLDER_KEYS else value
-
-
 
 
 OPENAI_API_KEY = _api_key("OPENAI_API_KEY")
@@ -447,6 +443,8 @@ if ANTHROPIC_API_KEY:
         },
         "default": False,
     }
+
+
 def _google_llm_spec(model: str) -> dict:
     """Spec d'un modèle Google via son endpoint **OpenAI-compatible**.
 
@@ -530,9 +528,7 @@ if config("ZAI_API_KEY", default=""):
     KH_LLMS[_p("zai", _ZAI_CHAT_MODEL)] = {
         "spec": {
             "__type__": "kotaemon.llms.ChatOpenAI",
-            "base_url": config(
-                "ZAI_API_BASE", default="https://api.z.ai/api/paas/v4"
-            ),
+            "base_url": config("ZAI_API_BASE", default="https://api.z.ai/api/paas/v4"),
             "model": _ZAI_CHAT_MODEL,
             "api_key": config("ZAI_API_KEY", default=""),
             "timeout": 60,
@@ -749,7 +745,8 @@ if MISTRAL_API_KEY:
 
 # Reranker par défaut quand une clé OpenRouter est fournie : Nemotron via
 # l'API rerank compatible Cohere d'OpenRouter (https://openrouter.ai/api/v1/rerank).
-# | `nemotron` | Nemotron Rerank | `nvidia/nemotron-3.5-rerank-8b:free` (gratuit OpenRouter)
+# | `nemotron` | Nemotron Rerank | `nvidia/nemotron-3.5-rerank-8b:free`
+# | (gratuit OpenRouter)
 if OPENROUTER_API_KEY:
     KH_RERANKINGS[_OPENROUTER_RERANK_MODEL] = {
         "spec": {
@@ -845,9 +842,7 @@ KH_POOL_RENAMES = {
         _legacy_p("lgw", _LLMGATEWAY_CHAT_MODEL): _p("lgw", _LLMGATEWAY_CHAT_MODEL),
         _legacy_p("lgw", _LLMGATEWAY_KIMI_MODEL): _p("lgw", _LLMGATEWAY_KIMI_MODEL),
         _legacy_p("lgw", _LLMGATEWAY_GLM_MODEL): _p("lgw", _LLMGATEWAY_GLM_MODEL),
-        _legacy_p("oc", _OLLAMA_CLOUD_CHAT_MODEL): _p(
-            "oc", _OLLAMA_CLOUD_CHAT_MODEL
-        ),
+        _legacy_p("oc", _OLLAMA_CLOUD_CHAT_MODEL): _p("oc", _OLLAMA_CLOUD_CHAT_MODEL),
         _legacy_p("oc", _OLLAMA_CLOUD_GLM_MODEL): _p("oc", _OLLAMA_CLOUD_GLM_MODEL),
         _legacy_p("or", _OPENROUTER_FLASH_MODEL): _p("or", _OPENROUTER_FLASH_MODEL),
         _legacy_p("or", _OPENROUTER_LLM1_MODEL): _p("or", _OPENROUTER_LLM1_MODEL),

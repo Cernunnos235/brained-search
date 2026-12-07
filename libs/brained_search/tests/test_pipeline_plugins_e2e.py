@@ -31,16 +31,10 @@ from brained_search import orchestrator as bs_orch  # noqa: E402
 from brained_search import search_plugins  # noqa: E402
 from brained_search.config import BrainedSearchConfig  # noqa: E402
 from brained_search.llm2 import URLSelection  # noqa: E402
-from brained_search.models import (  # noqa: E402
-    SearchOptions,
-    SearchRequest,
-)
+from brained_search.models import SearchOptions, SearchRequest  # noqa: E402
 
 _EXAMPLE_DIR = (
-    Path(__file__).resolve().parents[3]
-    / "examples"
-    / "brained_plugins"
-    / "demo_echo"
+    Path(__file__).resolve().parents[3] / "examples" / "brained_plugins" / "demo_echo"
 )
 
 _PLUGIN_TEMPLATE = '''\
@@ -196,9 +190,7 @@ class _PluginFixture(unittest.TestCase):
             profiles=["extended"],
         )
         self._write_plugin("demo_broken", "output", _BROKEN_BODY)
-        self._write_plugin(
-            "demo_timeout", "output", _TIMEOUT_BODY, timeout_s=0.2
-        )
+        self._write_plugin("demo_timeout", "output", _TIMEOUT_BODY, timeout_s=0.2)
 
     def _write_plugin(self, name, target, body, *, profiles=None, timeout_s=None):
         directory = self.root / name
@@ -297,9 +289,10 @@ class LoaderTests(_PluginFixture):
         self.assertEqual(manifest["target"], "output")
         self.assertEqual(manifest["profiles"], ["balanced", "extended"])
         self.assertIs(manifest["local"], False)
-        self.assertIn("enabled = false", (
-            _EXAMPLE_DIR / "config.toml"
-        ).read_text(encoding="utf-8"))
+        self.assertIn(
+            "enabled = false",
+            (_EXAMPLE_DIR / "config.toml").read_text(encoding="utf-8"),
+        )
 
         with mock.patch.dict(
             os.environ,
@@ -386,10 +379,15 @@ class _IntegrationFixture(_PluginFixture, unittest.IsolatedAsyncioTestCase):
     @contextlib.contextmanager
     def _offline(self, orchestrator):
         """Aucun fournisseur autre que le factice ne peut partir sur le réseau."""
-        with mock.patch.object(orchestrator, "langsearch_provider", return_value=None), \
-                mock.patch.object(orchestrator, "anysearch_provider", return_value=None), \
-                mock.patch.object(orchestrator, "api_providers", return_value={}), \
-                mock.patch.object(orchestrator, "paid_allowed", return_value=False):
+        with mock.patch.object(
+            orchestrator, "langsearch_provider", return_value=None
+        ), mock.patch.object(
+            orchestrator, "anysearch_provider", return_value=None
+        ), mock.patch.object(
+            orchestrator, "api_providers", return_value={}
+        ), mock.patch.object(
+            orchestrator, "paid_allowed", return_value=False
+        ):
             yield
 
     async def test_output_plugin_returns_data_not_answer(self):
@@ -423,9 +421,7 @@ class _IntegrationFixture(_PluginFixture, unittest.IsolatedAsyncioTestCase):
 
         self.assertNotIn("demo_profiles", without.plugin_results)
         self.assertIn("demo_profiles", with_plugin.plugin_results)
-        self.assertEqual(
-            len(with_plugin.plugin_results["demo_profiles"]["items"]), 2
-        )
+        self.assertEqual(len(with_plugin.plugin_results["demo_profiles"]["items"]), 2)
         # « deep » est un alias de « extended ».
         self.assertIn("demo_profiles", alias.plugin_results)
 
@@ -469,13 +465,13 @@ class _IntegrationFixture(_PluginFixture, unittest.IsolatedAsyncioTestCase):
                 return [], []
 
             with self._offline(orchestrator), mock.patch.object(
-                orchestrator, "_scrape_web_hits", new=mock.AsyncMock(side_effect=capture)
+                orchestrator,
+                "_scrape_web_hits",
+                new=mock.AsyncMock(side_effect=capture),
             ):
                 await orchestrator.research_raw(request)
 
-        plugin_hits = [
-            hit for hit in captured if hit.engine == "plugin:demo_llm2"
-        ]
+        plugin_hits = [hit for hit in captured if hit.engine == "plugin:demo_llm2"]
         self.assertEqual(len(plugin_hits), 2)
         self.assertEqual(
             {hit.url for hit in plugin_hits},
@@ -520,8 +516,12 @@ class _IntegrationFixture(_PluginFixture, unittest.IsolatedAsyncioTestCase):
         for call in scrape_calls:
             self.assertLessEqual(len(plugin_urls & set(call)), 5)
         # La présélection ne voit jamais une URL du plugin.
-        for call in select_calls:
-            hits = call.args[2] if len(call.args) > 2 else call.kwargs.get("hits", [])
+        for selected in select_calls:
+            hits = (
+                selected.args[2]
+                if len(selected.args) > 2
+                else selected.kwargs.get("hits", [])
+            )
             self.assertFalse(plugin_urls & {hit.url for hit in hits})
 
     async def test_llm1_plugin_passages_and_document_are_split(self):

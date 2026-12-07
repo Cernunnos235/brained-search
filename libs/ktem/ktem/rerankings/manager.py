@@ -1,13 +1,12 @@
 from typing import Optional, Type
 
+from ktem.utils.pool_rename import apply_pool_renames, pool_renames, resolve_pool_name
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from theflow.settings import settings as flowsettings
 from theflow.utils.modules import deserialize
 
 from kotaemon.rerankings.base import BaseReranking
-
-from ktem.utils.pool_rename import apply_pool_renames, pool_renames, resolve_pool_name
 
 from .db import RerankingTable, engine
 

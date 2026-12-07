@@ -88,7 +88,10 @@ class StageCapsTests(unittest.TestCase):
         self.assertLessEqual(fast["deadline_s"], 29.0)
 
     def test_balanced_and_deep_reserve_the_synthesis_time(self):
-        """§4.29 : sans plafond, l'étape Web prenait 56,8 s sur 75 et sum_LLM était coupé."""
+        """§4.29 : sans plafond, l'étape Web prenait 56,8 s sur 75.
+
+        ``sum_LLM`` était alors coupé avant de répondre.
+        """
         for name in ("balanced", "extended"):
             profile = bs_config.PROFILES[name]
             self.assertEqual(
@@ -181,7 +184,9 @@ class SlowStageTests(unittest.IsolatedAsyncioTestCase):
         async def fake_scrape(urls, **kwargs):
             return ([], [])
 
-        orchestrator = bs_orch.UnifiedSearchOrchestrator(self._config(_HangingProvider()))
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(
+            self._config(_HangingProvider())
+        )
         start = time.monotonic()
         with mock.patch.object(bs_orch, "scrape_urls", fake_scrape):
             result = await orchestrator.research_raw(_request())
@@ -305,8 +310,9 @@ class ParseOffloadTests(unittest.IsolatedAsyncioTestCase):
             time.sleep(0.3)  # extraction Trafilatura simulée
             return "x" * 600, None
 
-        with mock.patch.object(bs_scrape, "fetch_page", fake_fetch_page), \
-             mock.patch.object(bs_scrape, "extract_main_content", slow_extract):
+        with mock.patch.object(
+            bs_scrape, "fetch_page", fake_fetch_page
+        ), mock.patch.object(bs_scrape, "extract_main_content", slow_extract):
             start = time.monotonic()
             passages, errors = await bs_scrape.scrape_urls(
                 urls, respect_robots=False, use_jina_fallback=False, use_cache=False
@@ -341,7 +347,7 @@ class PartialSearchHitsTests(unittest.IsolatedAsyncioTestCase):
         return config
 
     async def test_hits_rendered_before_the_cut_are_kept(self):
-        called = {"scrape": []}
+        called: dict = {"scrape": []}
         saved = _hits()
 
         class _ProviderThatAnswersThenHangs:
@@ -365,16 +371,18 @@ class PartialSearchHitsTests(unittest.IsolatedAsyncioTestCase):
         orchestrator = bs_orch.UnifiedSearchOrchestrator(self._config(provider))
         request = _request()
         request.options.deadline_s = 15.0
-        with mock.patch.object(bs_orch, "scrape_urls", fake_scrape), \
-             mock.patch.dict(bs_config.PROFILES["fast"]["stage_caps"],
-                             {"search": 0.3}):
+        with mock.patch.object(bs_orch, "scrape_urls", fake_scrape), mock.patch.dict(
+            bs_config.PROFILES["fast"]["stage_caps"], {"search": 0.3}
+        ):
             result = await orchestrator.research_raw(request)
 
         # la coupure est toujours signalée, et dit combien de hits survivent
         messages = [f"{e.stage}: {e.error}" for e in result.partial_errors]
         self.assertTrue(
-            any(e.stage == "web_search" and "interrompue" in (e.error or "")
-                for e in result.partial_errors),
+            any(
+                e.stage == "web_search" and "interrompue" in (e.error or "")
+                for e in result.partial_errors
+            ),
             messages,
         )
         salvaged = [e for e in result.partial_errors if e.stage == "web_search"]
@@ -401,14 +409,12 @@ class PartialSearchHitsTests(unittest.IsolatedAsyncioTestCase):
         async def fake_scrape(urls, **kwargs):
             return ([], [])
 
-        orchestrator = bs_orch.UnifiedSearchOrchestrator(
-            self._config(_MuteProvider())
-        )
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(self._config(_MuteProvider()))
         request = _request()
         request.options.deadline_s = 15.0
-        with mock.patch.object(bs_orch, "scrape_urls", fake_scrape), \
-             mock.patch.dict(bs_config.PROFILES["fast"]["stage_caps"],
-                             {"search": 0.3}):
+        with mock.patch.object(bs_orch, "scrape_urls", fake_scrape), mock.patch.dict(
+            bs_config.PROFILES["fast"]["stage_caps"], {"search": 0.3}
+        ):
             result = await orchestrator.research_raw(request)
 
         cut = [e for e in result.partial_errors if e.stage == "web_search"]

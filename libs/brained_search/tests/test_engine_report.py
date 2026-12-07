@@ -17,10 +17,12 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from brained_search import orchestrator as bs_orch  # noqa: E402
-from brained_search import config as bs_config  # noqa: E402
 from brained_search.models import Trace  # noqa: E402
 from brained_search.providers.base import EngineReport, SearchHit  # noqa: E402
-from brained_search.providers.searxng import SearXNGProvider, _unresponsive  # noqa: E402
+from brained_search.providers.searxng import (  # noqa: E402
+    SearXNGProvider,
+    _unresponsive,
+)
 
 BLOCKED = ("arxiv", "HTTP error 403 (suspended_time=180)")
 
@@ -31,7 +33,9 @@ class UnresponsiveParsingTests(unittest.TestCase):
         self.assertEqual(_unresponsive(data), [BLOCKED, ("duckduckgo", "timeout")])
 
     def test_bare_string_form_still_works(self):
-        self.assertEqual(_unresponsive({"unresponsive_engines": ["brave"]}), [("brave", "")])
+        self.assertEqual(
+            _unresponsive({"unresponsive_engines": ["brave"]}), [("brave", "")]
+        )
 
     def test_missing_key_is_empty(self):
         self.assertEqual(_unresponsive({}), [])
@@ -47,9 +51,7 @@ class EngineReportTests(unittest.TestCase):
         )
 
     def test_partial_failure_is_not_all_failed(self):
-        report = EngineReport(
-            requested=["arxiv", "brave"], failed=[BLOCKED]
-        )
+        report = EngineReport(requested=["arxiv", "brave"], failed=[BLOCKED])
         self.assertFalse(report.all_failed)
 
     def test_no_requested_engine_means_unknown_not_all_failed(self):
@@ -67,11 +69,20 @@ class ProviderReportTests(unittest.TestCase):
         provider = SearXNGProvider("http://searxng:8080", max_retries=0)
         provider._fetch = mock.AsyncMock(  # type: ignore[method-assign]
             return_value=(
-                [{"url": "https://a.example/1", "title": "A", "content": "x", "engine": "brave"}],
+                [
+                    {
+                        "url": "https://a.example/1",
+                        "title": "A",
+                        "content": "x",
+                        "engine": "brave",
+                    }
+                ],
                 [],
             )
         )
-        asyncio.run(provider.search("q", lang=["fr"], use_cache=False, engines=["brave"]))
+        asyncio.run(
+            provider.search("q", lang=["fr"], use_cache=False, engines=["brave"])
+        )
         self.assertEqual(provider.last_engine_report.failed, [])
 
     def test_report_stale_on_cache_hit_is_dropped(self):
@@ -105,7 +116,7 @@ class OrchestratorTraceTests(unittest.TestCase):
 
     def _run(self, provider):
         trace = Trace(queries=[])
-        errors = []
+        errors: list = []
         bs_orch.UnifiedSearchOrchestrator._report_failed_engines(
             provider, [], mock.Mock(query="benchmarks"), trace, errors
         )
@@ -130,7 +141,7 @@ class OrchestratorTraceTests(unittest.TestCase):
 
     def test_no_error_when_some_hits_came_back(self):
         trace = Trace(queries=[])
-        errors = []
+        errors: list = []
         bs_orch.UnifiedSearchOrchestrator._report_failed_engines(
             self._PartialProvider([BLOCKED]),
             [SearchHit(title="A", url="https://a.example/1")],

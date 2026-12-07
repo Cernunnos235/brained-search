@@ -190,7 +190,11 @@ class GdeltProvider(ApiProvider):
                 f"(attente de {wait:.0f} s, limite de l'API)"
             )
         if wait > 0:
-            logger.info("GDELT : attente de %.1f s (une requête toutes les %g s)", wait, interval)
+            logger.info(
+                "GDELT : attente de %.1f s (une requête toutes les %g s)",
+                wait,
+                interval,
+            )
             await asyncio.sleep(wait)
         return await super()._fetch(params)
 

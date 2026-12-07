@@ -54,14 +54,14 @@ sur le fichier `pipeline_plugins.json`.
 
 Un plugin est un objet structurel (aucune classe de base à hériter) avec :
 
-| Attribut | Sens |
-|---|---|
-| `name` | identique au nom du dossier, `^[a-z0-9_]+$` |
-| `target` | **une** cible : `llm2`, `scraper`, `llm1` ou `output` |
-| `uses` | entrées consommées : `brief`, `keywords` ou `both` |
-| `max_results` | 1 à 50 ; les sorties sont tronquées à cette borne |
-| `profiles` | liste blanche de profils (`fast`, `balanced`, `extended` ; alias `deep`/`long` et noms d'outils MCP) |
-| `local` | métadonnée déclarative ; n'affaiblit **jamais** l'anti-SSRF du scraping |
+| Attribut            | Sens                                                                                                   |
+| ------------------- | ------------------------------------------------------------------------------------------------------ |
+| `name`              | identique au nom du dossier, `^[a-z0-9_]+$`                                                            |
+| `target`            | **une** cible : `llm2`, `scraper`, `llm1` ou `output`                                                  |
+| `uses`              | entrées consommées : `brief`, `keywords` ou `both`                                                     |
+| `max_results`       | 1 à 50 ; les sorties sont tronquées à cette borne                                                      |
+| `profiles`          | liste blanche de profils (`fast`, `balanced`, `extended` ; alias `deep`/`long` et noms d'outils MCP)   |
+| `local`             | métadonnée déclarative ; n'affaiblit **jamais** l'anti-SSRF du scraping                                |
 | `async search(ctx)` | reçoit `PluginContext` (brief, ensembles de mots-clés, langues, budget restant) et rend `PluginOutput` |
 
 Les quatre cibles :

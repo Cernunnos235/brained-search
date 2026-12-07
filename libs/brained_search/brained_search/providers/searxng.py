@@ -109,9 +109,9 @@ def _get_search_cache(ttl_s: Optional[int] = None) -> TTLCache:
 # mais les requêtes SearXNG (une par variante de requête et par utilisateur)
 # ne l'étaient pas — une rafale pouvait saturer l'instance et déclencher les
 # captchas des moteurs.
-_semaphores: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[int, asyncio.Semaphore]]" = (
-    weakref.WeakKeyDictionary()
-)
+_semaphores: (
+    "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[int, asyncio.Semaphore]]"
+) = weakref.WeakKeyDictionary()
 
 
 def _get_semaphore(limit: int) -> asyncio.Semaphore:
@@ -186,7 +186,12 @@ class SearXNGProvider(SearchProvider):
             else DEFAULT_ENGINE_COOLDOWN_S
         )
         self._max_concurrency = max(
-            1, int(max_concurrency if max_concurrency is not None else _env_int("SEARXNG_MAX_CONCURRENCY", 4))
+            1,
+            int(
+                max_concurrency
+                if max_concurrency is not None
+                else _env_int("SEARXNG_MAX_CONCURRENCY", 4)
+            ),
         )
         # Sélection par défaut de l'application, celle qu'une requête qui ne
         # précise rien obtient. `None` = réglage d'environnement (mêmes valeurs
@@ -195,7 +200,9 @@ class SearXNGProvider(SearchProvider):
         self._engines = (
             _engine_names(engines)
             if engines is not None
-            else _engine_names(_env_list("SEARXNG_ENGINES", list(DEFAULT_SEARXNG_ENGINES)))
+            else _engine_names(
+                _env_list("SEARXNG_ENGINES", list(DEFAULT_SEARXNG_ENGINES))
+            )
         )
         self._categories = (
             _engine_names(categories)
@@ -204,13 +211,17 @@ class SearXNGProvider(SearchProvider):
                 _env_list("SEARXNG_CATEGORIES", list(DEFAULT_SEARXNG_CATEGORIES))
             )
         )
-        self._safesearch = str(safesearch) if safesearch is not None else _env_str("SEARXNG_SAFESEARCH", "0")
+        self._safesearch = (
+            str(safesearch)
+            if safesearch is not None
+            else _env_str("SEARXNG_SAFESEARCH", "0")
+        )
         # un AsyncClient par boucle d'événements : réutilisé entre requêtes
         # (pool de connexions), mais jamais partagé entre boucles. Timeout
         # client effectif : une requête ne peut pas pendre indéfiniment.
-        self._clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = (
-            weakref.WeakKeyDictionary()
-        )
+        self._clients: (
+            "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]"
+        ) = weakref.WeakKeyDictionary()
         # moteurs suspendus -> instant (time.monotonic) de fin de cooldown
         self._suspended_until: dict[str, float] = {}
         # état des moteurs de la dernière recherche (``EngineReport``)
@@ -285,7 +296,9 @@ class SearXNGProvider(SearchProvider):
                     resp = await self._client().get(url, params=params)
                     if resp.status_code in (429,) or resp.status_code >= 500:
                         raise httpx.HTTPStatusError(
-                            f"HTTP {resp.status_code}", request=resp.request, response=resp
+                            f"HTTP {resp.status_code}",
+                            request=resp.request,
+                            response=resp,
                         )
                     resp.raise_for_status()
                     data = resp.json()
@@ -295,7 +308,7 @@ class SearXNGProvider(SearchProvider):
                     if attempt >= self._max_retries:
                         break
                     # backoff exponentiel + jitter
-                    await asyncio.sleep(0.4 * (2 ** attempt) + random.uniform(0, 0.3))
+                    await asyncio.sleep(0.4 * (2**attempt) + random.uniform(0, 0.3))
         assert last_exc is not None
         raise last_exc
 
@@ -363,7 +376,8 @@ class SearXNGProvider(SearchProvider):
             for engine, _reason in engines:
                 self._suspended_until[engine] = now + self._engine_cooldown_s
                 logger.info(
-                    "SearXNG: moteur %r suspendu pour %.0fs (signalé en échec par l'instance)",
+                    "SearXNG: moteur %r suspendu pour %.0fs "
+                    "(signalé en échec par l'instance)",
                     engine,
                     self._engine_cooldown_s,
                 )
@@ -383,7 +397,11 @@ class SearXNGProvider(SearchProvider):
 
     def _cache_ttl(self, freshness: Optional[str], override: Optional[int]) -> int:
         """TTL du cache : borné par la fraîcheur demandée."""
-        default = int(override if override else (self._cache_ttl_s or _env_int("SEARCH_CACHE_TTL_S", 86400)))
+        default = int(
+            override
+            if override
+            else (self._cache_ttl_s or _env_int("SEARCH_CACHE_TTL_S", 86400))
+        )
         window = _FRESHNESS_TTL_S.get(freshness or "")
         return min(default, window) if window else default
 
@@ -508,7 +526,9 @@ class SearXNGProvider(SearchProvider):
                 )
         params = {
             "format": "json",
-            "safesearch": str(safesearch if safesearch is not None else self._safesearch),
+            "safesearch": str(
+                safesearch if safesearch is not None else self._safesearch
+            ),
         }
         if selected_engines:
             params["engines"] = ",".join(selected_engines)
@@ -521,7 +541,7 @@ class SearXNGProvider(SearchProvider):
             params["disabled_engines"] = disabled
         # une seule langue valide par requête SearXNG ; plusieurs langues =
         # une requête chacune, fusionnées et dédupliquées
-        langs = [l for l in (lang or []) if l][:MAX_LANGUAGES] or ["en"]
+        langs = [code for code in (lang or []) if code][:MAX_LANGUAGES] or ["en"]
         # **Routage par langue** (``routing.py``) : un moteur anglophone
         # (``github``, ``arxiv``) interrogé pour un ensemble français rend une
         # page hors sujet, et ``gmx`` ne sert que l'allemand. Chaque langue
@@ -593,13 +613,17 @@ class SearXNGProvider(SearchProvider):
             )
             raise
         errors = [
-            (l, r) for l, r in zip(langs, results_per_lang) if isinstance(r, BaseException)
+            (code, result)
+            for code, result in zip(langs, results_per_lang)
+            if isinstance(result, BaseException)
         ]
         if len(errors) == len(langs):
             logger.warning("SearXNG search failed for %r: %s", query, errors[0][1])
             raise errors[0][1]
-        for l, e in errors:
-            logger.warning("SearXNG search failed for %r (lang=%s): %s", query, l, e)
+        for code, error in errors:
+            logger.warning(
+                "SearXNG search failed for %r (lang=%s): %s", query, code, error
+            )
 
         unresponsive: list[tuple[str, str]] = []
         for results in results_per_lang:
@@ -619,9 +643,7 @@ class SearXNGProvider(SearchProvider):
         report.failed = []
         report.add(unresponsive)
         if unresponsive:
-            logger.warning(
-                "SearXNG: %s (requête %r)", report.describe(), query
-            )
+            logger.warning("SearXNG: %s (requête %r)", report.describe(), query)
         if use_cache:
             serialized = [{f: getattr(h, f) for f in _HIT_FIELDS} for h in hits]
             # cache négatif court : une réponse vide est mise en cache aussi,
@@ -686,8 +708,12 @@ class DummyProvider(SearchProvider):
     ):
         return [
             SearchHit(
-                title=h.title, url=h.url, snippet=h.snippet,
-                engine=h.engine, published=h.published, query=query,
+                title=h.title,
+                url=h.url,
+                snippet=h.snippet,
+                engine=h.engine,
+                published=h.published,
+                query=query,
             )
             for h in self._hits[:max_results]
         ]

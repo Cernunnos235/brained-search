@@ -149,9 +149,9 @@ class ApiProvider(SearchProvider):
         self._max_retries = max(0, int(max_retries))
         self._cache = cache
         self._cache_ttl_s = cache_ttl_s
-        self._clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = (
-            weakref.WeakKeyDictionary()
-        )
+        self._clients: (
+            "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]"
+        ) = weakref.WeakKeyDictionary()
 
     # --- ce qu'un fournisseur doit décrire ---------------------------------
     def build_params(
@@ -200,7 +200,9 @@ class ApiProvider(SearchProvider):
 
     def _cache_ttl(self, freshness: Optional[str], override: Optional[int]) -> int:
         default = int(
-            override if override else (self._cache_ttl_s or _env_int("SEARCH_CACHE_TTL_S", 86400))
+            override
+            if override
+            else (self._cache_ttl_s or _env_int("SEARCH_CACHE_TTL_S", 86400))
         )
         window = freshness_cache_ttl(freshness)
         return min(default, window) if window else default

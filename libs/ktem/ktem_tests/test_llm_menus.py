@@ -11,10 +11,11 @@
 import asyncio
 from types import SimpleNamespace
 
-import kotaemon.llms
 from ktem import brained_search_bridge as bridge
 from ktem.pages import brained_search as page
 from theflow.settings import settings as flowsettings
+
+import kotaemon.llms
 
 ERNIE = "baidu/ernie-5.5-flash-preview:free"
 PARTICLE = "particle-ai/particle-1:free"
@@ -53,9 +54,7 @@ def test_llm1_choices_keeps_only_available_curated_models(monkeypatch):
     monkeypatch.setattr(
         page,
         "llms",
-        FakeLLMs(
-            [PARTICLE, "glm-5.3-flash", "deepseek-v4.1-flash"], default=ERNIE
-        ),
+        FakeLLMs([PARTICLE, "glm-5.3-flash", "deepseek-v4.1-flash"], default=ERNIE),
     )
 
     choices = page._llm1_choices()
@@ -83,7 +82,9 @@ def test_llm1_falls_back_to_pool_without_default_entry(monkeypatch):
 
 
 def test_llm1_value_falls_back_to_first_choice(monkeypatch):
-    monkeypatch.setattr(page, "flowsettings", _curated(("a-modele (Ollama)", "a-modele")))
+    monkeypatch.setattr(
+        page, "flowsettings", _curated(("a-modele (Ollama)", "a-modele"))
+    )
     monkeypatch.setattr(page, "llms", FakeLLMs(["a-modele"], default="absent-du-menu"))
 
     choices = page._llm1_choices()
@@ -149,7 +150,9 @@ def test_llm2_value_is_liquid_by_default(monkeypatch):
 
 def test_llm2_value_falls_back_to_first_choice(monkeypatch):
     monkeypatch.setattr(page, "flowsettings", SimpleNamespace(KH_LLM2_DEFAULT=LIQUID))
-    monkeypatch.setattr(page, "llms", FakeLLMs(["autre-modele"], default="autre-modele"))
+    monkeypatch.setattr(
+        page, "llms", FakeLLMs(["autre-modele"], default="autre-modele")
+    )
 
     choices = page._llm2_choices()
 
@@ -247,7 +250,7 @@ def test_search_request_carries_the_configured_fallbacks():
 
 
 def test_provider_client_builds_each_provider(monkeypatch):
-    built = {}
+    built: dict = {}
 
     class FakeChat:
         def __init__(self, *, base_url, model, api_key, timeout):
@@ -273,7 +276,7 @@ def test_provider_client_builds_each_provider(monkeypatch):
 
 
 def test_provider_client_ollama_falls_back_to_local_without_key(monkeypatch):
-    built = {}
+    built: dict = {}
 
     class FakeChat:
         def __init__(self, *, base_url, model, api_key, timeout):
@@ -378,9 +381,7 @@ def test_llm_callable_resolves_a_bare_model_name_to_its_pool_entry(monkeypatch):
     monkeypatch.setattr("ktem.llms.manager.llms", PoolLLMs())
     monkeypatch.setattr(bridge, "_provider_client", lambda provider, model: None)
 
-    call = bridge._llm_callable(
-        "baidu/ernie-5.5-flash-preview:free", "llm1", []
-    )
+    call = bridge._llm_callable("baidu/ernie-5.5-flash-preview:free", "llm1", [])
 
     assert call is not None
     assert asyncio.run(call("prompt")) == "ok"

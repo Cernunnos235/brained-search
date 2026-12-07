@@ -36,6 +36,20 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from .config import resolve_profile
+
+# Service ``fetch_url`` réexporté (lecture gardée d'une page) : le loader peut
+# l'utiliser pour l'essai d'un plugin sans passer par le runtime. Le noqa est
+# répété sur chaque ligne : isort découpe le bloc et autoflake supprime les noms
+# qui ne sont pas protégés individuellement.
+from .fetch_service import PLUGIN_FETCH_DEFAULT_TIMEOUT_S  # noqa: F401
+from .fetch_service import PLUGIN_FETCH_MAX_PASSAGES  # noqa: F401
+from .fetch_service import PLUGIN_FETCH_MAX_TEXT_CHARS  # noqa: F401
+from .fetch_service import PLUGIN_FETCH_MAX_TIMEOUT_S  # noqa: F401
+from .fetch_service import build_plugin_services  # noqa: F401
+from .fetch_service import complete_plugin_services  # noqa: F401
+from .fetch_service import default_plugin_services  # noqa: F401
+from .fetch_service import make_fetch_url  # noqa: F401
+from .fetch_service import plugin_fetch_timeout  # noqa: F401
 from .models import MAX_LANGUAGES, PartialError, Passage, SearchRequest, Trace
 from .providers.base import SearchHit, normalize_url
 from .scrape import html_to_passages
@@ -116,25 +130,6 @@ def plugin_languages(request: SearchRequest) -> list[str]:
         if text and text not in ordered:
             ordered.append(text)
     return ordered[:MAX_LANGUAGES]
-
-
-# Le service ``fetch_url`` (lecture de page gardée) vit dans
-# :mod:`brained_search.fetch_service` : le loader peut ainsi l'utiliser pour
-# l'essai d'un plugin sans importer ce module (cycle), et le runtime comme les
-# outils MCP partagent exactement la même construction de ``PluginServices``.
-from .fetch_service import (  # noqa: F401 - réexport public
-    PLUGIN_FETCH_DEFAULT_TIMEOUT_S,
-)
-from .fetch_service import PLUGIN_FETCH_MAX_PASSAGES  # noqa: F401 - réexport public
-from .fetch_service import PLUGIN_FETCH_MAX_TEXT_CHARS  # noqa: F401 - réexport public
-from .fetch_service import PLUGIN_FETCH_MAX_TIMEOUT_S  # noqa: F401 - réexport public
-from .fetch_service import build_plugin_services  # noqa: F401 - réexport public
-from .fetch_service import complete_plugin_services  # noqa: F401 - réexport public
-from .fetch_service import default_plugin_services  # noqa: F401 - réexport public
-from .fetch_service import make_fetch_url  # noqa: F401 - réexport public
-from .fetch_service import (  # noqa: E402  (réexport après les constantes); noqa: F401 - réexport public
-    plugin_fetch_timeout,
-)
 
 
 @dataclass

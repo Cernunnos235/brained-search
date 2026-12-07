@@ -230,9 +230,9 @@ class OpenAlexProvider(SearchProvider):
         self._max_retries = max(0, int(max_retries))
         self._cache = cache
         self._cache_ttl_s = cache_ttl_s
-        self._clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = (
-            weakref.WeakKeyDictionary()
-        )
+        self._clients: (
+            "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]"
+        ) = weakref.WeakKeyDictionary()
 
     def _client(self) -> httpx.AsyncClient:
         loop = asyncio.get_running_loop()
@@ -244,7 +244,9 @@ class OpenAlexProvider(SearchProvider):
 
     def _cache_ttl(self, freshness: Optional[str], override: Optional[int]) -> int:
         default = int(
-            override if override else (self._cache_ttl_s or _env_int("SEARCH_CACHE_TTL_S", 86400))
+            override
+            if override
+            else (self._cache_ttl_s or _env_int("SEARCH_CACHE_TTL_S", 86400))
         )
         window = _FRESHNESS_TTL_S.get(str(freshness or "").strip().lower())
         return min(default, window) if window else default
@@ -291,7 +293,10 @@ class OpenAlexProvider(SearchProvider):
         for attempt in range(self._max_retries + 1):
             try:
                 resp = await self._client().get(
-                    self.base_url, params=params, headers=headers, timeout=self.timeout_s
+                    self.base_url,
+                    params=params,
+                    headers=headers,
+                    timeout=self.timeout_s,
                 )
                 if resp.status_code == 429 or resp.status_code >= 500:
                     raise httpx.HTTPStatusError(
@@ -307,7 +312,7 @@ class OpenAlexProvider(SearchProvider):
                 last_exc = e
                 if attempt >= self._max_retries:
                     break
-                await asyncio.sleep(0.4 * (2 ** attempt) + random.uniform(0, 0.3))
+                await asyncio.sleep(0.4 * (2**attempt) + random.uniform(0, 0.3))
         assert last_exc is not None
         raise last_exc
 

@@ -32,8 +32,8 @@ Ce que le module prend en compte, et qui n'est pas évident :
 from __future__ import annotations
 
 import re
-from xml.etree import ElementTree
 from typing import Optional
+from xml.etree import ElementTree
 
 from ..config import DEFAULT_ARXIV_URL
 from .api_base import ApiProvider, clip

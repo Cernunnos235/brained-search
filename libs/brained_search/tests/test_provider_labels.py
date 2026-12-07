@@ -41,9 +41,7 @@ class StripProviderPrefixTests(unittest.TestCase):
             strip_provider_prefix("or-baidu/ernie-5.5-flash-preview:free"),
             "baidu/ernie-5.5-flash-preview:free",
         )
-        self.assertEqual(
-            strip_provider_prefix("lgw-kimi-k3.1-pro"), "kimi-k3.1-pro"
-        )
+        self.assertEqual(strip_provider_prefix("lgw-kimi-k3.1-pro"), "kimi-k3.1-pro")
         self.assertEqual(strip_provider_prefix("oc-gpt-oss:20b"), "gpt-oss:20b")
 
     def test_bare_model_name_is_unchanged(self):
@@ -106,7 +104,9 @@ class OpenAiCompatibleLlmTests(unittest.TestCase):
         capture: dict = {}
         with unittest.mock.patch.dict("os.environ", env, clear=False):
             llm = _openai_compatible_llm("LLM1")
-            self.assertIsNotNone(llm, "configuration sum_LLM (LLM1) considérée incomplète")
+            self.assertIsNotNone(
+                llm, "configuration sum_LLM (LLM1) considérée incomplète"
+            )
             with unittest.mock.patch.object(
                 __import__("httpx").AsyncClient, "post", _fake_post(capture)
             ):
@@ -122,7 +122,9 @@ class OpenAiCompatibleLlmTests(unittest.TestCase):
             }
         )
         self.assertEqual(capture["model"], "baidu/ernie-5.5-flash-preview:free")
-        self.assertEqual(capture["url"], "https://openrouter.ai/api/v1/chat/completions")
+        self.assertEqual(
+            capture["url"], "https://openrouter.ai/api/v1/chat/completions"
+        )
 
     def test_bare_model_is_sent_unchanged(self):
         capture = self._call_with_env(
@@ -173,7 +175,9 @@ class FallbackSpecTests(unittest.TestCase):
     def test_empty_entries_are_dropped(self):
         self.assertEqual(_fallback_specs(None), [])
         self.assertEqual(_fallback_specs(""), [])
-        self.assertEqual(_fallback_specs([{"provider": "openrouter", "model": " "}]), [])
+        self.assertEqual(
+            _fallback_specs([{"provider": "openrouter", "model": " "}]), []
+        )
 
 
 class WithFallbacksTests(unittest.TestCase):
@@ -188,7 +192,9 @@ class WithFallbacksTests(unittest.TestCase):
             calls.append("backup")
             return "ok"
 
-        chain = _with_fallbacks(primary, _fallback_specs([{"provider": "x", "model": "y"}]))
+        chain = _with_fallbacks(
+            primary, _fallback_specs([{"provider": "x", "model": "y"}])
+        )
         # _provider_llm refuse le fournisseur inconnu : on teste la cascade
         # explicitement en remplaçant la construction du repli
         with unittest.mock.patch(

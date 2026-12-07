@@ -208,9 +208,9 @@ class SemanticScholarProvider(SearchProvider):
         self._cooldown_s = (
             float(cooldown_s) if cooldown_s is not None else float(DEFAULT_COOLDOWN_S)
         )
-        self._clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = (
-            weakref.WeakKeyDictionary()
-        )
+        self._clients: (
+            "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]"
+        ) = weakref.WeakKeyDictionary()
 
     def _client(self) -> httpx.AsyncClient:
         loop = asyncio.get_running_loop()
@@ -222,7 +222,9 @@ class SemanticScholarProvider(SearchProvider):
 
     def _cache_ttl(self, freshness: Optional[str], override: Optional[int]) -> int:
         default = int(
-            override if override else (self._cache_ttl_s or _env_int("SEARCH_CACHE_TTL_S", 86400))
+            override
+            if override
+            else (self._cache_ttl_s or _env_int("SEARCH_CACHE_TTL_S", 86400))
         )
         window = freshness_cache_ttl(freshness)
         return min(default, window) if window else default
@@ -283,19 +285,20 @@ class SemanticScholarProvider(SearchProvider):
                 if resp.status_code >= 400:
                     # 400/401/403 : rejouer la même requête ne changerait rien
                     raise RuntimeError(
-                        f"Semantic Scholar HTTP {resp.status_code}: {_error_detail(resp)}"
+                        f"Semantic Scholar HTTP {resp.status_code}: "
+                        f"{_error_detail(resp)}"
                     )
                 return resp.json() if resp.content else {}
             except (httpx.TransportError, httpx.HTTPStatusError) as e:
                 last_exc = e
                 if attempt >= self._max_retries:
                     break
-                await asyncio.sleep(0.6 * (2 ** attempt) + random.uniform(0, 0.3))
+                await asyncio.sleep(0.6 * (2**attempt) + random.uniform(0, 0.3))
             except SemanticScholarThrottled as e:
                 last_exc = e
                 if attempt >= self._max_retries:
                     break
-                await asyncio.sleep(1.0 * (2 ** attempt) + random.uniform(0, 0.5))
+                await asyncio.sleep(1.0 * (2**attempt) + random.uniform(0, 0.5))
         assert last_exc is not None
         raise last_exc
 
@@ -323,9 +326,7 @@ class SemanticScholarProvider(SearchProvider):
         l'interroger ou non) et ne sont acceptés que pour respecter le contrat
         commun.
         """
-        params = self.build_params(
-            query, max_results=max_results, freshness=freshness
-        )
+        params = self.build_params(query, max_results=max_results, freshness=freshness)
         cache = self._cache or _get_cache(self._cache_ttl_s)
         if use_cache:
             cached = cache.get("search", params)

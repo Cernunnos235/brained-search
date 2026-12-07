@@ -121,9 +121,9 @@ class BrightDataProvider(SearchProvider):
         self.blocklist = blocklist if blocklist is not None else DomainBlocklist()
         self._cache = cache
         self._cache_ttl_s = cache_ttl_s
-        self._clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = (
-            weakref.WeakKeyDictionary()
-        )
+        self._clients: (
+            "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]"
+        ) = weakref.WeakKeyDictionary()
 
     def _client(self) -> httpx.AsyncClient:
         loop = asyncio.get_running_loop()
@@ -170,9 +170,7 @@ class BrightDataProvider(SearchProvider):
         jamais recopier la clé.
         """
         if not self.api_key:
-            raise RuntimeError(
-                "Bright Data key missing (BRAINED_BRIGHTDATA_API_KEY)"
-            )
+            raise RuntimeError("Bright Data key missing (BRAINED_BRIGHTDATA_API_KEY)")
         if not self.zone:
             raise RuntimeError("Bright Data zone missing (BRAINED_BRIGHTDATA_ZONE)")
         headers = {
@@ -190,12 +188,12 @@ class BrightDataProvider(SearchProvider):
                 last_exc = e
                 if attempt >= self._max_retries:
                     break
-                await asyncio.sleep(0.4 * (2 ** attempt) + random.uniform(0, 0.3))
+                await asyncio.sleep(0.4 * (2**attempt) + random.uniform(0, 0.3))
                 continue
 
             retryable = resp.status_code == 429 or resp.status_code >= 500
             if retryable and attempt < self._max_retries:
-                await asyncio.sleep(0.4 * (2 ** attempt) + random.uniform(0, 0.3))
+                await asyncio.sleep(0.4 * (2**attempt) + random.uniform(0, 0.3))
                 continue
             if resp.status_code >= 400:
                 raise RuntimeError(
@@ -217,9 +215,7 @@ class BrightDataProvider(SearchProvider):
         return message
 
     # ------------------------------------------------------------------ parsing
-    def parse_hits(
-        self, html: str, query: str
-    ) -> tuple[list[SearchHit], int]:
+    def parse_hits(self, html: str, query: str) -> tuple[list[SearchHit], int]:
         """Résultats organiques du HTML Baidu, et nombre de blocs écartés.
 
         Un bloc n'est un résultat que s'il porte l'attribut **``mu``** (l'URL

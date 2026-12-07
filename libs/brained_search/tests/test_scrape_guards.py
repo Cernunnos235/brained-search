@@ -22,11 +22,14 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import httpcore  # noqa: E402
-
 from brained_search import scrape  # noqa: E402
 from brained_search.cache import TTLCache  # noqa: E402
 
-HTML = "<html><head><title>T</title></head><body><article>" + "contenu " * 100 + "</article></body></html>"
+HTML = (
+    "<html><head><title>T</title></head><body><article>"
+    + "contenu " * 100
+    + "</article></body></html>"
+)
 
 
 class SSRFGuardTests(unittest.TestCase):
@@ -119,8 +122,10 @@ class MultiIPTests(unittest.IsolatedAsyncioTestCase):
 
         with mock.patch.object(scrape, "_pinned_get", fake_get):
             result = await scrape._pinned_get_any(
-                "https://example.com/", ("2001:db8::1", "93.184.216.34"),
-                timeout_s=1.0, headers={},
+                "https://example.com/",
+                ("2001:db8::1", "93.184.216.34"),
+                timeout_s=1.0,
+                headers={},
             )
         self.assertIs(result, sentinel)
         self.assertEqual(attempts, ["2001:db8::1", "93.184.216.34"])
@@ -205,9 +210,9 @@ class RobotsTests(unittest.IsolatedAsyncioTestCase):
         async def fake_get(url, ips, *, timeout_s, headers):
             raise AssertionError("aucune requête ne doit partir")
 
-        with mock.patch.object(scrape, "resolve_public_ips", lambda url: ("93.184.216.34",)), mock.patch.object(
-            scrape, "_pinned_get_any", fake_get
-        ):
+        with mock.patch.object(
+            scrape, "resolve_public_ips", lambda url: ("93.184.216.34",)
+        ), mock.patch.object(scrape, "_pinned_get_any", fake_get):
             with self.assertRaises(ValueError) as ctx:
                 await scrape.fetch_page(
                     "https://example.com/page",

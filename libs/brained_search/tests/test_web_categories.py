@@ -2,25 +2,21 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import unittest
-from pathlib import Path
 from typing import get_args
 from unittest import mock
 
 import httpx
-from pydantic import ValidationError
-
 from brained_search import orchestrator as bs_orch
 from brained_search.categories import (
     _CATEGORY_NAMES,
     API_ENGINES,
     CATEGORY_LABELS,
     CATEGORY_SOURCE_LABELS,
+    DEFAULT_CATEGORY_SOURCES,
     SEARCH_CATEGORIES,
     CategorySourceRegistry,
-    DEFAULT_CATEGORY_SOURCES,
     SearchCategory,
     WebQuery,
     parse_engine_list,
@@ -32,6 +28,7 @@ from brained_search.provider_plugins import SearchPluginRegistry
 from brained_search.providers.base import SearchHit, SearchProvider
 from brained_search.providers.langsearch import LangSearchProvider
 from brained_search.providers.searxng import SearXNGProvider
+from pydantic import ValidationError
 
 
 class CategoryContractTests(unittest.TestCase):
@@ -48,9 +45,7 @@ class CategoryContractTests(unittest.TestCase):
                 "general": ("brave", "duckduckgo", "google", "startpage"),
                 "news": ("brave.news", "duckduckgo news", "google news", "gdelt"),
                 "it": ("github", "stackoverflow", "dblp", "wikipedia"),
-                "legal": (
-                    "openalex", "crossref", "hal", "google scholar", "wikipedia"
-                ),
+                "legal": ("openalex", "crossref", "hal", "google scholar", "wikipedia"),
                 "cybersecurity": ("github", "stackoverflow", "arxiv", "openalex"),
                 "medical": ("europepmc", "pubmed"),
                 "academic": (
@@ -72,7 +67,10 @@ class CategoryContractTests(unittest.TestCase):
                     "dblp",
                 ),
                 "finance": (
-                    "google news", "brave.news", "duckduckgo news", "wikipedia"
+                    "google news",
+                    "brave.news",
+                    "duckduckgo news",
+                    "wikipedia",
                 ),
                 "economy": ("openalex", "google scholar", "crossref", "hal"),
                 "geopolitics": (
@@ -120,7 +118,14 @@ class CategoryContractTests(unittest.TestCase):
         ]
         self.assertEqual(
             [registry.searxng_engines("general", i) for i in range(6)],
-            [["brave"], ["duckduckgo"], ["google"], ["startpage"], ["brave"], ["duckduckgo"]],
+            [
+                ["brave"],
+                ["duckduckgo"],
+                ["google"],
+                ["startpage"],
+                ["brave"],
+                ["duckduckgo"],
+            ],
         )
         dispatch = registry.dispatch(groups[0], 0)
         self.assertEqual(dispatch[0]["engines"], ["brave"])
@@ -153,7 +158,10 @@ class CategoryContractTests(unittest.TestCase):
             self.assertEqual(second, ["searxng", "langsearch", "anysearch"] + extra)
 
     def test_ui_engine_aliases_become_canonical_searxng_names(self):
-        self.assertEqual(parse_engine_list("Brave News, DuckDuckGo News"), ["brave.news", "duckduckgo news"])
+        self.assertEqual(
+            parse_engine_list("Brave News, DuckDuckGo News"),
+            ["brave.news", "duckduckgo news"],
+        )
         self.assertEqual(parse_engine_list("Google Scholar"), ["google scholar"])
 
     def test_invalid_language_is_rejected(self):
@@ -175,7 +183,9 @@ class RecordingSearx(SearXNGProvider):
 
     async def _fetch(self, query, language, params):
         self.requests.append({"query": query, "language": language, **params})
-        return [{"url": f"https://{query.replace(' ', '-')}.example", "title": query}], []
+        return [
+            {"url": f"https://{query.replace(' ', '-')}.example", "title": query}
+        ], []
 
 
 class GroupedPipelineTests(unittest.IsolatedAsyncioTestCase):
@@ -186,7 +196,9 @@ class GroupedPipelineTests(unittest.IsolatedAsyncioTestCase):
 
         def handler(request):
             lang_payloads.append(json.loads(request.content))
-            return httpx.Response(200, json={"code": 200, "data": {"webPages": {"value": []}}})
+            return httpx.Response(
+                200, json={"code": 200, "data": {"webPages": {"value": []}}}
+            )
 
         lang._client = lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
         config = BrainedSearchConfig(
@@ -199,23 +211,42 @@ class GroupedPipelineTests(unittest.IsolatedAsyncioTestCase):
             brief="Compare recent news with older academic sources for a report",
             keyword_sets=[["fresh news"], ["research paper"]],
             web_queries=[
-                {"keywords": ["fresh news"], "language": "fr", "category": "news", "time_range": "week"},
-                {"keywords": ["research paper"], "language": "en", "category": "academic", "time_range": "year"},
+                {
+                    "keywords": ["fresh news"],
+                    "language": "fr",
+                    "category": "news",
+                    "time_range": "week",
+                },
+                {
+                    "keywords": ["research paper"],
+                    "language": "en",
+                    "category": "academic",
+                    "time_range": "year",
+                },
             ],
             sources=["web"],
             profile="extended",
         )
         settings = bs_orch.effective_settings(
-            request.model_copy(update={"options": request.options.model_copy(update={"query_variants": 0})}),
+            request.model_copy(
+                update={
+                    "options": request.options.model_copy(update={"query_variants": 0})
+                }
+            ),
             PROFILES["extended"],
             config,
         )
         with mock.patch.object(bs_orch, "scrape_urls", AsyncMockScrape):
             passages, errors = await orchestrator._run_grouped_web(
-                request, settings, __import__("brained_search.models", fromlist=["Trace"]).Trace(), lambda: 100
+                request,
+                settings,
+                __import__("brained_search.models", fromlist=["Trace"]).Trace(),
+                lambda: 100,
             )
         self.assertFalse(errors)
-        self.assertEqual([call["query"] for call in searx.requests], ["fresh news", "research paper"])
+        self.assertEqual(
+            [call["query"] for call in searx.requests], ["fresh news", "research paper"]
+        )
         self.assertEqual(searx.requests[0]["language"], "fr")
         self.assertEqual(searx.requests[0]["engines"], "brave.news")
         self.assertEqual(searx.requests[0]["time_range"], "week")
@@ -244,11 +275,15 @@ class GroupedPipelineTests(unittest.IsolatedAsyncioTestCase):
     async def test_plugin_is_called_only_for_assigned_category(self):
         class Plugin(SearchProvider):
             name = "my_api"
+
             def __init__(self, config=None):
                 self.calls = []
+
             async def search(self, query, **kwargs):
                 self.calls.append((query, kwargs))
-                return [SearchHit(title="Plugin", url="https://plugin.example", query=query)]
+                return [
+                    SearchHit(title="Plugin", url="https://plugin.example", query=query)
+                ]
 
         plugins = SearchPluginRegistry()
         plugin = Plugin()
@@ -270,7 +305,10 @@ class GroupedPipelineTests(unittest.IsolatedAsyncioTestCase):
         settings = bs_orch.effective_settings(request, PROFILES["fast"], config)
         with mock.patch.object(bs_orch, "scrape_urls", AsyncMockScrape):
             await orchestrator._run_grouped_web(
-                request, settings, __import__("brained_search.models", fromlist=["Trace"]).Trace(), lambda: 100
+                request,
+                settings,
+                __import__("brained_search.models", fromlist=["Trace"]).Trace(),
+                lambda: 100,
             )
         self.assertEqual(plugin.calls[0][0], "retrieval")
         self.assertEqual(plugin.calls[0][1]["lang"], ["en"])
@@ -298,7 +336,10 @@ class GroupedPipelineTests(unittest.IsolatedAsyncioTestCase):
         settings = bs_orch.effective_settings(request, PROFILES["fast"], config)
         with mock.patch.object(bs_orch, "scrape_urls", AsyncMockScrape):
             passages, errors = await orchestrator._run_grouped_web(
-                request, settings, __import__("brained_search.models", fromlist=["Trace"]).Trace(), lambda: 100
+                request,
+                settings,
+                __import__("brained_search.models", fromlist=["Trace"]).Trace(),
+                lambda: 100,
             )
         self.assertEqual(passages, [])
         self.assertEqual(len(errors), 1)
@@ -308,7 +349,10 @@ class GroupedPipelineTests(unittest.IsolatedAsyncioTestCase):
 
 
 async def AsyncMockScrape(urls, **kwargs):
-    return [{"url": u, "title": "Title", "text": "Source passage", "date": None} for u in urls], []
+    return [
+        {"url": u, "title": "Title", "text": "Source passage", "date": None}
+        for u in urls
+    ], []
 
 
 class _Orchestrator:
@@ -317,9 +361,11 @@ class _Orchestrator:
         self.requests = []
         self.raw_requests = []
         self.last_passages = {}
+
     async def research(self, request):
         self.requests.append(request)
         return SearchResult(answer="ok")
+
     async def research_raw(self, request):
         self.raw_requests.append(request)
         return SearchResult(answer="raw")
@@ -332,15 +378,27 @@ class MCPToolTests(unittest.IsolatedAsyncioTestCase):
     async def test_four_search_tools_are_exposed(self):
         server = self._server()
         names = {tool.name for tool in await server.list_tools()}
-        self.assertTrue({"rag_search", "fast_search", "brained_search", "deep_brained_search"} <= set(ALL_TOOLS))
-        self.assertTrue({"fast_search", "brained_search", "deep_brained_search"} <= names)
+        self.assertTrue(
+            {"rag_search", "fast_search", "brained_search", "deep_brained_search"}
+            <= set(ALL_TOOLS)
+        )
+        self.assertTrue(
+            {"fast_search", "brained_search", "deep_brained_search"} <= names
+        )
 
     async def test_schema_has_structured_groups_and_no_profile(self):
         tools = {tool.name: tool for tool in await self._server().list_tools()}
-        for name in tools.keys() & {"fast_search", "brained_search", "deep_brained_search"}:
+        for name in tools.keys() & {
+            "fast_search",
+            "brained_search",
+            "deep_brained_search",
+        }:
             schema = tools[name].inputSchema
             group = schema["$defs"]["WebQuery"]
-            self.assertEqual(set(group["properties"]), {"keywords", "language", "category", "time_range"})
+            self.assertEqual(
+                set(group["properties"]),
+                {"keywords", "language", "category", "time_range"},
+            )
             self.assertEqual(
                 group["properties"]["category"]["enum"],
                 [
@@ -376,15 +434,23 @@ class MCPToolTests(unittest.IsolatedAsyncioTestCase):
     async def test_balanced_and_deep_have_fixed_profiles(self):
         orchestrator = _Orchestrator()
         server = self._server(orchestrator)
-        await server.call_tool("brained_search", {
-            "brief": "A sufficiently detailed research brief",
-            "keyword_sets": [{"keywords": ["RAG"]}],
-        })
-        await server.call_tool("deep_brained_search", {
-            "brief": "A sufficiently detailed deep research brief",
-            "keyword_sets": [{"keywords": ["RAG"]}] * 5,
-        })
-        self.assertEqual([r.profile for r in orchestrator.requests], ["balanced", "extended"])
+        await server.call_tool(
+            "brained_search",
+            {
+                "brief": "A sufficiently detailed research brief",
+                "keyword_sets": [{"keywords": ["RAG"]}],
+            },
+        )
+        await server.call_tool(
+            "deep_brained_search",
+            {
+                "brief": "A sufficiently detailed deep research brief",
+                "keyword_sets": [{"keywords": ["RAG"]}] * 5,
+            },
+        )
+        self.assertEqual(
+            [r.profile for r in orchestrator.requests], ["balanced", "extended"]
+        )
         self.assertEqual(len(orchestrator.requests[1].web_queries), 5)
 
     async def test_group_limit_is_enforced(self):
@@ -418,10 +484,13 @@ class MCPToolTests(unittest.IsolatedAsyncioTestCase):
     async def test_legacy_global_language_and_engine_parameters_are_not_accepted(self):
         server = self._server()
         with self.assertRaises(Exception):
-            await server.call_tool("fast_search", {
-                "brief": "A sufficiently detailed fast research brief",
-                "keyword_sets": [["RAG"]],
-            })
+            await server.call_tool(
+                "fast_search",
+                {
+                    "brief": "A sufficiently detailed fast research brief",
+                    "keyword_sets": [["RAG"]],
+                },
+            )
 
 
 if __name__ == "__main__":

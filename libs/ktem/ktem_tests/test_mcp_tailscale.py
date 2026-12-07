@@ -41,7 +41,7 @@ def _status_json(hostname: str = "poste.tailnet-abc.ts.net.") -> str:
 
 def _serve_status_json(allow_funnel: bool, port: int = 443) -> str:
     """Sortie de `tailscale serve status --json` (AllowFunnel = port public)."""
-    data = {"TCP": {str(port): {"HTTPS": True}}, "Web": {}}
+    data: dict = {"TCP": {str(port): {"HTTPS": True}}, "Web": {}}
     if allow_funnel:
         data["AllowFunnel"] = {f"poste.tailnet-abc.ts.net:{port}": True}
     return json.dumps(data)
@@ -431,6 +431,7 @@ def test_endpoint_summary_warns_when_funnel_not_applied(
 
 def test_funnel_public_reads_allow_funnel(monkeypatch: pytest.MonkeyPatch) -> None:
     """`funnel_public` lit AllowFunnel, pas la simple demande d'exposition."""
+
     def fake_run(settings, *args, **kwargs):
         return _completed(0, _serve_status_json(allow_funnel=True))
 
@@ -448,12 +449,16 @@ def test_funnel_public_false_when_serve_only(monkeypatch: pytest.MonkeyPatch) ->
     assert not tailscale.funnel_public(_settings())
 
 
-def test_last_message_keeps_previous_serve_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_last_message_keeps_previous_serve_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Un échec de Funnel reste lisible : c'est ce que l'interface affiche."""
     monkeypatch.setattr(
         tailscale,
         "_run",
-        lambda *args, **kwargs: _completed(1, "", "Funnel is not enabled for your tailnet"),
+        lambda *args, **kwargs: _completed(
+            1, "", "Funnel is not enabled for your tailnet"
+        ),
     )
     tailscale.enable(_settings(BRAINED_MCP_TAILSCALE_FUNNEL="true"))
     assert "Funnel is not enabled" in tailscale.last_message()

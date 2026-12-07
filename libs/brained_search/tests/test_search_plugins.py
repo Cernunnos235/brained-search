@@ -18,16 +18,16 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from brained_search import search_plugins as sp  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
-from brained_search import search_plugins as sp  # noqa: E402
-
 #: Plugin minimal valide ; ``name`` est remplacé par le nom du dossier.
-GOOD_PLUGIN = '''
+GOOD_PLUGIN = """
 from brained_search.search_plugins import PluginHit, PluginOutput
 
 
@@ -43,9 +43,9 @@ class Plugin:
 
     async def search(self, ctx):
         return PluginOutput(hits=[PluginHit(url="https://example.com/{name}")])
-'''
+"""
 
-CLASS_ATTRS_PLUGIN = '''
+CLASS_ATTRS_PLUGIN = """
 from brained_search.search_plugins import PluginOutput
 
 
@@ -61,9 +61,9 @@ class Plugin:
 
     async def search(self, ctx):
         return PluginOutput()
-'''
+"""
 
-NO_SERVICES_PLUGIN = '''
+NO_SERVICES_PLUGIN = """
 from brained_search.search_plugins import PluginOutput
 
 
@@ -75,7 +75,7 @@ class Plugin:
 
     async def search(self, ctx):
         return PluginOutput()
-'''
+"""
 
 
 @contextlib.contextmanager
@@ -102,7 +102,9 @@ def write_plugin(
     """Écrit une arborescence de plugin de travail sous ``root``."""
     base = root / name
     base.mkdir(parents=True, exist_ok=True)
-    text = source if source is not None else GOOD_PLUGIN.format(name=name, marker="work")
+    text = (
+        source if source is not None else GOOD_PLUGIN.format(name=name, marker="work")
+    )
     (base / "plugin.py").write_text(text, encoding="utf-8")
     data = {
         "name": name,
@@ -238,7 +240,9 @@ class ValidatePluginTests(TempRootTestCase):
         self.assertEqual(sp.validate_plugin(self.Good()), [])
 
     def test_invalid_attributes_are_reported(self):
-        class Bad(self.Good):
+        Good: Any = self.Good
+
+        class Bad(Good):
             name = "Bad-Name"
             target = "web"
             uses = "everything"
@@ -248,12 +252,19 @@ class ValidatePluginTests(TempRootTestCase):
                 return sp.PluginOutput()
 
         errors = " | ".join(sp.validate_plugin(Bad()))
-        for fragment in ("nom invalide", "cible invalide", "usage invalide",
-                         "max_results hors bornes", "coroutine"):
+        for fragment in (
+            "nom invalide",
+            "cible invalide",
+            "usage invalide",
+            "max_results hors bornes",
+            "coroutine",
+        ):
             self.assertIn(fragment, errors)
 
     def test_reserved_and_too_large_results_are_reported(self):
-        class Reserved(self.Good):
+        Good: Any = self.Good
+
+        class Reserved(Good):
             name = "searxng"
             max_results = sp.MAX_PLUGIN_RESULTS + 1
 
@@ -277,8 +288,7 @@ class TruncateOutputTests(TempRootTestCase):
             for _ in range(60)
         ]
         documents = [
-            sp.PluginDocument(text="D" * 25000, source="rapport.pdf")
-            for _ in range(60)
+            sp.PluginDocument(text="D" * 25000, source="rapport.pdf") for _ in range(60)
         ]
         original = sp.PluginOutput(hits=hits)
         bounded = sp.truncate_output(original, 1000)
@@ -298,9 +308,7 @@ class TruncateOutputTests(TempRootTestCase):
 
     def test_custom_limits_are_applied(self):
         out = sp.PluginOutput(
-            passages=[
-                sp.PluginPassage(text="P" * 100, source="s") for _ in range(5)
-            ],
+            passages=[sp.PluginPassage(text="P" * 100, source="s") for _ in range(5)],
             documents=[sp.PluginDocument(text="D" * 100, source="s")],
         )
         bounded = sp.truncate_output(out, 2, max_passage_chars=10)
@@ -394,9 +402,7 @@ class LoadingTests(TempRootTestCase):
         self.assertEqual(plugins[0].max_results, 7)
 
     def test_plugin_without_services_constructor(self):
-        write_plugin(
-            self.root, "alpha", NO_SERVICES_PLUGIN.format(name="alpha")
-        )
+        write_plugin(self.root, "alpha", NO_SERVICES_PLUGIN.format(name="alpha"))
         with plugin_env(self.root, "alpha"):
             plugins, errors = sp.load_plugins()
         self.assertEqual(errors, [])
@@ -414,9 +420,7 @@ class LoadingTests(TempRootTestCase):
         self.assertEqual(plugins[0].services.config["base"], 1)
 
     def test_broken_plugin_does_not_block_the_others(self):
-        broken = (
-            "raise RuntimeError('panne volontaire')\n"
-        )
+        broken = "raise RuntimeError('panne volontaire')\n"
         write_plugin(self.root, "broken", broken)
         write_plugin(self.root, "alpha")
         with plugin_env(self.root, "broken,alpha"):
@@ -695,7 +699,9 @@ class SnapshotTests(TempRootTestCase):
         self.assertEqual(
             (first / "plugin.py").read_text(encoding="utf-8"), first_source
         )
-        self.assertEqual((second / "plugin.py").read_text(encoding="utf-8"), first_source)
+        self.assertEqual(
+            (second / "plugin.py").read_text(encoding="utf-8"), first_source
+        )
         self.assertTrue((second / "config.toml").is_file())
         self.assertTrue((second / "manifest.json").is_file())
 
@@ -808,9 +814,7 @@ class PublicAttributeTests(TempRootTestCase):
             self.root,
             "alpha",
             config=(
-                'api_url = "https://unit.test/api"\n'
-                "timeout_s = 1.5\n"
-                "weight = 2\n"
+                'api_url = "https://unit.test/api"\n' "timeout_s = 1.5\n" "weight = 2\n"
             ),
         )
         with plugin_env(self.root, "alpha"):
@@ -984,12 +988,8 @@ class TargetOutputValidationTests(TempRootTestCase):
 
     def test_llm1_accepts_passages_and_documents_only(self):
         hits = sp.PluginOutput(hits=[sp.PluginHit(url="https://example.com/a")])
-        passages = sp.PluginOutput(
-            passages=[sp.PluginPassage(text="t", source="s")]
-        )
-        documents = sp.PluginOutput(
-            documents=[sp.PluginDocument(text="t", source="s")]
-        )
+        passages = sp.PluginOutput(passages=[sp.PluginPassage(text="t", source="s")])
+        documents = sp.PluginOutput(documents=[sp.PluginDocument(text="t", source="s")])
         both = sp.PluginOutput(
             passages=[sp.PluginPassage(text="t", source="s")],
             documents=[sp.PluginDocument(text="t", source="s")],
@@ -1005,18 +1005,14 @@ class TargetOutputValidationTests(TempRootTestCase):
     def test_output_target_accepts_data_only(self):
         data = sp.PluginOutput(data={"summary": "ok"})
         hits = sp.PluginOutput(hits=[sp.PluginHit(url="https://example.com/a")])
-        passages = sp.PluginOutput(
-            passages=[sp.PluginPassage(text="t", source="s")]
-        )
+        passages = sp.PluginOutput(passages=[sp.PluginPassage(text="t", source="s")])
         self.assertEqual(sp.validate_output_for_target(data, "output"), [])
         self.assertEqual(sp.validate_output_for_target(sp.PluginOutput(), "output"), [])
         self.assertTrue(sp.validate_output_for_target(hits, "output"))
         self.assertTrue(sp.validate_output_for_target(passages, "output"))
 
     def test_unknown_target_and_non_output_are_errors(self):
-        self.assertTrue(
-            sp.validate_output_for_target(sp.PluginOutput(), "web")
-        )
+        self.assertTrue(sp.validate_output_for_target(sp.PluginOutput(), "web"))
         self.assertTrue(sp.validate_output_for_target(None, "llm2"))
         self.assertTrue(sp.validate_output_for_target({"hits": []}, "llm2"))
 
@@ -1051,8 +1047,15 @@ class LocalURLHelperTests(TempRootTestCase):
             self.assertFalse(sp.is_private_or_local_url(url), url)
 
     def test_unreadable_urls_are_flagged_without_raising(self):
-        for value in ("", "   ", "file:///etc/passwd", "ftp://example.com/x",
-                      "https://", None, 123):
+        for value in (
+            "",
+            "   ",
+            "file:///etc/passwd",
+            "ftp://example.com/x",
+            "https://",
+            None,
+            123,
+        ):
             self.assertTrue(sp.is_private_or_local_url(value), value)
 
 
@@ -1066,9 +1069,7 @@ class AsyncSearchTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(errors, [])
             output = await plugins[0].search(make_context())
             self.assertIsInstance(output, sp.PluginOutput)
-            self.assertEqual(
-                output.hits[0].url, "https://example.com/alpha"
-            )
+            self.assertEqual(output.hits[0].url, "https://example.com/alpha")
 
 
 if __name__ == "__main__":  # pragma: no cover

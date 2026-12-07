@@ -18,7 +18,6 @@ import os
 from unittest import mock
 
 import pytest
-
 from brained_search.providers import gdelt, semanticscholar, stackexchange
 
 

@@ -125,9 +125,7 @@ class SemanticScholarNormalizationTests(unittest.TestCase):
         self.assertEqual(hits[0].snippet, "Un résumé utile.")
 
     def test_year_replaces_a_missing_publication_date(self):
-        hits = parse_hits(
-            _payload([_paper(publicationDate=None)]), "q"
-        )
+        hits = parse_hits(_payload([_paper(publicationDate=None)]), "q")
         self.assertEqual(hits[0].published, "2024")
 
     def test_duplicates_and_long_abstracts(self):
@@ -166,7 +164,9 @@ class SemanticScholarThrottleTests(unittest.IsolatedAsyncioTestCase):
 
         def handler(request: httpx.Request):
             calls.append(1)
-            return httpx.Response(429, json={"message": "Too Many Requests", "code": "429"})
+            return httpx.Response(
+                429, json={"message": "Too Many Requests", "code": "429"}
+            )
 
         provider = self._provider(handler)
         with self.assertRaises(SemanticScholarThrottled):
@@ -199,7 +199,8 @@ class SemanticScholarThrottleTests(unittest.IsolatedAsyncioTestCase):
             sent.append(url)
             if "publicationDateOrYear" in url:
                 return httpx.Response(
-                    400, json={"message": "Unrecognized parameter: publicationDateOrYear"}
+                    400,
+                    json={"message": "Unrecognized parameter: publicationDateOrYear"},
                 )
             return httpx.Response(200, json=_payload([_paper()]))
 
@@ -262,7 +263,9 @@ class SemanticScholarDispatchTests(unittest.TestCase):
                 "gdelt",
             ),
         )
-        self.assertEqual(searxng_relay_name("semantic scholar"), "searxng:semantic scholar")
+        self.assertEqual(
+            searxng_relay_name("semantic scholar"), "searxng:semantic scholar"
+        )
 
 
 async def _fake_scrape(urls, **kwargs):
@@ -287,10 +290,17 @@ class _BaseProvider:
 
 
 BASE_HITS = [
-    SearchHit(title="A", url="https://alpha.example/a", snippet="rag hybride", engine="brave"),
+    SearchHit(
+        title="A", url="https://alpha.example/a", snippet="rag hybride", engine="brave"
+    ),
 ]
 S2_HITS = [
-    SearchHit(title="P", url="https://doi.org/10.9/paper", snippet="retrieval", engine="semantic scholar"),
+    SearchHit(
+        title="P",
+        url="https://doi.org/10.9/paper",
+        snippet="retrieval",
+        engine="semantic scholar",
+    ),
 ]
 
 
@@ -299,6 +309,7 @@ def _s2_class(hits, *, error: Exception | None = None):
 
     class _SemanticScholar:
         name = "semantic scholar"
+        instances: list
 
         def __init__(self, api_key="", base_url="", timeout_s=10.0, **kwargs):
             self.api_key = api_key
@@ -311,7 +322,16 @@ def _s2_class(hits, *, error: Exception | None = None):
             self.calls.append((query, kwargs))
             if error is not None:
                 raise error
-            return [SearchHit(title=h.title, url=h.url, snippet=h.snippet, engine=self.name, query=query) for h in hits]
+            return [
+                SearchHit(
+                    title=h.title,
+                    url=h.url,
+                    snippet=h.snippet,
+                    engine=self.name,
+                    query=query,
+                )
+                for h in hits
+            ]
 
     _SemanticScholar.instances = instances
     return _SemanticScholar
@@ -341,7 +361,9 @@ class SemanticScholarOrchestrationTests(unittest.IsolatedAsyncioTestCase):
                 )
             ],
             sources=["web"],
-            options=SearchOptions(max_urls=2, use_llm2=False, query_variants=0, **options),
+            options=SearchOptions(
+                max_urls=2, use_llm2=False, query_variants=0, **options
+            ),
         )
 
     async def test_grouped_path_queries_the_api_without_the_searxng_engine(self):
@@ -418,7 +440,11 @@ class SemanticScholarConfigTests(unittest.TestCase):
 
     def test_the_key_is_read_without_prefix(self):
         with mock.patch.dict(
-            os.environ, {"SEMANTIC_SCHOLAR_API_KEY": "s2-key", "BRAINED_SEMANTIC_SCHOLAR_ENABLED": "false"}
+            os.environ,
+            {
+                "SEMANTIC_SCHOLAR_API_KEY": "s2-key",
+                "BRAINED_SEMANTIC_SCHOLAR_ENABLED": "false",
+            },
         ):
             config = bs_config.BrainedSearchConfig()
         self.assertEqual(config.semantic_scholar_api_key, "s2-key")

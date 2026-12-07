@@ -16,7 +16,6 @@ import concurrent.futures
 import functools
 import ipaddress
 import logging
-import os
 import re
 import socket
 import threading
@@ -156,7 +155,13 @@ def is_safe_url(url: str) -> bool:
         return False
     try:
         ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_multicast
+        ):
             return False
     except ValueError:
         # host n'est pas une IP littérale ; on acceptera si le domaine est public
@@ -165,7 +170,9 @@ def is_safe_url(url: str) -> bool:
     return True
 
 
-def _lookup_public_ips(host: str, *, timeout_s: Optional[float] = None) -> tuple[str, ...]:
+def _lookup_public_ips(
+    host: str, *, timeout_s: Optional[float] = None
+) -> tuple[str, ...]:
     """Résout ``host`` une seule fois et valide **toutes** ses IP.
 
     - résultat (succès ou erreur) mémorisé ``_DNS_TTL_S`` secondes ;
@@ -261,7 +268,9 @@ def assert_public_host(url: str) -> None:
     _lookup_public_ips(host)
 
 
-def resolve_public_ips(url: str, *, timeout_s: Optional[float] = None) -> tuple[str, ...]:
+def resolve_public_ips(
+    url: str, *, timeout_s: Optional[float] = None
+) -> tuple[str, ...]:
     """IPs **validées publiques** du host de ``url`` (résolution mémorisée).
 
     Anti DNS rebinding : la connexion HTTP utilisera ensuite ces IPs
@@ -275,7 +284,6 @@ def resolve_public_ips(url: str, *, timeout_s: Optional[float] = None) -> tuple[
     return _lookup_public_ips(host, timeout_s=timeout_s)
 
 
-
 # --- Connexion épinglée sur l'IP validée (anti DNS rebinding) -------------
 #
 # httpcore résout le nom d'hôte dans connect_tcp au moment de la connexion :
@@ -283,6 +291,7 @@ def resolve_public_ips(url: str, *, timeout_s: Optional[float] = None) -> tuple[
 # contrôlée, tandis que le SNI TLS et l'en-tête Host conservent le nom
 # d'origine (gérés par httpcore via l'origin de la requête). Chaque
 # redirection re-résout et re-valide (voir fetch_page).
+
 
 class _PinnedBackend(httpcore.AsyncNetworkBackend):
     """Backend réseau qui connecte systématiquement à ``ip`` (déjà validée
@@ -301,9 +310,14 @@ class _PinnedBackend(httpcore.AsyncNetworkBackend):
         self._ip = ip
         self._inner = _DefaultBackend()
 
-    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+    async def connect_tcp(
+        self, host, port, timeout=None, local_address=None, socket_options=None
+    ):
         return await self._inner.connect_tcp(
-            self._ip, port, timeout=timeout, local_address=local_address,
+            self._ip,
+            port,
+            timeout=timeout,
+            local_address=local_address,
             socket_options=socket_options,
         )
 
@@ -321,9 +335,10 @@ class _PinnedBackend(httpcore.AsyncNetworkBackend):
 # Les pools sont bornés (LRU) et fermés explicitement : sur un serveur qui
 # tourne longtemps, un pool par IP visitée finissait par s'accumuler.
 _MAX_POOLS_PER_LOOP = max(1, _env_int("HTTP_POOLS", 16))
-_pools: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, OrderedDict[str, httpcore.AsyncConnectionPool]]" = (
-    weakref.WeakKeyDictionary()
-)
+_pools: (
+    "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, "
+    "OrderedDict[str, httpcore.AsyncConnectionPool]]"
+) = weakref.WeakKeyDictionary()
 
 
 def _pinned_pool(ip: str) -> "httpcore.AsyncConnectionPool":
@@ -356,7 +371,7 @@ async def close_pools() -> None:
     pas libérées par le ramasse-miettes de façon déterministe.
     """
     loop = asyncio.get_running_loop()
-    by_ip = _pools.pop(loop, None) or {}
+    by_ip: dict[str, "httpcore.AsyncConnectionPool"] = _pools.pop(loop, None) or {}
     for pool in by_ip.values():
         await _aclose_quietly(pool)
 
@@ -384,7 +399,10 @@ async def _pinned_get(
     req = httpcore.Request(
         "GET",
         url,
-        headers=[(k.lower().encode("latin-1"), v.encode("latin-1")) for k, v in all_headers.items()],
+        headers=[
+            (k.lower().encode("latin-1"), v.encode("latin-1"))
+            for k, v in all_headers.items()
+        ],
         extensions={
             "timeout": {
                 "connect": timeout_s,
@@ -485,19 +503,25 @@ class RobotsCache:
                 # épinglage : connexion à une IP validée, pas de re-résolution DNS
                 ips = await _resolve_public_ips(robots_url)
                 resp = await _pinned_get_any(
-                    robots_url, ips,
+                    robots_url,
+                    ips,
                     timeout_s=self._timeout_s,
-                    headers={"User-Agent": self._user_agent, "Accept": "text/plain,*/*"},
+                    headers={
+                        "User-Agent": self._user_agent,
+                        "Accept": "text/plain,*/*",
+                    },
                 )
                 if resp.status == 200:
                     body = await _read_capped(resp, 256 * 1024)
                     rp.parse(body.splitlines())
                 else:
-                    rp.allow_all = True  # pas de robots.txt -> autorisé
+                    # ``typeshed`` ne modélise pas les drapeaux posés par
+                    # ``urllib.robotparser`` (attributs créés par ``parse``).
+                    rp.allow_all = True  # type: ignore[attr-defined]
             else:
-                rp.disallow_all = True
+                rp.disallow_all = True  # type: ignore[attr-defined]
         except Exception:
-            rp.allow_all = True  # fail-open sur robots, fail-closed sur SSRF
+            rp.allow_all = True  # type: ignore[attr-defined]  # fail-open robots
         return rp.can_fetch(self._user_agent, url)
 
 
@@ -587,7 +611,10 @@ def extract_main_content(html: str, url: str) -> tuple[str, Optional[str]]:
         import trafilatura
 
         result = trafilatura.extract(
-            html, url=url, include_comments=False, include_tables=True,
+            html,
+            url=url,
+            include_comments=False,
+            include_tables=True,
             favor_precision=True,
         )
         date = None
@@ -602,7 +629,9 @@ def extract_main_content(html: str, url: str) -> tuple[str, Optional[str]]:
     except ImportError:
         logger.debug("trafilatura non installé, repli strip-tags")
     # repli basique : script/style retirés, balises supprimées
-    text = re.sub(r"(?is)<(script|style|nav|footer|header|aside|form)[^>]*>.*?</\1>", " ", html)
+    text = re.sub(
+        r"(?is)<(script|style|nav|footer|header|aside|form)[^>]*>.*?</\1>", " ", html
+    )
     text = re.sub(r"(?s)<[^>]+>", " ", text)
     text = re.sub(r"\s+", " ", text)
     return text.strip(), None
@@ -638,7 +667,9 @@ async def extract_via_jina(
         if not is_safe_url(jina_url):
             return None
         ips = await _resolve_public_ips(jina_url)
-        resp = await _pinned_get_any(jina_url, ips, timeout_s=timeout_s, headers=headers)
+        resp = await _pinned_get_any(
+            jina_url, ips, timeout_s=timeout_s, headers=headers
+        )
         try:
             if resp.status >= 400:
                 return None
@@ -778,9 +809,12 @@ async def extract_page_content(
             "lecture de %s en échec (%s), un seul essai via Jina Reader", url, e
         )
         jina = await extract_via_jina(
-            url, jina_base=jina_base,
-            jina_api_key=jina_api_key, timeout_s=timeout_s * 2,
-            max_bytes=max_bytes, min_chars=min_trafilatura_chars,
+            url,
+            jina_base=jina_base,
+            jina_api_key=jina_api_key,
+            timeout_s=timeout_s * 2,
+            max_bytes=max_bytes,
+            min_chars=min_trafilatura_chars,
         )
         if jina is None:
             raise
@@ -793,8 +827,10 @@ async def extract_page_content(
     if len(text) < min_trafilatura_chars and use_jina_fallback:
         # page SPA / protégée : fallback Jina Reader (rend le JavaScript)
         jina = await extract_via_jina(
-            url, jina_base=jina_base,
-            jina_api_key=jina_api_key, timeout_s=timeout_s * 2,
+            url,
+            jina_base=jina_base,
+            jina_api_key=jina_api_key,
+            timeout_s=timeout_s * 2,
             max_bytes=max_bytes,
         )
         if jina and len(jina[0]) > len(text):
@@ -805,7 +841,11 @@ async def extract_page_content(
 
 
 def html_to_passages(
-    text: str, *, url: str, title: str = "", date: Optional[str] = None,
+    text: str,
+    *,
+    url: str,
+    title: str = "",
+    date: Optional[str] = None,
     passage_chars: int = 1200,
 ) -> list[dict]:
     """Découpe le texte nettoyé en passages de taille homogène (même ordre de
@@ -942,7 +982,10 @@ async def scrape_urls(
                 # ``asyncio`` ne donne aucun texte : l'erreur doit dire pourquoi
                 logger.info("scrape budget exhausted for %s", url)
                 errors.append(
-                    {"url": url, "error": f"budget de scraping dépassé ({budget_s:.0f} s)"}
+                    {
+                        "url": url,
+                        "error": f"budget de scraping dépassé ({budget_s:.0f} s)",
+                    }
                 )
             except Exception as e:
                 logger.info("scrape failed %s: %s", url, e)

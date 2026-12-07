@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import logging
 import math
-import os
 import re
 from pathlib import Path
 from typing import Optional
@@ -120,7 +119,11 @@ class LocalDirRAGBackend:
         texts = [c[2] for c in self._chunks]
         vectors: list[list[float]] = []
         batch = 64
-        headers = {"Authorization": f"Bearer {self.embed_api_key}"} if self.embed_api_key else {}
+        headers = (
+            {"Authorization": f"Bearer {self.embed_api_key}"}
+            if self.embed_api_key
+            else {}
+        )
         for i in range(0, len(texts), batch):
             payload = {"model": self.embed_model, "input": texts[i : i + batch]}
             resp = httpx.post(
@@ -131,7 +134,9 @@ class LocalDirRAGBackend:
             )
             resp.raise_for_status()
             data = resp.json().get("data", [])
-            vectors.extend(d["embedding"] for d in sorted(data, key=lambda d: d["index"]))
+            vectors.extend(
+                d["embedding"] for d in sorted(data, key=lambda d: d["index"])
+            )
         for idx, vec in enumerate(vectors):
             c = self._chunks[idx]
             self._chunks[idx] = (c[0], c[1], c[2], vec)
@@ -139,7 +144,11 @@ class LocalDirRAGBackend:
     def _embed_query(self, query: str) -> Optional[list[float]]:
         if not (self.embed_base_url and self.embed_model):
             return None
-        headers = {"Authorization": f"Bearer {self.embed_api_key}"} if self.embed_api_key else {}
+        headers = (
+            {"Authorization": f"Bearer {self.embed_api_key}"}
+            if self.embed_api_key
+            else {}
+        )
         resp = httpx.post(
             f"{self.embed_base_url}/embeddings",
             json={"model": self.embed_model, "input": [query]},
@@ -153,7 +162,7 @@ class LocalDirRAGBackend:
     # ------------------------------------------------------------- interface
     def list_collections(self) -> list[dict]:
         self._load()
-        seen = {}
+        seen: dict[str, int] = {}
         for coll, fname, _text, _vec in self._chunks:
             seen.setdefault(coll, 0)
             seen[coll] += 1
@@ -172,10 +181,7 @@ class LocalDirRAGBackend:
     ) -> list[RAGHit]:
         self._load()
         wanted = {str(c) for c in collections} if collections else None
-        pool = [
-            c for c in self._chunks
-            if wanted is None or c[0] in wanted
-        ]
+        pool = [c for c in self._chunks if wanted is None or c[0] in wanted]
         if not pool:
             return []
         texts = [c[2] for c in pool]

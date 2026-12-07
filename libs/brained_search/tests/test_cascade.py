@@ -75,7 +75,9 @@ def _sync_answer(answer: str):
 class CascadeTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_silent_model_is_abandoned_for_the_next_one(self):
         silent, backup = _Silent(), _Answering("réponse du repli")
-        chain = _cascade(("primaire", silent), ("repli", backup), attempt_timeout_s=0.05)
+        chain = _cascade(
+            ("primaire", silent), ("repli", backup), attempt_timeout_s=0.05
+        )
 
         self.assertEqual(await chain("prompt"), "réponse du repli")
         self.assertEqual(silent.calls, 1)
@@ -195,7 +197,9 @@ class SynthesisEnvelopeTests(unittest.IsolatedAsyncioTestCase):
 
     def _settings(self, config: bs_config.BrainedSearchConfig):
         request = self._request()
-        return bs_orch.effective_settings(request, bs_config.PROFILES["balanced"], config)
+        return bs_orch.effective_settings(
+            request, bs_config.PROFILES["balanced"], config
+        )
 
     async def test_the_synthesis_envelope_covers_every_fallback(self):
         seen: dict = {}
@@ -237,7 +241,13 @@ class SynthesisEnvelopeTests(unittest.IsolatedAsyncioTestCase):
         settings = self._settings(config)
         errors: list = []
 
-        answer, claims, contradictions, missing, _coverage = await orchestrator._synthesize(
+        (
+            answer,
+            claims,
+            contradictions,
+            missing,
+            _coverage,
+        ) = await orchestrator._synthesize(
             self._request(), settings, [], errors, Trace(), lambda: 1000.0
         )
 

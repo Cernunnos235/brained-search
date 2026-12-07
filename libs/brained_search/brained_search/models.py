@@ -85,7 +85,10 @@ class SearchOptions(BaseModel):
         None, ge=1, le=100, description="Résultats demandés par requête SearXNG"
     )
     query_variants: Optional[int] = Field(
-        None, ge=0, le=10, description="Nombre de variantes de requêtes générées par sel_LLM"
+        None,
+        ge=0,
+        le=10,
+        description="Nombre de variantes de requêtes générées par sel_LLM",
     )
     rag_top_k: Optional[int] = Field(
         None, ge=1, le=100, description="Passages récupérés par requête RAG"
@@ -207,7 +210,7 @@ class SearchOptions(BaseModel):
     anysearch_params: Optional[dict] = Field(
         None,
         description="Paramètres obligatoires du tag AnySearch de cette "
-        "recherche (``{\"target\": \"198.51.100.7\"}`` pour "
+        'recherche (``{"target": "198.51.100.7"}`` pour '
         "``cybersecurity.threat_intel``). None = ceux de la catégorie, remplis "
         "par les mots-clés (``categories.ANYSEARCH_CATEGORY_PARAMS``).",
     )
@@ -351,8 +354,7 @@ class SearchOptions(BaseModel):
     )
     serpapi_api_key: Optional[str] = Field(
         None,
-        description="Clé API SerpApi (défaut : SERPAPI_API_KEY de "
-        "l'environnement)",
+        description="Clé API SerpApi (défaut : SERPAPI_API_KEY de " "l'environnement)",
     )
     serpapi_engine: Optional[str] = Field(
         None,
@@ -389,7 +391,9 @@ class SearchOptions(BaseModel):
     )
     respect_robots: bool = True
     use_llm2: bool = Field(True, description="Active la présélection d'URL par sel_LLM")
-    use_cache: bool = Field(True, description="Réutilise les caches de recherche et de pages")
+    use_cache: bool = Field(
+        True, description="Réutilise les caches de recherche et de pages"
+    )
     use_reranker: bool = Field(
         False,
         description="Active le reranking cross-encoder (désactivé par défaut : "
@@ -549,7 +553,9 @@ class Claim(BaseModel):
     evidence: list[str] = Field(
         default_factory=list, description="ids des passages qui étayent l'affirmation"
     )
-    verified: bool = Field(False, description="au moins une citation vérifiée dans la source")
+    verified: bool = Field(
+        False, description="au moins une citation vérifiée dans la source"
+    )
     verification: Literal[
         "not_checked", "uncheckable", "unverified", "verified"
     ] = Field(
@@ -637,7 +643,9 @@ class Trace(BaseModel):
     )
     duration_s: float = 0.0
     tokens: dict = Field(default_factory=dict)
-    stages: dict = Field(default_factory=dict, description="durée par étape en secondes")
+    stages: dict = Field(
+        default_factory=dict, description="durée par étape en secondes"
+    )
 
 
 class SearchResult(BaseModel):
@@ -666,4 +674,6 @@ class SearchResult(BaseModel):
         ),
     )
     trace: Trace = Field(default_factory=Trace)
-    request: Optional[dict] = Field(None, description="écho de la demande (sans le brief complet)")
+    request: Optional[dict] = Field(
+        None, description="écho de la demande (sans le brief complet)"
+    )

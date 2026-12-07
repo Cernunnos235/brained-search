@@ -75,11 +75,7 @@ def _content_tokens(words: list[str]) -> list[str]:
     return [
         w
         for w in words
-        if (
-            w in _NEGATIONS
-            or len(w) > 2
-            or any(c.isdigit() for c in w)
-        )
+        if (w in _NEGATIONS or len(w) > 2 or any(c.isdigit() for c in w))
         and w not in _STOPWORDS
     ]
 
@@ -203,8 +199,7 @@ def verify_quote(quote: str, source_text: str, threshold: float = 0.85) -> bool:
     if q in s:
         return True
     return any(
-        _verify_against(q, window, threshold)
-        for window in _source_windows(source_text)
+        _verify_against(q, window, threshold) for window in _source_windows(source_text)
     )
 
 
@@ -242,27 +237,30 @@ def verify_claim(claim: str, sources: list[str], threshold: float = 0.6) -> bool
     )
 
 
-VERIFIER_PROMPT = """Tu es un juge NLI (implication textuelle). On te donne une AFFIRMATION
-produite par un moteur de synthèse et un PASSAGE source.
-
-Décide si le passage SUPPORTE logiquement l'affirmation (peut être une
-paraphrase), la RÉFUTE, ou si c'est INDÉTERMINÉ.
-
-Affirmation :
-{claim}
-
-Passage source :
-{passage}
-
-Réponds UNIQUEMENT par un seul mot : SUPPORTED, REFUTED ou UNKNOWN.
-"""
+VERIFIER_PROMPT = (
+    "Tu es un juge NLI (implication textuelle). On te donne une AFFIRMATION\n"
+    "produite par un moteur de synthèse et un PASSAGE source.\n"
+    "\n"
+    "Décide si le passage SUPPORTE logiquement l'affirmation (peut être une\n"
+    "paraphrase), la RÉFUTE, ou si c'est INDÉTERMINÉ.\n"
+    "\n"
+    "Affirmation :\n"
+    "{claim}\n"
+    "\n"
+    "Passage source :\n"
+    "{passage}\n"
+    "\n"
+    "Réponds UNIQUEMENT par un seul mot : SUPPORTED, REFUTED ou UNKNOWN.\n"
+)
 
 
 def build_verifier_prompt(claim: str, passage: str) -> str:
     return VERIFIER_PROMPT.format(claim=claim, passage=passage[:4000])
 
 
-_VERDICT_RE = re.compile(r"\b(SUPPORTED|REFUTED|UNKNOWN|NOT SUPPORTED|UNSUPPORTED|UNCLEAR)\b", re.IGNORECASE)
+_VERDICT_RE = re.compile(
+    r"\b(SUPPORTED|REFUTED|UNKNOWN|NOT SUPPORTED|UNSUPPORTED|UNCLEAR)\b", re.IGNORECASE
+)
 
 
 def parse_verifier_verdict(raw: str) -> Optional[bool]:

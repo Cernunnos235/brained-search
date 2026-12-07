@@ -23,7 +23,6 @@ import unittest
 from unittest import mock
 
 import httpx
-
 from brained_search import orchestrator as bs_orch
 from brained_search.config import PROFILES, BrainedSearchConfig
 from brained_search.models import SearchRequest
@@ -120,7 +119,9 @@ def test_brave_payload_has_no_count_and_keeps_year():
 def test_endpoint_follows_the_configured_engine():
     assert ReefApiProvider("k").endpoint == "https://api.reefapi.com/bing/v1/search"
     assert (
-        ReefApiProvider("k", engine="brave", base_url="https://api.reefapi.com/").endpoint
+        ReefApiProvider(
+            "k", engine="brave", base_url="https://api.reefapi.com/"
+        ).endpoint
         == "https://api.reefapi.com/brave/v1/search"
     )
 
@@ -128,7 +129,10 @@ def test_endpoint_follows_the_configured_engine():
 # --------------------------------------------------------------------- parsing
 def test_envelope_results_are_normalised_and_deduplicated():
     hits = ReefApiProvider.parse_hits(BING_ENVELOPE, "rag hybride")
-    assert [h.url for h in hits] == ["https://alpha.example/a", "https://beta.example/b"]
+    assert [h.url for h in hits] == [
+        "https://alpha.example/a",
+        "https://beta.example/b",
+    ]
     assert hits[0].engine == "reefapi"
     assert hits[0].published == "2026-03-01"
     assert hits[0].snippet == "rag hybride"
@@ -136,7 +140,10 @@ def test_envelope_results_are_normalised_and_deduplicated():
 
 def test_brave_organic_results_are_read_too():
     hits = ReefApiProvider.parse_hits(BRAVE_ENVELOPE, "rag hybride")
-    assert [h.url for h in hits] == ["https://alpha.example/a", "https://beta.example/b"]
+    assert [h.url for h in hits] == [
+        "https://alpha.example/a",
+        "https://beta.example/b",
+    ]
 
 
 def test_error_envelope_yields_no_hit():
@@ -181,7 +188,10 @@ class ReefCallTests(unittest.IsolatedAsyncioTestCase):
             calls.append(request)
             return httpx.Response(
                 401,
-                json={"ok": False, "error": {"code": "AUTH_FAILED", "message": "bad key"}},
+                json={
+                    "ok": False,
+                    "error": {"code": "AUTH_FAILED", "message": "bad key"},
+                },
             )
 
         provider = _provider(handler)
@@ -232,7 +242,11 @@ class _FakePaid:
         self.calls.append(kwargs)
         from brained_search.providers.base import SearchHit
 
-        return [SearchHit(title=self.name, url=f"https://{self.name}.example/a", query=query)]
+        return [
+            SearchHit(
+                title=self.name, url=f"https://{self.name}.example/a", query=query
+            )
+        ]
 
 
 class PaidSlotTests(unittest.IsolatedAsyncioTestCase):
@@ -249,10 +263,13 @@ class PaidSlotTests(unittest.IsolatedAsyncioTestCase):
         orchestrator.decodo_provider = lambda options: serp
         orchestrator.reefapi_provider = lambda options: reef
 
-        name, provider = orchestrator.paid_web_provider(config and SearchRequest(
-            brief="Compare two search APIs for a report on paid SERPs",
-            keyword_sets=[["rag hybride"]],
-        ).options)
+        name, provider = orchestrator.paid_web_provider(
+            config
+            and SearchRequest(
+                brief="Compare two search APIs for a report on paid SERPs",
+                keyword_sets=[["rag hybride"]],
+            ).options
+        )
         self.assertEqual(name, "decodo")
         self.assertIs(provider, serp)
 
@@ -343,7 +360,9 @@ class _FakeLangSearch:
             return []
         from brained_search.providers.base import SearchHit
 
-        return [SearchHit(title="langsearch", url="https://lang.example/a", query=query)]
+        return [
+            SearchHit(title="langsearch", url="https://lang.example/a", query=query)
+        ]
 
 
 class PaidRelayTests(unittest.IsolatedAsyncioTestCase):
@@ -366,7 +385,9 @@ class PaidRelayTests(unittest.IsolatedAsyncioTestCase):
         orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
         orchestrator.decodo_provider = lambda options: _BrokenPaid("decodo")
         orchestrator.reefapi_provider = (
-            (lambda options: _FakePaid("reefapi")) if with_reef else (lambda options: None)
+            (lambda options: _FakePaid("reefapi"))
+            if with_reef
+            else (lambda options: None)
         )
         if langsearch is not None:
             orchestrator.langsearch_provider = lambda options: langsearch
@@ -375,7 +396,9 @@ class PaidRelayTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_broken_paid_api_is_relayed_to_the_next_one(self):
         orchestrator = self._orchestrator()
         request = self._request()
-        settings = bs_orch.effective_settings(request, PROFILES["fast"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["fast"], orchestrator.config
+        )
         from brained_search.models import Trace
 
         async def no_scrape(urls, **kwargs):
@@ -403,7 +426,9 @@ class PaidRelayTests(unittest.IsolatedAsyncioTestCase):
         orchestrator.decodo_provider = lambda options: serp
         orchestrator.reefapi_provider = lambda options: reef
         request = self._request()
-        settings = bs_orch.effective_settings(request, PROFILES["fast"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["fast"], orchestrator.config
+        )
         from brained_search.models import Trace
 
         async def no_scrape(urls, **kwargs):
@@ -417,7 +442,9 @@ class PaidRelayTests(unittest.IsolatedAsyncioTestCase):
     async def test_relay_failure_is_named_and_left_empty(self):
         orchestrator = self._orchestrator(with_reef=False)
         request = self._request()
-        settings = bs_orch.effective_settings(request, PROFILES["fast"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["fast"], orchestrator.config
+        )
         from brained_search.models import Trace
 
         async def no_scrape(urls, **kwargs):
@@ -430,14 +457,18 @@ class PaidRelayTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(passages, [])
         # pas de relais configuré : la panne d'origine est rapportée telle quelle
-        self.assertEqual([error.error for error in errors], ["SERP HTTP 401: Customer not found"])
+        self.assertEqual(
+            [error.error for error in errors], ["SERP HTTP 401: Customer not found"]
+        )
         self.assertEqual(errors[0].target, "rag hybride [decodo]")
 
     async def test_langsearch_is_the_last_resort_when_nothing_answers(self):
         lang = _FakeLangSearch()
         orchestrator = self._orchestrator(langsearch=lang, with_reef=False)
         request = self._request()
-        settings = bs_orch.effective_settings(request, PROFILES["fast"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["fast"], orchestrator.config
+        )
         from brained_search.models import Trace
 
         async def no_scrape(urls, **kwargs):
@@ -457,13 +488,17 @@ class PaidRelayTests(unittest.IsolatedAsyncioTestCase):
                 self.calls.append(query)
                 from brained_search.providers.base import SearchHit
 
-                return [SearchHit(title="searx", url="https://searx.example/a", query=query)]
+                return [
+                    SearchHit(title="searx", url="https://searx.example/a", query=query)
+                ]
 
         lang = _FakeLangSearch()
         orchestrator = self._orchestrator(langsearch=lang, with_reef=False)
         orchestrator.config.search_provider = _AnsweringSearx()
         request = self._request()
-        settings = bs_orch.effective_settings(request, PROFILES["fast"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["fast"], orchestrator.config
+        )
         from brained_search.models import Trace
 
         async def no_scrape(urls, **kwargs):
@@ -481,7 +516,9 @@ class PaidRelayTests(unittest.IsolatedAsyncioTestCase):
             sources=["web"],
             profile="fast",
         )
-        settings = bs_orch.effective_settings(request, PROFILES["fast"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["fast"], orchestrator.config
+        )
         from brained_search.models import Trace
 
         async def no_scrape(urls, **kwargs):

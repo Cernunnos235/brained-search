@@ -80,7 +80,10 @@ def _module_name_for(name: str, version: str | None) -> str:
 
 
 def _load_module_file(path: Path, name: str, version: str | None) -> Any:
-    """Importe ``plugin.py`` via ``spec_from_file_location`` (sans ``exec`` de dossier)."""
+    """Importe ``plugin.py`` via ``spec_from_file_location``.
+
+    Aucun ``exec`` de dossier : seul le fichier est chargé.
+    """
     module_name = _module_name_for(name, version)
     spec = importlib.util.spec_from_file_location(module_name, str(path))
     if spec is None or spec.loader is None:
@@ -428,7 +431,8 @@ def _apply_public_attributes(
     **config.toml > manifeste > attribut de classe > défaut**. Un attribut de
     classe explicitement défini n'est donc pas écrasé quand ni la configuration
     ni le manifeste ne le mentionnent ; la configuration locale du dossier,
-    comme pour ``max_results``, reste la surcharge la plus proche. ``plugin_config`` reçoit la
+    comme pour ``max_results``, reste la surcharge la plus proche.
+    ``plugin_config`` reçoit la
     configuration normalisée (elle peut contenir des valeurs sensibles : ne pas
     la journaliser) et ``manifest`` les métadonnées sûres du manifeste.
     Retourne les erreurs lisibles, sans lever.

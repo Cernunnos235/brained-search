@@ -27,13 +27,12 @@ from __future__ import annotations
 import unittest
 
 import httpx
-
 from brained_search.categories import (
     API_ENGINES,
     CategorySourceRegistry,
+    WebQuery,
     apis_requested,
     relay_engine,
-    WebQuery,
 )
 from brained_search.config import BrainedSearchConfig
 from brained_search.providers import gdelt, stackexchange
@@ -73,7 +72,9 @@ class StackExchangeContractTests(unittest.TestCase):
         self.assertEqual(params["site"], "serverfault")
 
     def test_pagesize_is_bounded(self):
-        self.assertEqual(self.provider.build_params("q", max_results=5000)["pagesize"], 100)
+        self.assertEqual(
+            self.provider.build_params("q", max_results=5000)["pagesize"], 100
+        )
         self.assertEqual(self.provider.build_params("q", max_results=0)["pagesize"], 10)
 
     def test_a_question_body_is_stripped_and_unescaped(self):
@@ -120,7 +121,9 @@ class StackExchangeContractTests(unittest.TestCase):
         stackexchange.reset_cooldown()
         provider = StackExchangeProvider(max_retries=0, cooldown_s=120)
         provider._client = lambda: _client(
-            lambda request: httpx.Response(200, json={"items": [], "quota_remaining": 0})
+            lambda request: httpx.Response(
+                200, json={"items": [], "quota_remaining": 0}
+            )
         )
         import asyncio
 
@@ -135,7 +138,9 @@ class GitHubContractTests(unittest.TestCase):
         self.provider = GitHubProvider()
 
     def test_the_query_carries_the_freshness_qualifier(self):
-        params = self.provider.build_params("hybrid rag", max_results=8, freshness="year")
+        params = self.provider.build_params(
+            "hybrid rag", max_results=8, freshness="year"
+        )
         self.assertTrue(params["q"].startswith("hybrid rag pushed:>="))
         self.assertEqual(params["per_page"], 8)
         self.assertNotIn("sort", params)
@@ -238,7 +243,9 @@ class GdeltContractTests(unittest.TestCase):
         self.assertNotIn("timespan", params)
 
     def test_freshness_becomes_a_timespan_and_sorts_by_date(self):
-        params = self.provider.build_params("ceasefire", max_results=5, freshness="week")
+        params = self.provider.build_params(
+            "ceasefire", max_results=5, freshness="week"
+        )
         self.assertEqual(params["timespan"], "7d")
         self.assertEqual(params["sort"], "datedesc")
 

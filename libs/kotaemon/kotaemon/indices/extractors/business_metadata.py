@@ -114,10 +114,10 @@ def validate_against_schema(instance: dict, schema: dict) -> list[str]:
 
             validator_cls = jsonschema.validators.validator_for(schema)
             validator_cls.check_schema(schema)
-            errors = sorted(
+            schema_errors = sorted(
                 validator_cls(schema).iter_errors(instance), key=lambda e: e.path
             )
-            return [f"{list(e.path)}: {e.message}" for e in errors]
+            return [f"{list(e.path)}: {e.message}" for e in schema_errors]
         except ImportError:
             pass
         except Exception as e:  # malformed schema -> fall back below

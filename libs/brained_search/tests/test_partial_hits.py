@@ -99,7 +99,9 @@ class SalvageHelperTests(unittest.TestCase):
         class _Plain:
             name = "langsearch"
 
-        self.assertEqual(bs_orch.UnifiedSearchOrchestrator._partial_hits_of(_Plain()), [])
+        self.assertEqual(
+            bs_orch.UnifiedSearchOrchestrator._partial_hits_of(_Plain()), []
+        )
 
     def test_buffer_is_copied_not_aliased(self):
         class _Buffered:

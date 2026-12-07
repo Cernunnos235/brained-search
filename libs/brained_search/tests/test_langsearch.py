@@ -29,10 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from brained_search import config as bs_config  # noqa: E402
 from brained_search import orchestrator as bs_orch  # noqa: E402
 from brained_search.cache import TTLCache  # noqa: E402
-from brained_search.models import (  # noqa: E402
-    SearchOptions,
-    SearchRequest,
-)
+from brained_search.models import SearchOptions, SearchRequest  # noqa: E402
 from brained_search.providers.base import SearchHit  # noqa: E402
 from brained_search.providers.langsearch import (  # noqa: E402
     DEFAULT_LANGSEARCH_URL,
@@ -81,7 +78,9 @@ class LangSearchContractTests(unittest.TestCase):
             "oneMonth",
         )
         # "noLimit" est le défaut de l'API : inutile de l'envoyer
-        self.assertNotIn("freshness", self.provider.build_payload("q", freshness="noLimit"))
+        self.assertNotIn(
+            "freshness", self.provider.build_payload("q", freshness="noLimit")
+        )
 
     def test_domain_filters_are_forwarded_only_when_set(self):
         payload = self.provider.build_payload(
@@ -157,10 +156,13 @@ class LangSearchProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests[0]["url"], DEFAULT_LANGSEARCH_URL)
         self.assertEqual(requests[0]["auth"], "Bearer test-key")
         self.assertEqual(requests[0]["body"]["query"], "rag hybride")
-        self.assertEqual([h.url for h in hits], [
-            "https://alpha.example/a",
-            "https://beta.example/b",
-        ])
+        self.assertEqual(
+            [h.url for h in hits],
+            [
+                "https://alpha.example/a",
+                "https://beta.example/b",
+            ],
+        )
         self.assertEqual(hits[0].title, "Hybrid RAG")
         self.assertEqual(hits[0].snippet, "un extrait")
         self.assertEqual(hits[0].published, "2025-02-03")
@@ -281,6 +283,7 @@ def _langsearch_class(hits, *, error: Exception | None = None):
 
     class _Lang:
         name = "langsearch"
+        instances: list
 
         def __init__(self, api_key, base_url, timeout_s, **kwargs):
             self.api_key = api_key
@@ -296,8 +299,11 @@ def _langsearch_class(hits, *, error: Exception | None = None):
                 raise error
             return [
                 SearchHit(
-                    title=h.title, url=h.url, snippet=h.snippet,
-                    engine="langsearch", query=query,
+                    title=h.title,
+                    url=h.url,
+                    snippet=h.snippet,
+                    engine="langsearch",
+                    query=query,
                 )
                 for h in hits
             ]
@@ -310,8 +316,18 @@ class ParallelWebSearchTests(unittest.IsolatedAsyncioTestCase):
     """LangSearch tourne en parallèle de SearXNG et alimente le même sel_LLM."""
 
     BASE_HITS = [
-        SearchHit(title="A", url="https://alpha.example/a", snippet="rag hybride", engine="bing"),
-        SearchHit(title="B", url="https://beta.example/b", snippet="fusion rrf", engine="google"),
+        SearchHit(
+            title="A",
+            url="https://alpha.example/a",
+            snippet="rag hybride",
+            engine="bing",
+        ),
+        SearchHit(
+            title="B",
+            url="https://beta.example/b",
+            snippet="fusion rrf",
+            engine="google",
+        ),
     ]
     LANG_HITS = [
         SearchHit(title="C", url="https://gamma.example/c", snippet="rag hybride"),
@@ -344,8 +360,12 @@ class ParallelWebSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(lang.calls), 1)
         # les URL des deux fournisseurs sont candidates
         selected = set(result.trace.urls_selected)
-        self.assertTrue({"https://alpha.example/a", "https://beta.example/b"} <= selected)
-        self.assertTrue({"https://gamma.example/c", "https://delta.example/d"} <= selected)
+        self.assertTrue(
+            {"https://alpha.example/a", "https://beta.example/b"} <= selected
+        )
+        self.assertTrue(
+            {"https://gamma.example/c", "https://delta.example/d"} <= selected
+        )
 
     async def test_llm2_receives_the_union_in_one_call(self):
         prompts: list[str] = []

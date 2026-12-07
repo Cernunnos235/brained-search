@@ -19,12 +19,11 @@ from __future__ import annotations
 
 import inspect
 import logging
-import os
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable
 from importlib import metadata
 from typing import Any, Optional
 
-from .categories import API_ENGINES, SEARCH_CATEGORIES
+from .categories import API_ENGINES
 from .config import _env_str
 from .providers.base import SearchProvider
 
@@ -140,8 +139,7 @@ class SearchPluginRegistry:
                     positional = [
                         p
                         for p in signature.parameters.values()
-                        if p.kind
-                        in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+                        if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
                         and p.default is p.empty
                     ]
                     provider = factory(self.config) if positional else factory()

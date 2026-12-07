@@ -34,7 +34,7 @@ n'annule pas les résultats des autres.
 
 1. **Le profil fournit les valeurs par défaut, et fixe ce que l'outil MCP
    équivalent n'expose pas.** `SearchOptions` porte les limites ; une valeur
-   explicite (curseur de l'interface, appel MCP) l'emporte *toujours*, y compris
+   explicite (curseur de l'interface, appel MCP) l'emporte _toujours_, y compris
    pour **augmenter** une limite au-delà du profil (`max_urls` accepte 1 à 50).
    Un champ laissé à `None` prend la valeur du profil. Les options listées dans
    `PROFILES[...]["locks"]` sont en revanche verrouillées par l'interface (le
@@ -52,11 +52,11 @@ Chaque profil porte le nom et les valeurs de l'outil de recherche correspondant
 atteignent par les outils MCP correspondants (`fast_search`,
 `brained_search`, `deep_brained_search`).
 
-| Profil (outil) | URL max | passages | tokens | délai | variantes | second tour | synthèse sum_LLM | mots-clés |
-|---|---|---|---|---|---|---|---|---|
-| `fast_search` | 4 | 28 | 45 k | 29 s | figées à 0 | non | non (extraits) | 2 |
-| `brained_search` | 8 | 40 | 60 k | 75 s | figées à 0 | libre | oui | 3 |
-| `deep_brained_search` | 15 | 80 | 120 k | 135 s | 3 | forcé | oui | 5 |
+| Profil (outil)        | URL max | passages | tokens | délai | variantes  | second tour | synthèse sum_LLM | mots-clés |
+| --------------------- | ------- | -------- | ------ | ----- | ---------- | ----------- | ---------------- | --------- |
+| `fast_search`         | 4       | 28       | 45 k   | 29 s  | figées à 0 | non         | non (extraits)   | 2         |
+| `brained_search`      | 8       | 40       | 60 k   | 75 s  | figées à 0 | libre       | oui              | 3         |
+| `deep_brained_search` | 15      | 80       | 120 k  | 135 s | 3          | forcé       | oui              | 5         |
 
 Un profil sans synthèse (`synthesize: False`, c'est-à-dire `fast_search`) fait
 basculer `research()` sur `research_raw()` : sum_LLM n'est jamais appelé.
@@ -223,12 +223,12 @@ sans bac à sable ; n'installez que du code que vous avez lu.
 (`PluginContext`) porte `brief`, `keyword_sets`, `languages`, `user_id`,
 `timeout_s` et `search_id`. Une sortie ne mélange pas les familles.
 
-| Cible | Sortie attendue | Usage |
-|---|---|---|
-| `llm2` | `hits` | URL candidates ajoutées à la présélection / au plan |
-| `scraper` | `hits` | pages à lire directement (quota 5 par recherche) |
-| `llm1` | `passages` et/ou `documents` | texte déjà extrait (`kind="plugin"`, ids `x…`) |
-| `output` | `data` (dict) | résultat **direct** : bloc à part dans l'onglet, et outil MCP `plugin_<name>` |
+| Cible     | Sortie attendue              | Usage                                                                         |
+| --------- | ---------------------------- | ----------------------------------------------------------------------------- |
+| `llm2`    | `hits`                       | URL candidates ajoutées à la présélection / au plan                           |
+| `scraper` | `hits`                       | pages à lire directement (quota 5 par recherche)                              |
+| `llm1`    | `passages` et/ou `documents` | texte déjà extrait (`kind="plugin"`, ids `x…`)                                |
+| `output`  | `data` (dict)                | résultat **direct** : bloc à part dans l'onglet, et outil MCP `plugin_<name>` |
 
 **Arborescence** (noms imposés) :
 
@@ -327,67 +327,67 @@ archives, empreinte, limites) est dans [`plugins-api.md`](../../plugins-api.md).
 Préfixe **`BRAINED_`**. L'ancien préfixe `BRAINDED_` (faute de frappe
 historique) reste lu, avec un avertissement dans les journaux.
 
-| Variable | Défaut | Rôle |
-|---|---|---|
-| `SEARXNG_URL` | `http://searxng:8080` | instance SearXNG |
-| `SEARXNG_TIMEOUT_S` | `25` | délai HTTP SearXNG |
-| `BRAINED_SEARXNG_MAX_RETRIES` | `2` | tentatives (429/5xx/timeout) |
-| `BRAINED_SEARXNG_MAX_CONCURRENCY` | `4` | requêtes SearXNG simultanées |
-| `BRAINED_SEARXNG_ENGINE_COOLDOWN_S` | `3600` | durée de suspension d'un moteur |
-| `BRAINED_SEARXNG_ENGINES` | `brave,duckduckgo,google,startpage` | moteurs interrogés quand la requête n'en nomme aucun (tout moteur de l'instance reste joignable) |
-| `BRAINED_SEARXNG_CATEGORIES` | `general` | catégories (`general,news,science`) |
-| `BRAINED_SEARXNG_SAFESEARCH` | `0` | `0` / `1` / `2` |
-| `LANGSEARCH_API_KEY` | – | clé de l'API LangSearch (deuxième ensemble de mots-clés ; vide = ignoré) |
-| `BRAINED_LANGSEARCH_ENABLED` | `true` | interroge LangSearch pour le 2e ensemble et les suivants |
-| `BRAINED_LANGSEARCH_COUNT` | `0` | résultats par requête LangSearch (`count` 1–50 ; `0` = `results_per_query`) |
-| `BRAINED_LANGSEARCH_TIMEOUT_S` | `10` | délai de l'appel LangSearch |
-| `BRAINED_LANGSEARCH_MAX_RETRIES` | `1` | tentatives (429/5xx uniquement) |
-| `BRAINED_LANGSEARCH_URL` | `https://api.langsearch.com/v1/web-search` | adresse de l'API |
-| `BRAINED_LANGSEARCH_FRESHNESS` | – | préréglage `noLimit`/`oneDay`/`oneWeek`/`oneMonth`/`oneYear` (vide = fraîcheur de la requête) |
-| `BRAINED_LANGSEARCH_TEXT_MAX_CHARS` | `0` | `0` = extraits ; `> 0` = texte des pages (`contents.text`) |
-| `BRAINED_QUOTA_MODE` | `light` | usage des fournisseurs à quota : `light` les sollicite sur toutes les recherches, `frequent` seulement quand ils sont très pertinents (au plus un appel par recherche) |
-| `BRAINED_DECODO_ENABLED` | `true` | interroge Decodo pour le premier ensemble de mots-clés |
-| `DECODO` / `DECODO_API_KEY` | – | clé Decodo (vide = créneau laissé à ReefAPI) |
-| `BRAINED_DECODO_URL` | `https://data.decodo.com/v1/search` | adresse de l'API |
-| `BRAINED_DECODO_GL` / `_LOCALE` | `US` / `en` | pays et langue du SERP (figés) |
-| `BRAINED_DECODO_UULE` | – | localisation précise (`uule`), vide = `gl` seul |
-| `BRAINED_DECODO_TIMEOUT_S` / `_MAX_RETRIES` | `10` / `1` | délai d'un appel, reprises (429/5xx) |
-| `BRAINED_BRIGHTDATA_API_KEY` | – | clé de l'API SERP de Bright Data (vide = canal chinois non payé) |
-| `BRAINED_BRIGHTDATA_ZONE` | – | zone SERP ouverte dans la console Bright Data |
-| `BRAINED_BRIGHTDATA_ENABLED` | `true` | interroge Baidu pour l'ensemble chinois |
-| `BRAINED_BRIGHTDATA_TIMEOUT_S` / `_MAX_RETRIES` | `20` / `1` | délai d'un appel (page HTML ~850 Ko), reprises (429/5xx) |
-| `BRAINED_PAGE_TIMEOUT_S` | `10` | délai par page |
-| `BRAINED_MAX_PAGE_BYTES` | `2000000` | taille lue par page (en flux) |
-| `BRAINED_PASSAGE_CHARS` | `1200` | longueur cible d'un passage |
-| `BRAINED_SCRAPE_CONCURRENCY` | `7` | pages scrapées en parallèle |
-| `BRAINED_MAX_URLS_PER_DOMAIN` | `2` | URL retenues par domaine |
-| `BRAINED_MAX_PASSAGES_PER_URL` | `7` | passages retenus par URL |
-| `BRAINED_MAX_PASSAGES_PER_DOMAIN` | `10` | passages retenus par domaine |
-| `BRAINED_JINA_FALLBACK` | `true` | repli Jina Reader |
-| `JINA_API_KEY` | vide | clé Jina Reader |
-| `BRAINED_LLM1_TIMEOUT_S` | `60` | plafond sum_LLM |
-| `BRAINED_LLM2_TIMEOUT_S` | `15` | plafond sel_LLM |
-| `BRAINED_LLM_ATTEMPT_TIMEOUT_S` | `15` | plafond d'une tentative de la cascade (un modèle) et pas d'allongement de l'enveloppe par repli |
-| `BRAINED_VERIFIER_TIMEOUT_S` | `20` | plafond du juge de citations |
-| `BRAINED_CACHE_URL` | vide | `redis://valkey:6379/1` (vide = mémoire) |
-| `BRAINED_SEARCH_CACHE_TTL_S` | `86400` | TTL des recherches |
-| `BRAINED_PAGE_CACHE_TTL_S` | `3600` | TTL des pages |
-| `BRAINED_ROBOTS_CACHE_TTL_S` | `21600` | TTL des robots.txt |
-| `BRAINED_CACHE_MAX_BYTES` | `67108864` (64 Mio) | plafond du cache mémoire, par instance (éviction LRU) |
-| `BRAINED_DNS_TIMEOUT_S` | `5` | échéance de résolution DNS |
-| `BRAINED_HTTP_POOLS` | `16` | pools httpcore gardés (LRU) |
-| `BRAINED_USER_AGENT` | `brained-search/0.1 …` | user-agent identifiable |
-| `BRAINED_LLM1_NAME` / `BRAINED_LLM2_NAME` | premier du pool | modèles ktem |
-| `BRAINED_VERIFIER_NAME` / `BRAINED_RERANKER_NAME` | défaut du pool | juge / reranker |
-| `BRAINED_MCP_TOKEN` | vide | bearer token de l'endpoint MCP |
-| `BRAINED_MCP_USER` | `default` | utilisateur dont les droits s'appliquent |
-| `BRAINED_MCP_HOST` / `BRAINED_MCP_PORT` | `127.0.0.1` / `8765` | écoute MCP |
-| `BRAINED_MCP_ENABLED` | `1` | `false` désactive l'endpoint |
-| `BRAINED_RAG_DOCS_DIR` | vide | RAG local du serveur MCP autonome |
-| `WEB_SEARCH_MAX_RESULTS` | `10` | résultats de `@WebSearch` dans le chat |
-| `WEB_SEARCH_LANG` | `en` | langues de `@WebSearch` dans le chat |
-| `BRAINED_LLM1_BASE_URL` / `_API_KEY` / `_MODEL` | vide | sum_LLM OpenAI-compatible (MCP autonome) |
-| `BRAINED_LLM2_BASE_URL` / `_API_KEY` / `_MODEL` | vide | idem sel_LLM |
+| Variable                                          | Défaut                                     | Rôle                                                                                                                                                                   |
+| ------------------------------------------------- | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SEARXNG_URL`                                     | `http://searxng:8080`                      | instance SearXNG                                                                                                                                                       |
+| `SEARXNG_TIMEOUT_S`                               | `25`                                       | délai HTTP SearXNG                                                                                                                                                     |
+| `BRAINED_SEARXNG_MAX_RETRIES`                     | `2`                                        | tentatives (429/5xx/timeout)                                                                                                                                           |
+| `BRAINED_SEARXNG_MAX_CONCURRENCY`                 | `4`                                        | requêtes SearXNG simultanées                                                                                                                                           |
+| `BRAINED_SEARXNG_ENGINE_COOLDOWN_S`               | `3600`                                     | durée de suspension d'un moteur                                                                                                                                        |
+| `BRAINED_SEARXNG_ENGINES`                         | `brave,duckduckgo,google,startpage`        | moteurs interrogés quand la requête n'en nomme aucun (tout moteur de l'instance reste joignable)                                                                       |
+| `BRAINED_SEARXNG_CATEGORIES`                      | `general`                                  | catégories (`general,news,science`)                                                                                                                                    |
+| `BRAINED_SEARXNG_SAFESEARCH`                      | `0`                                        | `0` / `1` / `2`                                                                                                                                                        |
+| `LANGSEARCH_API_KEY`                              | –                                          | clé de l'API LangSearch (deuxième ensemble de mots-clés ; vide = ignoré)                                                                                               |
+| `BRAINED_LANGSEARCH_ENABLED`                      | `true`                                     | interroge LangSearch pour le 2e ensemble et les suivants                                                                                                               |
+| `BRAINED_LANGSEARCH_COUNT`                        | `0`                                        | résultats par requête LangSearch (`count` 1–50 ; `0` = `results_per_query`)                                                                                            |
+| `BRAINED_LANGSEARCH_TIMEOUT_S`                    | `10`                                       | délai de l'appel LangSearch                                                                                                                                            |
+| `BRAINED_LANGSEARCH_MAX_RETRIES`                  | `1`                                        | tentatives (429/5xx uniquement)                                                                                                                                        |
+| `BRAINED_LANGSEARCH_URL`                          | `https://api.langsearch.com/v1/web-search` | adresse de l'API                                                                                                                                                       |
+| `BRAINED_LANGSEARCH_FRESHNESS`                    | –                                          | préréglage `noLimit`/`oneDay`/`oneWeek`/`oneMonth`/`oneYear` (vide = fraîcheur de la requête)                                                                          |
+| `BRAINED_LANGSEARCH_TEXT_MAX_CHARS`               | `0`                                        | `0` = extraits ; `> 0` = texte des pages (`contents.text`)                                                                                                             |
+| `BRAINED_QUOTA_MODE`                              | `light`                                    | usage des fournisseurs à quota : `light` les sollicite sur toutes les recherches, `frequent` seulement quand ils sont très pertinents (au plus un appel par recherche) |
+| `BRAINED_DECODO_ENABLED`                          | `true`                                     | interroge Decodo pour le premier ensemble de mots-clés                                                                                                                 |
+| `DECODO` / `DECODO_API_KEY`                       | –                                          | clé Decodo (vide = créneau laissé à ReefAPI)                                                                                                                           |
+| `BRAINED_DECODO_URL`                              | `https://data.decodo.com/v1/search`        | adresse de l'API                                                                                                                                                       |
+| `BRAINED_DECODO_GL` / `_LOCALE`                   | `US` / `en`                                | pays et langue du SERP (figés)                                                                                                                                         |
+| `BRAINED_DECODO_UULE`                             | –                                          | localisation précise (`uule`), vide = `gl` seul                                                                                                                        |
+| `BRAINED_DECODO_TIMEOUT_S` / `_MAX_RETRIES`       | `10` / `1`                                 | délai d'un appel, reprises (429/5xx)                                                                                                                                   |
+| `BRAINED_BRIGHTDATA_API_KEY`                      | –                                          | clé de l'API SERP de Bright Data (vide = canal chinois non payé)                                                                                                       |
+| `BRAINED_BRIGHTDATA_ZONE`                         | –                                          | zone SERP ouverte dans la console Bright Data                                                                                                                          |
+| `BRAINED_BRIGHTDATA_ENABLED`                      | `true`                                     | interroge Baidu pour l'ensemble chinois                                                                                                                                |
+| `BRAINED_BRIGHTDATA_TIMEOUT_S` / `_MAX_RETRIES`   | `20` / `1`                                 | délai d'un appel (page HTML ~850 Ko), reprises (429/5xx)                                                                                                               |
+| `BRAINED_PAGE_TIMEOUT_S`                          | `10`                                       | délai par page                                                                                                                                                         |
+| `BRAINED_MAX_PAGE_BYTES`                          | `2000000`                                  | taille lue par page (en flux)                                                                                                                                          |
+| `BRAINED_PASSAGE_CHARS`                           | `1200`                                     | longueur cible d'un passage                                                                                                                                            |
+| `BRAINED_SCRAPE_CONCURRENCY`                      | `7`                                        | pages scrapées en parallèle                                                                                                                                            |
+| `BRAINED_MAX_URLS_PER_DOMAIN`                     | `2`                                        | URL retenues par domaine                                                                                                                                               |
+| `BRAINED_MAX_PASSAGES_PER_URL`                    | `7`                                        | passages retenus par URL                                                                                                                                               |
+| `BRAINED_MAX_PASSAGES_PER_DOMAIN`                 | `10`                                       | passages retenus par domaine                                                                                                                                           |
+| `BRAINED_JINA_FALLBACK`                           | `true`                                     | repli Jina Reader                                                                                                                                                      |
+| `JINA_API_KEY`                                    | vide                                       | clé Jina Reader                                                                                                                                                        |
+| `BRAINED_LLM1_TIMEOUT_S`                          | `60`                                       | plafond sum_LLM                                                                                                                                                        |
+| `BRAINED_LLM2_TIMEOUT_S`                          | `15`                                       | plafond sel_LLM                                                                                                                                                        |
+| `BRAINED_LLM_ATTEMPT_TIMEOUT_S`                   | `15`                                       | plafond d'une tentative de la cascade (un modèle) et pas d'allongement de l'enveloppe par repli                                                                        |
+| `BRAINED_VERIFIER_TIMEOUT_S`                      | `20`                                       | plafond du juge de citations                                                                                                                                           |
+| `BRAINED_CACHE_URL`                               | vide                                       | `redis://valkey:6379/1` (vide = mémoire)                                                                                                                               |
+| `BRAINED_SEARCH_CACHE_TTL_S`                      | `86400`                                    | TTL des recherches                                                                                                                                                     |
+| `BRAINED_PAGE_CACHE_TTL_S`                        | `3600`                                     | TTL des pages                                                                                                                                                          |
+| `BRAINED_ROBOTS_CACHE_TTL_S`                      | `21600`                                    | TTL des robots.txt                                                                                                                                                     |
+| `BRAINED_CACHE_MAX_BYTES`                         | `67108864` (64 Mio)                        | plafond du cache mémoire, par instance (éviction LRU)                                                                                                                  |
+| `BRAINED_DNS_TIMEOUT_S`                           | `5`                                        | échéance de résolution DNS                                                                                                                                             |
+| `BRAINED_HTTP_POOLS`                              | `16`                                       | pools httpcore gardés (LRU)                                                                                                                                            |
+| `BRAINED_USER_AGENT`                              | `brained-search/0.1 …`                     | user-agent identifiable                                                                                                                                                |
+| `BRAINED_LLM1_NAME` / `BRAINED_LLM2_NAME`         | premier du pool                            | modèles ktem                                                                                                                                                           |
+| `BRAINED_VERIFIER_NAME` / `BRAINED_RERANKER_NAME` | défaut du pool                             | juge / reranker                                                                                                                                                        |
+| `BRAINED_MCP_TOKEN`                               | vide                                       | bearer token de l'endpoint MCP                                                                                                                                         |
+| `BRAINED_MCP_USER`                                | `default`                                  | utilisateur dont les droits s'appliquent                                                                                                                               |
+| `BRAINED_MCP_HOST` / `BRAINED_MCP_PORT`           | `127.0.0.1` / `8765`                       | écoute MCP                                                                                                                                                             |
+| `BRAINED_MCP_ENABLED`                             | `1`                                        | `false` désactive l'endpoint                                                                                                                                           |
+| `BRAINED_RAG_DOCS_DIR`                            | vide                                       | RAG local du serveur MCP autonome                                                                                                                                      |
+| `WEB_SEARCH_MAX_RESULTS`                          | `10`                                       | résultats de `@WebSearch` dans le chat                                                                                                                                 |
+| `WEB_SEARCH_LANG`                                 | `en`                                       | langues de `@WebSearch` dans le chat                                                                                                                                   |
+| `BRAINED_LLM1_BASE_URL` / `_API_KEY` / `_MODEL`   | vide                                       | sum_LLM OpenAI-compatible (MCP autonome)                                                                                                                               |
+| `BRAINED_LLM2_BASE_URL` / `_API_KEY` / `_MODEL`   | vide                                       | idem sel_LLM                                                                                                                                                           |
 
 ## Chat : `@WebSearch`
 
@@ -401,16 +401,13 @@ automatique des moteurs signalés en échec.
 
 - `brained_search` : brief, mots-clés, sources, profil, `max_urls`, fraîcheur,
   langues, `deadline_s`, `output`, filtres de domaines, moteurs et catégories →
-  résultat structuré et cité (synthèse sum_LLM). Les **paramètres avancés**
+  résultat structuré et cité (synthèse sum*LLM). Les **paramètres avancés**
   (`max_passages`, `max_tokens`, `results_per_query`, `query_variants`,
   `rag_top_k`, `second_pass`, `page_timeout_s`, `max_page_bytes`,
   `use_jina_fallback`, `max_urls_per_domain`, `max_passages_per_url`,
   `max_passages_per_domain`, `respect_robots`, `use_llm2`, `use_cache`,
   `safesearch`, `use_reranker`, `reranker_name`, `llm1_name`, `llm2_name`,
-  `verify_citations`, `semantic_verify`, `strict_citations`, `langsearch_*`)
-  restent acceptés, mais leur description n'est plus dans le schéma de l'outil :
-  chaque description part à chaque `tools/list`, elles sont donc servies à la
-  demande par `searxng_settings` (`advanced_parameters`).
+  `verify_citations`, `semantic_verify`, `strict_citations`, `langsearch*\*`) restent acceptés, mais leur description n'est plus dans le schéma de l'outil : chaque description part à chaque `tools/list`, elles sont donc servies à la demande par `searxng_settings` (`advanced_parameters`).
 - `fast_search` : même récupération que `brained_search` (SearXNG, scraping,
   RAG, fusion) mais **sans synthèse sum_LLM** — `answer` est la liste brute des
   résultats retenus (id, titre, source, extrait) et `passages` les extraits
@@ -552,7 +549,6 @@ ajoutés à la requête **et** les résultats sont rejetés après parsing (开�
 `word.baidu.com`, les créneaux de recommandation et de tendances de Baidu
 `recommend_list.baidu.com` et `top.baidu.com`, `book118.com`, `51cto.com`),
 comme les redirections `www.baidu.com/link`. Liste vide = aucun filtrage.
-
 
 ## Tests
 

@@ -19,10 +19,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from theflow.settings import settings as flowsettings
-
-from brained_search.search_plugins import activate_version, create_snapshot, set_plugin_enabled
+from brained_search.search_plugins import (
+    activate_version,
+    create_snapshot,
+    set_plugin_enabled,
+)
 from ktem import brained_search_bridge as bridge
+from theflow.settings import settings as flowsettings
 
 
 class PluginSettingsTestCase(unittest.TestCase):
@@ -165,9 +168,7 @@ class AllowlistPersistenceTests(PluginSettingsTestCase):
         for names in (["../evil"], ["searxng"], ["mod:"], ["alpha", "pas un nom"]):
             with self.assertRaises(ValueError, msg=repr(names)):
                 bridge.set_pipeline_plugin_allowlist(names)
-            self.assertEqual(
-                self.settings_file.read_text(encoding="utf-8"), before
-            )
+            self.assertEqual(self.settings_file.read_text(encoding="utf-8"), before)
             self.assertEqual(os.environ[bridge.PIPELINE_PLUGINS_ENV], "alpha")
 
     def test_root_is_made_absolute_and_persisted(self):
@@ -224,7 +225,9 @@ class DashboardStateTests(PluginSettingsTestCase):
 
     def test_state_reuses_describe_plugins(self):
         described = [{"name": "demo", "enabled": True, "errors": []}]
-        with mock.patch.object(bridge, "describe_plugins", return_value=described) as fake:
+        with mock.patch.object(
+            bridge, "describe_plugins", return_value=described
+        ) as fake:
             state = bridge.plugin_dashboard_state()
 
         fake.assert_called_once()
@@ -403,9 +406,7 @@ class FingerprintTests(PluginSettingsTestCase):
         before = bridge.configuration_fingerprint()
 
         # Le snapshot actif est la config effective : la modifier compte.
-        snapshot_config = (
-            self.plugins / "demo" / "versions" / "v0001" / "config.toml"
-        )
+        snapshot_config = self.plugins / "demo" / "versions" / "v0001" / "config.toml"
         snapshot_config.write_text("enabled = true\nthreshold = 2\n", encoding="utf-8")
 
         self.assertNotEqual(bridge.configuration_fingerprint(), before)
@@ -430,7 +431,7 @@ class FingerprintTests(PluginSettingsTestCase):
 
     def test_orchestrator_cache_follows_a_config_change(self):
         self.write_plugin("demo", config="enabled = true\n")
-        built = []
+        built: list = []
 
         def fake_build(app, user_id):
             orchestrator = mock.Mock(name=f"orchestrator-{len(built) + 1}")

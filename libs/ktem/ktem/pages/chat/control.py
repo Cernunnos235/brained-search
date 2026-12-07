@@ -202,9 +202,7 @@ class ConversationControl(BasePage):
         # les conversations de l'utilisateur — messages, réglages du chat,
         # dates. Le fichier est réécrit à chaque clic.
         with gr.Row():
-            self.btn_chat_save = gr.Button(
-                "Save conversations to file", size="sm"
-            )
+            self.btn_chat_save = gr.Button("Save conversations to file", size="sm")
         self.chat_save_status = gr.Markdown()
 
         def _save_conversations(user_id):

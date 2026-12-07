@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Optional, Protocol
+from typing import Optional, Protocol
 
 logger = logging.getLogger(__name__)
 
@@ -53,11 +53,16 @@ class ListRAGBackend:
         out = [
             RAGHit(**{**h.__dict__, "score": h.score})
             for h in self._hits
-            if not collections or any(c in (h.metadata.get("collection", "") or "") for c in collections)
+            if not collections
+            or any(c in (h.metadata.get("collection", "") or "") for c in collections)
         ]
         # simule un classement dépendant de la requête
         q = query.lower()
-        out.sort(key=lambda h: -(h.score + (1.0 if any(w in h.text.lower() for w in q.split()) else 0.0)))
+        out.sort(
+            key=lambda h: -(
+                h.score + (1.0 if any(w in h.text.lower() for w in q.split()) else 0.0)
+            )
+        )
         return out[:top_k]
 
 

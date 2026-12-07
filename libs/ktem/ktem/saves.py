@@ -155,10 +155,9 @@ def mask_secrets(value):
 
 def dump_llms() -> list:
     """Entrées du pool LLM : nom, réglage (secrets masqués), défauts par rôle."""
+    from ktem.llms.db import LLMTable, engine
     from sqlalchemy import select
     from sqlalchemy.orm import Session
-
-    from ktem.llms.db import LLMTable, engine
 
     rows = []
     with Session(engine) as session:
@@ -177,10 +176,9 @@ def dump_llms() -> list:
 
 def dump_embeddings() -> list:
     """Entrées du pool des embeddings : nom, réglage, défaut."""
+    from ktem.embeddings.db import EmbeddingTable, engine
     from sqlalchemy import select
     from sqlalchemy.orm import Session
-
-    from ktem.embeddings.db import EmbeddingTable, engine
 
     rows = []
     with Session(engine) as session:
@@ -197,10 +195,9 @@ def dump_embeddings() -> list:
 
 def dump_rerankings() -> list:
     """Entrées du pool des rerankers : nom, réglage, défaut."""
+    from ktem.rerankings.db import RerankingTable, engine
     from sqlalchemy import select
     from sqlalchemy.orm import Session
-
-    from ktem.rerankings.db import RerankingTable, engine
 
     rows = []
     with Session(engine) as session:
@@ -217,10 +214,9 @@ def dump_rerankings() -> list:
 
 def dump_indices() -> list:
     """Collections d'index : nom, type, réglages administrateur."""
+    from ktem.index.models import Index, engine
     from sqlalchemy import select
     from sqlalchemy.orm import Session
-
-    from ktem.index.models import Index, engine
 
     rows = []
     with Session(engine) as session:
@@ -238,14 +234,13 @@ def dump_indices() -> list:
 
 def dump_index_sources(app) -> list:
     """Documents indexés, index par index (données de l'onglet Files)."""
+    from ktem.db.engine import engine as db_engine
     from sqlalchemy import select
     from sqlalchemy.orm import Session
 
-    from ktem.db.engine import engine as db_engine
-
     indices = []
     for index in getattr(app.index_manager, "indices", []) or []:
-        entry = {
+        entry: dict = {
             "id": getattr(index, "id", None),
             "name": getattr(index, "name", ""),
             "documents": [],
@@ -270,10 +265,9 @@ def dump_index_sources(app) -> list:
 
 def dump_mcp_servers() -> list:
     """Serveurs MCP enregistrés : nom et configuration (secrets masqués)."""
+    from ktem.mcp.db import MCPTable, engine
     from sqlalchemy import select
     from sqlalchemy.orm import Session
-
-    from ktem.mcp.db import MCPTable, engine
 
     rows = []
     with Session(engine) as session:
@@ -289,10 +283,9 @@ def dump_conversations(user_id) -> list:
     réglages du chat, fichiers courants, suggestions) : c'est la donnée de
     l'onglet Chat, et elle ne contient pas de secret d'API.
     """
+    from ktem.db.models import Conversation, engine
     from sqlalchemy import select
     from sqlalchemy.orm import Session
-
-    from ktem.db.models import Conversation, engine
 
     rows = []
     with Session(engine) as session:
@@ -393,9 +386,7 @@ def add_export_control(
         return button, status
 
     element_id = _element_id(filename)
-    rendered = gr.File(
-        label="Saved file", elem_id=element_id, interactive=False
-    )
+    rendered = gr.File(label="Saved file", elem_id=element_id, interactive=False)
     button.click(
         _save,
         inputs=[],

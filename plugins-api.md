@@ -4,8 +4,8 @@ Ce fichier est le **contrat stable** entre le socle
 (`brained_search.search_plugins`, `brained_search.fetch_service`,
 `brained_search.plugin_tools`, `brained_search.plugin_runtime`), le pont
 d'application (`ktem.brained_search_bridge`) et les pages Gradio
-(« Resources → Plugins », « Unified search » → *Plugins* et *Interroger un
-plugin directement*). Il décrit les noms, les signatures et les retours
+(« Resources → Plugins », « Unified search » → _Plugins_ et _Interroger un
+plugin directement_). Il décrit les noms, les signatures et les retours
 réellement livrés ; toute évolution garde ces noms (un alias est ajouté plutôt
 qu'un renommage).
 
@@ -35,11 +35,11 @@ Un plugin existe dès qu'un dossier est présent sous la racine
 
 L'**exécution** demande deux gestes distincts, et c'est volontaire :
 
-| Geste | Écrit | Effet |
-|---|---|---|
-| installer (copie, import ZIP, création, création par URL) | le dossier | le plugin est visible, **jamais exécuté** |
-| `enabled = true` (`set_plugin_enabled`) | `config.toml` | le plugin est actif **sur disque** |
-| autoriser (`set_pipeline_plugin_allowlist`) | `pipeline_plugins.json` + `BRAINED_PIPELINE_PLUGINS` | le plugin peut être chargé par une recherche |
+| Geste                                                     | Écrit                                                | Effet                                        |
+| --------------------------------------------------------- | ---------------------------------------------------- | -------------------------------------------- |
+| installer (copie, import ZIP, création, création par URL) | le dossier                                           | le plugin est visible, **jamais exécuté**    |
+| `enabled = true` (`set_plugin_enabled`)                   | `config.toml`                                        | le plugin est actif **sur disque**           |
+| autoriser (`set_pipeline_plugin_allowlist`)               | `pipeline_plugins.json` + `BRAINED_PIPELINE_PLUGINS` | le plugin peut être chargé par une recherche |
 
 Un plugin est donc exécuté quand il est **installé + `enabled` + dans
 l'allowlist**. L'allowlist est **ordonnée** : les plugins d'une même étape
@@ -127,9 +127,9 @@ create_url_plugin(root, name, url, title="") -> dict   # état décrit (+ "warni
 
 Le mode est décidé par l'URL, sans appel réseau :
 
-| URL | Mode | À l'exécution |
-|---|---|---|
-| sans `{query}` | `page` | la **même** page est relue à chaque appel |
+| URL            | Mode              | À l'exécution                                                                   |
+| -------------- | ----------------- | ------------------------------------------------------------------------------- |
+| sans `{query}` | `page`            | la **même** page est relue à chaque appel                                       |
 | avec `{query}` | `search_template` | `{query}` est remplacé par la requête encodée (`quote`, sans caractère réservé) |
 
 `validate_page_url` refuse : non-chaîne, vide, > 2 048 caractères, espace ou
@@ -156,9 +156,25 @@ lit la page par `services.fetch_url` (§8), puis classe les passages :
 Sortie (`PluginOutput.data`, sérialisable et bornée) :
 
 ```json
-{"title": "…", "url": "…", "mode": "page|search_template", "query": "…",
- "items": [{"title": "…", "url": "…", "score": 2, "snippet": "≤400 c.", "text": "≤2000 c."}],
- "score": 2, "matched": 1, "total": 4, "note": ""}
+{
+  "title": "…",
+  "url": "…",
+  "mode": "page|search_template",
+  "query": "…",
+  "items": [
+    {
+      "title": "…",
+      "url": "…",
+      "score": 2,
+      "snippet": "≤400 c.",
+      "text": "≤2000 c."
+    }
+  ],
+  "score": 2,
+  "matched": 1,
+  "total": 4,
+  "note": ""
+}
 ```
 
 `manifest.json` porte `target = "output"`, `uses = "both"`, une `description`
@@ -181,8 +197,7 @@ Liste blanche stricte : `plugin.py`, `config.toml`, `manifest.json`,
 Validation **avant** écriture : `plugin.py` doit compiler, `manifest.json` doit
 être un objet JSON dont `name` égale le dossier (champs connus validés),
 `config.toml` doit être du TOML relisible. Écrire `plugin.py` **n'active
-rien** : un snapshot actif le reste jusqu'à `activate_version(root, name,
-None)`.
+rien** : un snapshot actif le reste jusqu'à `activate_version(root, name, None)`.
 
 ## 6. Archives (import / export)
 
@@ -221,16 +236,14 @@ test_plugin(name=None, root=None, plugin=None, brief="", keyword_sets=None,
             include_disabled=False) -> dict
 ```
 
-- `load_plugin` ne lève jamais ; les raisons sont explicites : `non trouvé sous
-  la racine des plugins`, `désactivé (config.toml : enabled = false)`. Les
+- `load_plugin` ne lève jamais ; les raisons sont explicites : `non trouvé sous la racine des plugins`, `désactivé (config.toml : enabled = false)`. Les
   entrées `module:Classe` restent acceptées par `load_plugins` (module déjà
   installé), mais elles ne peuvent ni être éditées, ni versionnées, ni
   exposer d'outil MCP.
 - `test_plugin` exécute le plugin **une fois**, désactivé compris quand
   `include_disabled=True`, **sans rien activer** ni modifier l'allowlist. Un
   plugin `blocking` (fonction `search` synchrone) est exécuté dans un fil.
-  Retour : `{ok, name, target, uses, duration_ms, output, errors, warnings,
-  counts, truncated}` ; `output` est le `PluginOutput` sérialisé
+  Retour : `{ok, name, target, uses, duration_ms, output, errors, warnings, counts, truncated}` ; `output` est le `PluginOutput` sérialisé
   (`model_dump(mode="json")`) **après** `truncate_output` et
   `validate_output_for_target` ; `ok == (errors == [])`, `truncated` signale une
   coupe par `max_results`. Un délai, une exception, une sortie illisible ou un
@@ -252,8 +265,7 @@ résolution DNS épinglée), `robots.txt` (cache partagé par user-agent et TTL 
 la configuration), plafond d'octets, délai, cache de pages et repli Jina
 configuré. Une page interdite par `robots.txt` est refusée **sans** repli Jina
 (envoyer la page à un tiers contournerait la décision). Le service rend un
-dictionnaire borné `{url, title, text, date, passages: [{text, url, title,
-date}]}` : texte ≤ 20 000 caractères, ≤ 20 passages. Délai : celui demandé
+dictionnaire borné `{url, title, text, date, passages: [{text, url, title, date}]}` : texte ≤ 20 000 caractères, ≤ 20 passages. Délai : celui demandé
 (défaut 10 s), plafonné à 60 s ; en pratique `ctx.timeout_s`, déjà borné par le
 temps restant de la recherche. Le plugin attend la fin et ne reçoit jamais
 d'objet non sérialisable.
@@ -285,20 +297,17 @@ run_direct_plugin(root=None, name="", query="", keyword_sets=None,
   partagé, `fetch_url`, configuration), exige `target == "output"` et exécute
   `test_plugin` (mêmes bornes, même troncature, `data` ≤ 100 000 caractères de
   JSON). Aucune recherche Web n'est lancée.
-- Contexte reçu : `PluginContext(brief=query, keyword_sets=keyword_sets ou
-  [[query]], languages=languages ou lang ou [])`, `user_id=None`. Le champ
+- Contexte reçu : `PluginContext(brief=query, keyword_sets=keyword_sets ou [[query]], languages=languages ou lang ou [])`, `user_id=None`. Le champ
   MCP historique `lang` accepte aussi l'alias `languages` ; si les deux sont
   fournis avec des valeurs différentes, l'appel renvoie une erreur claire.
   Lorsque les valeurs sont identiques, `languages` est prioritaire.
-- Retour, de forme stable : `{ok, plugin, target, output, errors,
-  duration_ms}` (+ `warnings` éventuels). Ni configuration ni secret. Aucune
+- Retour, de forme stable : `{ok, plugin, target, output, errors, duration_ms}` (+ `warnings` éventuels). Ni configuration ni secret. Aucune
   exception ne sort : plugin absent, désactivé, hors allowlist, d'une autre
   cible ou en erreur ⇒ `{"ok": false, "errors": [...]}`.
 - Bornes dures côté MCP (`call_plugin_tool_async`) : délai ≤ **30 s** par
   appel (`MAX_PLUGIN_TOOL_TIMEOUT_S`, défaut 10 s), au plus **2** appels
   simultanés (`MAX_CONCURRENT_PLUGIN_TOOL_CALLS`, sémaphore par boucle
-  d'événements) ; dépassement ⇒ `{"ok": false, "errors": ["délai dépassé
-  (N s)"]}`. L'appel **synchrone** (`run_direct_plugin`, interface) transmet
+  d'événements) ; dépassement ⇒ `{"ok": false, "errors": ["délai dépassé (N s)"]}`. L'appel **synchrone** (`run_direct_plugin`, interface) transmet
   son `timeout_s` à `test_plugin` (défaut **5 s**, plafond 60 s) : c'est
   l'appelant qui attend, et c'est le délai qu'il passe qui décide.
 - `run_direct_plugin` est l'alias public utilisé par l'interface (bouton

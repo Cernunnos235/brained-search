@@ -13,7 +13,6 @@ pour faire pointer le "pinning" vers 127.0.0.1.
 
 from __future__ import annotations
 
-import asyncio
 import sys
 import threading
 import unittest
@@ -23,9 +22,9 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import httpcore  # noqa: E402
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
 
+import httpcore  # noqa: E402
 from brained_search import scrape  # noqa: E402
 
 HTML_PAGE = (
@@ -80,7 +79,11 @@ class _Handler(BaseHTTPRequestHandler):
         elif path == "/big":
             status, body, ctype = 200, BIG_BODY, "text/html; charset=utf-8"
         elif path == "/latin1":
-            status, body, ctype = 200, "caf\xe9".encode("latin-1"), "text/html; charset=latin-1"
+            status, body, ctype = (
+                200,
+                "caf\xe9".encode("latin-1"),
+                "text/html; charset=latin-1",
+            )
         else:
             status, body, ctype = 404, b"nope", "text/html"
         self.send_response(status)
@@ -94,6 +97,10 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class ScrapeTestCase(unittest.IsolatedAsyncioTestCase):
+    server: ThreadingHTTPServer
+    thread: threading.Thread
+    base: str
+
     @classmethod
     def setUpClass(cls):
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
@@ -108,7 +115,7 @@ class ScrapeTestCase(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
         _Handler.robots_response = (404, b"")
-        self._patchers = [
+        self._patchers: list = [
             mock.patch.object(scrape, "is_safe_url", _test_is_safe_url),
             mock.patch.object(scrape, "assert_public_host", lambda url: None),
             mock.patch.object(scrape, "resolve_public_ips", lambda url: ("127.0.0.1",)),
@@ -129,14 +136,18 @@ class ScrapeTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_pinned_get_returns_httpcore_response(self):
         resp = await scrape._pinned_get(
-            f"{self.base}/page", "127.0.0.1",
-            timeout_s=5.0, headers={"User-Agent": "test"},
+            f"{self.base}/page",
+            "127.0.0.1",
+            timeout_s=5.0,
+            headers={"User-Agent": "test"},
         )
         try:
             self.assertIsInstance(resp, httpcore.Response)
             self.assertEqual(resp.status, 200)
             # headers : liste de tuples d'octets, lecture via _header
-            self.assertEqual(scrape._header(resp, "Content-Type"), "text/html; charset=utf-8")
+            self.assertEqual(
+                scrape._header(resp, "Content-Type"), "text/html; charset=utf-8"
+            )
             body = b""
             async for chunk in resp.aiter_stream():
                 body += chunk
@@ -179,7 +190,9 @@ class ScrapeTestCase(unittest.IsolatedAsyncioTestCase):
     # --- plafond d'octets ----------------------------------------------------
 
     async def test_max_bytes_cap(self):
-        html = await scrape.fetch_page(f"{self.base}/big", max_bytes=1000, respect_robots=False)
+        html = await scrape.fetch_page(
+            f"{self.base}/big", max_bytes=1000, respect_robots=False
+        )
         self.assertEqual(len(html.encode("utf-8")), 1000)
 
     async def test_read_capped_stops_early(self):

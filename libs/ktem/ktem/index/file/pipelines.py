@@ -36,6 +36,7 @@ from theflow.utils.modules import import_dotted_string
 from kotaemon.base import BaseComponent, Document, Node, Param, RetrievedDocument
 from kotaemon.embeddings import BaseEmbeddings
 from kotaemon.indices import VectorIndexing, VectorRetrieval
+from kotaemon.indices.extractors import BaseDocParser, BusinessMetadataExtractor
 from kotaemon.indices.ingests.files import (
     KH_DEFAULT_FILE_EXTRACTORS,
     adobe_reader,
@@ -46,7 +47,6 @@ from kotaemon.indices.ingests.files import (
     unstructured,
     web_reader,
 )
-from kotaemon.indices.extractors import BaseDocParser, BusinessMetadataExtractor
 from kotaemon.indices.rankings import BaseReranking, LLMReranking, LLMTrulensScoring
 from kotaemon.indices.splitters import BaseSplitter, SemanticSplitter, TokenSplitter
 
@@ -920,9 +920,7 @@ class IndexDocumentPipeline(BaseFileIndexIndexing):
             try:
                 schema = json.loads(self.business_schema)
             except json.JSONDecodeError as e:
-                raise ValueError(
-                    f"Invalid JSON in business_schema: {e}"
-                ) from e
+                raise ValueError(f"Invalid JSON in business_schema: {e}") from e
             metadata_extractors.append(
                 BusinessMetadataExtractor(
                     llm=llms.get_default(),

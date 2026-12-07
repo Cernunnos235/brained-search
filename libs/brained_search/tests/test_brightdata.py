@@ -22,7 +22,6 @@ import unittest
 from unittest import mock
 
 import httpx
-
 from brained_search import orchestrator as bs_orch
 from brained_search.categories import WebQuery, is_baidu_group, is_chinese_group
 from brained_search.config import PROFILES, BrainedSearchConfig
@@ -33,54 +32,39 @@ from brained_search.providers.brightdata import BrightDataProvider, baidu_url
 
 #: Extrait de SERP Baidu réel (structure mesurée le 2026-12-04) : deux résultats
 #: organiques, une redirection publicitaire sans ``mu``, un panneau latéral.
-BAIDU_HTML = """
-<!doctype html><html><body>
-<div id="content_left">
-  <div class="result c-container xpath-log new-pmd" mu="https://baike.baidu.com/item/量子退相干">
-    <h3 class="t"><a href="http://www.baidu.com/link?url=5br0m1nQYo06SBDla2NkA">量子退相干 - 百度百科</a></h3>
-    <div class="c-abstract">量子退相干是量子系统与环境相互作用导致的相干性丧失。</div>
-  </div>
-  <div class="result c-container xpath-log new-pmd" mu="https://blog.csdn.net/x/article/details/1">
-    <h3 class="t"><a href="http://www.baidu.com/link?url=autre">CSDN 博客</a></h3>
-    <div class="c-abstract">recopie de la documentation officielle</div>
-  </div>
-  <div class="result c-container" mu="https://kaifa.baidu.com/searchPage?wd=量子">
-    <h3 class="t"><a href="http://www.baidu.com/link?url=kaifa">开发者搜索</a></h3>
-  </div>
-  <div class="result c-container" mu="https://zhuanlan.zhihu.com/p/123456">
-    <h3 class="t"><a href="http://www.baidu.com/link?url=zhihu">知乎回答</a></h3>
-  </div>
-  <div class="result c-container" mu="https://juejin.cn/post/7000000">
-    <h3 class="t"><a href="http://www.baidu.com/link?url=juejin">稀土掘金</a></h3>
-  </div>
-  <div class="result c-container" mu="https://baijiahao.baidu.com/s?id=1844416957619485102">
-    <h3 class="t"><a href="http://www.baidu.com/link?url=bjh">百家号文章</a></h3>
-  </div>
-  <div class="result-op cr-content" mu="http://28616.recommend_list.baidu.com">
-    <h3 class="t"><a href="http://www.baidu.com/link?url=reco">Créneau de recommandation Baidu</a></h3>
-  </div>
-  <div class="result-op" mu="https://top.baidu.com/board">
-    <h3 class="t"><a href="http://www.baidu.com/link?url=top">Tableau des tendances</a></h3>
-  </div>
-  <div class="result c-container" mu="https://www.baidu.com/link?url=abc123">
-    <h3 class="t"><a href="http://www.baidu.com/link?url=abc123">Rebond</a></h3>
-  </div>
-  <div class="result c-container" mu="https://baike.baidu.com/item/量子退相干">
-    <h3 class="t"><a href="http://www.baidu.com/link?url=doublon">Doublon</a></h3>
-  </div>
-  <div class="result c-container" mu="https://help.aliyun.com/zh/mse/user-guide/ai-agent">
-    <h3 class="t"><a href="http://www.baidu.com/link?url=aliyun">阿里云帮助中心</a></h3>
-    <span>微服务引擎 MSE 的 AI 代理文档。</span>
-  </div>
-  <div class="result-op c-container" mu="http:///go/v1/promo">
-    <h3 class="t"><a href="#">Sans hôte</a></h3>
-  </div>
-  <div class="c-container" id="ad">
-    <h3 class="t"><a href="https://ads.example/promo">Annonce sans mu</a></h3>
-  </div>
-</div>
-</body></html>
-"""
+BAIDU_HTML = (
+    '\n<!doctype html><html><body>\n<div id="content_left">\n  <div class="result c-con'
+    'tainer xpath-log new-pmd" mu="https://baike.baidu.com/item/量子退相干">\n    <h3 class='
+    '"t"><a href="http://www.baidu.com/link?url=5br0m1nQYo06SBDla2NkA">量子退相干 - 百度百科</a>'
+    '</h3>\n    <div class="c-abstract">量子退相干是量子系统与环境相互作用导致的相干性丧失。</div>\n  </div>\n  <'
+    'div class="result c-container xpath-log new-pmd" mu="https://blog.csdn.net/x/artic'
+    'le/details/1">\n    <h3 class="t"><a href="http://www.baidu.com/link?url=autre">CS'
+    'DN 博客</a></h3>\n    <div class="c-abstract">recopie de la documentation officielle'
+    '</div>\n  </div>\n  <div class="result c-container" mu="https://kaifa.baidu.com/se'
+    'archPage?wd=量子">\n    <h3 class="t"><a href="http://www.baidu.com/link?url=kaifa">'
+    '开发者搜索</a></h3>\n  </div>\n  <div class="result c-container" mu="https://zhuanlan.z'
+    'hihu.com/p/123456">\n    <h3 class="t"><a href="http://www.baidu.com/link?url=zhih'
+    'u">知乎回答</a></h3>\n  </div>\n  <div class="result c-container" mu="https://juejin.c'
+    'n/post/7000000">\n    <h3 class="t"><a href="http://www.baidu.com/link?url=juejin"'
+    '>稀土掘金</a></h3>\n  </div>\n  <div class="result c-container" mu="https://baijiahao.'
+    'baidu.com/s?id=1844416957619485102">\n    <h3 class="t"><a href="http://www.baidu.'
+    'com/link?url=bjh">百家号文章</a></h3>\n  </div>\n  <div class="result-op cr-content" mu'
+    '="http://28616.recommend_list.baidu.com">\n    <h3 class="t"><a href="http://www.b'
+    'aidu.com/link?url=reco">Créneau de recommandation Baidu</a></h3>\n  </div>\n  <div'
+    ' class="result-op" mu="https://top.baidu.com/board">\n    <h3 class="t"><a href="h'
+    'ttp://www.baidu.com/link?url=top">Tableau des tendances</a></h3>\n  </div>\n  <div'
+    ' class="result c-container" mu="https://www.baidu.com/link?url=abc123">\n    <h3 c'
+    'lass="t"><a href="http://www.baidu.com/link?url=abc123">Rebond</a></h3>\n  </div>'
+    '\n  <div class="result c-container" mu="https://baike.baidu.com/item/量子退相干">\n    '
+    '<h3 class="t"><a href="http://www.baidu.com/link?url=doublon">Doublon</a></h3>\n  '
+    '</div>\n  <div class="result c-container" mu="https://help.aliyun.com/zh/mse/user-'
+    'guide/ai-agent">\n    <h3 class="t"><a href="http://www.baidu.com/link?url=aliyun"'
+    '>阿里云帮助中心</a></h3>\n    <span>微服务引擎 MSE 的 AI 代理文档。</span>\n  </div>\n  <div class="'
+    'result-op c-container" mu="http:///go/v1/promo">\n    <h3 class="t"><a href="#">Sa'
+    'ns hôte</a></h3>\n  </div>\n  <div class="c-container" id="ad">\n    <h3 class="t"'
+    '><a href="https://ads.example/promo">Annonce sans mu</a></h3>\n  </div>\n</div>\n<'
+    "/body></html>\n"
+)
 
 
 def _provider(handler=None, **kwargs) -> BrightDataProvider:
@@ -249,11 +233,17 @@ class _FakePaid:
 
     async def search(self, query, **kwargs):
         self.calls.append({"query": query, **kwargs})
-        return [SearchHit(title=self.name, url=f"https://{self.name}.example/a", query=query)]
+        return [
+            SearchHit(
+                title=self.name, url=f"https://{self.name}.example/a", query=query
+            )
+        ]
 
 
 class _BrokenPaid:
-    def __init__(self, name, error="Bright Data HTTP 401 (zone serp_api1): Customer not found"):
+    def __init__(
+        self, name, error="Bright Data HTTP 401 (zone serp_api1): Customer not found"
+    ):
         self.name = name
         self.error = error
         self.calls: list = []
@@ -303,7 +293,9 @@ class BaiduChannelTests(unittest.IsolatedAsyncioTestCase):
             WebQuery(keywords=["ion trap qubit"], language="en", category="physics"),
             WebQuery(keywords=["离子阱量子比特"], language="zh-Hans", category="physics"),
         )
-        settings = bs_orch.effective_settings(request, PROFILES["balanced"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["balanced"], orchestrator.config
+        )
         trace = Trace()
         with mock.patch.object(bs_orch, "scrape_urls", _no_scrape):
             _passages, errors = await orchestrator._run_grouped_web(
@@ -324,7 +316,9 @@ class BaiduChannelTests(unittest.IsolatedAsyncioTestCase):
         request = self._request(
             WebQuery(keywords=["量子计算"], language="zh-Hans", category="news"),
         )
-        settings = bs_orch.effective_settings(request, PROFILES["balanced"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["balanced"], orchestrator.config
+        )
         trace = Trace()
         with mock.patch.object(bs_orch, "scrape_urls", _no_scrape):
             await orchestrator._run_grouped_web(request, settings, trace, lambda: 100)
@@ -336,7 +330,9 @@ class BaiduChannelTests(unittest.IsolatedAsyncioTestCase):
         request = self._request(
             WebQuery(keywords=["离子阱量子比特"], language="zh-Hans", category="physics"),
         )
-        settings = bs_orch.effective_settings(request, PROFILES["balanced"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["balanced"], orchestrator.config
+        )
         trace = Trace()
         with mock.patch.object(bs_orch, "scrape_urls", _no_scrape):
             await orchestrator._run_grouped_web(request, settings, trace, lambda: 100)
@@ -347,7 +343,9 @@ class BaiduChannelTests(unittest.IsolatedAsyncioTestCase):
         request = self._request(
             WebQuery(keywords=["离子阱量子比特"], language="zh-Hans", category="physics"),
         )
-        settings = bs_orch.effective_settings(request, PROFILES["balanced"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["balanced"], orchestrator.config
+        )
         trace = Trace()
         with mock.patch.object(bs_orch, "scrape_urls", _no_scrape):
             _passages, errors = await orchestrator._run_grouped_web(
@@ -366,7 +364,9 @@ class BaiduChannelTests(unittest.IsolatedAsyncioTestCase):
             WebQuery(keywords=["离子阱量子比特"], language="zh-Hans", category="physics"),
             WebQuery(keywords=["超导量子比特"], language="zh-Hans", category="physics"),
         )
-        settings = bs_orch.effective_settings(request, PROFILES["balanced"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["balanced"], orchestrator.config
+        )
         with mock.patch.object(bs_orch, "scrape_urls", _no_scrape):
             await orchestrator._run_grouped_web(request, settings, Trace(), lambda: 100)
         self.assertEqual(len(baidu.calls), 1)
@@ -376,7 +376,9 @@ class BaiduChannelTests(unittest.IsolatedAsyncioTestCase):
         request = self._request(
             WebQuery(keywords=["离子阱量子比特"], language="zh-Hans", category="physics"),
         )
-        settings = bs_orch.effective_settings(request, PROFILES["balanced"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["balanced"], orchestrator.config
+        )
         trace = Trace()
         with mock.patch.object(bs_orch, "scrape_urls", _no_scrape):
             await orchestrator._run_grouped_web(request, settings, trace, lambda: 100)
@@ -393,7 +395,9 @@ class BaiduChannelTests(unittest.IsolatedAsyncioTestCase):
             WebQuery(keywords=["离子阱量子比特"], language="zh-Hans", category="physics"),
             profile="extended",
         )
-        settings = bs_orch.effective_settings(request, PROFILES["extended"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["extended"], orchestrator.config
+        )
         with mock.patch.object(bs_orch, "scrape_urls", _no_scrape):
             await orchestrator._run_grouped_web(request, settings, Trace(), lambda: 100)
         # un seul appel Baidu : l'ensemble, jamais ses variantes
@@ -428,7 +432,9 @@ class KeywordSetPathTests(unittest.IsolatedAsyncioTestCase):
             sources=["web"],
             options={"lang": ["zh-Hans", "en"]},
         )
-        settings = bs_orch.effective_settings(request, PROFILES["balanced"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["balanced"], orchestrator.config
+        )
         trace = Trace()
         with mock.patch.object(bs_orch, "scrape_urls", _no_scrape):
             await orchestrator._run_web(request, settings, trace, lambda: 100)
@@ -444,7 +450,9 @@ class KeywordSetPathTests(unittest.IsolatedAsyncioTestCase):
             sources=["web"],
             options={"lang": ["en"]},
         )
-        settings = bs_orch.effective_settings(request, PROFILES["balanced"], orchestrator.config)
+        settings = bs_orch.effective_settings(
+            request, PROFILES["balanced"], orchestrator.config
+        )
         trace = Trace()
         with mock.patch.object(bs_orch, "scrape_urls", _no_scrape):
             await orchestrator._run_web(request, settings, trace, lambda: 100)
@@ -466,7 +474,9 @@ class NoAutomaticChineseGroupTests(unittest.IsolatedAsyncioTestCase):
 
     async def _retrieved_request(self, request):
         orchestrator = bs_orch.UnifiedSearchOrchestrator(
-            BrainedSearchConfig(search_provider=_SilentSearx(), langsearch_enabled=False)
+            BrainedSearchConfig(
+                search_provider=_SilentSearx(), langsearch_enabled=False
+            )
         )
         settings = bs_orch.effective_settings(
             request, PROFILES["balanced"], orchestrator.config
@@ -504,10 +514,18 @@ class NoAutomaticChineseGroupTests(unittest.IsolatedAsyncioTestCase):
 
 
 def test_chinese_detection_needs_both_category_and_language():
-    assert is_chinese_group(WebQuery(keywords=["量子计算"], language="en", category="physics"))
+    assert is_chinese_group(
+        WebQuery(keywords=["量子计算"], language="en", category="physics")
+    )
     assert is_chinese_group(WebQuery(keywords=["q"], language="zh-Hans", category="ai"))
-    assert is_baidu_group(WebQuery(keywords=["量子计算"], language="zh-Hans", category="ai"))
+    assert is_baidu_group(
+        WebQuery(keywords=["量子计算"], language="zh-Hans", category="ai")
+    )
     # catégorie sans intérêt chinois : le canal n'est pas payé
-    assert not is_baidu_group(WebQuery(keywords=["量子计算"], language="zh", category="news"))
+    assert not is_baidu_group(
+        WebQuery(keywords=["量子计算"], language="zh", category="news")
+    )
     # ensemble latin dans une catégorie technique : rien à demander à Baidu
-    assert not is_baidu_group(WebQuery(keywords=["rust"], language="en", category="coding"))
+    assert not is_baidu_group(
+        WebQuery(keywords=["rust"], language="en", category="coding")
+    )

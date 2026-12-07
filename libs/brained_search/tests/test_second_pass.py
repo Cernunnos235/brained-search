@@ -19,7 +19,6 @@ Ce que ces tests protègent :
 
 from __future__ import annotations
 
-import asyncio
 import json
 import unittest
 from unittest import mock
@@ -136,7 +135,9 @@ class SecondPassTests(unittest.IsolatedAsyncioTestCase):
 
         # un seul tour de recherche : la requête demandée, rien d'autre
         self.assertEqual(provider.calls, ["RAG hybride"])
-        self.assertEqual(result.trace.tokens["second_pass"]["skipped"], "sum_LLM brief couvert")
+        self.assertEqual(
+            result.trace.tokens["second_pass"]["skipped"], "sum_LLM brief couvert"
+        )
         # le prompt a bien demandé le jugement de couverture
         self.assertIn("couverture du brief", llm1.prompts[0])
         self.assertIn("mots-clés", llm1.prompts[0])
@@ -150,8 +151,16 @@ class SecondPassTests(unittest.IsolatedAsyncioTestCase):
                     "sufficient": False,
                     "gaps": ["le coût réel n'est pas dans les passages"],
                     "next_sets": [
-                        {"keywords": ["coût", "RAG hybride"], "language": "fr", "category": "general"},
-                        {"keywords": ["hybrid retrieval cost"], "language": "en", "category": "it"},
+                        {
+                            "keywords": ["coût", "RAG hybride"],
+                            "language": "fr",
+                            "category": "general",
+                        },
+                        {
+                            "keywords": ["hybrid retrieval cost"],
+                            "language": "en",
+                            "category": "it",
+                        },
                     ],
                 },
                 {"answer": "réponse complète", "sufficient": True},
@@ -185,15 +194,15 @@ class SecondPassTests(unittest.IsolatedAsyncioTestCase):
             for i in range(4)
         ]
         llm1 = _llm1(
-            [{"answer": "partiel", "sufficient": False, "next_sets": sets},
-             {"answer": "final", "sufficient": True}]
+            [
+                {"answer": "partiel", "sufficient": False, "next_sets": sets},
+                {"answer": "final", "sufficient": True},
+            ]
         )
         orchestrator = self._orchestrator(provider, llm1)
         seen_paid = _spy_paid_allowed(orchestrator)
 
-        result = await self._research(
-            orchestrator, _request(quota_mode="frequent")
-        )
+        result = await self._research(orchestrator, _request(quota_mode="frequent"))
 
         # quatre ensembles écrits, deux utilisés : les autres ne sont pas lancés
         self.assertEqual(len(provider.calls), 1 + SECOND_PASS_SETS_FREQUENT)
@@ -210,8 +219,10 @@ class SecondPassTests(unittest.IsolatedAsyncioTestCase):
             for i in range(4)
         ]
         llm1 = _llm1(
-            [{"answer": "partiel", "sufficient": False, "next_sets": sets},
-             {"answer": "final", "sufficient": True}]
+            [
+                {"answer": "partiel", "sufficient": False, "next_sets": sets},
+                {"answer": "final", "sufficient": True},
+            ]
         )
         orchestrator = self._orchestrator(provider, llm1)
         seen_paid = _spy_paid_allowed(orchestrator)
@@ -233,7 +244,11 @@ class SecondPassTests(unittest.IsolatedAsyncioTestCase):
                     "next_sets": [
                         {"keywords": [], "language": "fr"},
                         {"keywords": ["ok"], "language": "en&&format=json"},
-                        {"keywords": ["requête valide"], "language": "fr", "category": "inconnue"},
+                        {
+                            "keywords": ["requête valide"],
+                            "language": "fr",
+                            "category": "inconnue",
+                        },
                     ],
                 },
                 {"answer": "final", "sufficient": True},

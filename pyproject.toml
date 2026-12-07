@@ -68,3 +68,9 @@ check-filenames = ""
 
 [tool.isort]
 known_first_party = ["kotaemon"]
+
+[tool.mypy]
+# Les modèles sont des `pydantic.BaseModel` : sans ce plugin, mypy considère
+# tout champ `x: T = Field(...)` comme obligatoire et signale 29 faux
+# « Missing named argument ».
+plugins = ["pydantic.mypy"]
