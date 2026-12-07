@@ -212,7 +212,7 @@ PROFILES: dict[str, dict] = {
         "max_urls": 8,
         "reserve_urls": 4,
         "rag_top_k": 15,
-        "max_passages": 40,
+        "max_passages": 32,
         "max_tokens": 60_000,
         "deadline_s": 75.0,
         "max_passages_per_url": 6,
@@ -230,7 +230,7 @@ PROFILES: dict[str, dict] = {
         "max_urls": 10,
         "reserve_urls": 6,
         "rag_top_k": 27,
-        "max_passages": 70,
+        "max_passages": 60,
         "max_tokens": 120_000,
         "deadline_s": 135.0,
         "max_passages_per_url": 7,
@@ -238,7 +238,7 @@ PROFILES: dict[str, dict] = {
         "query_variants": 3,
         "second_pass": True,
         "synthesize": True,
-        "max_keyword_sets": 5,
+        "max_keyword_sets": 4,
         "stage_caps": {},
         "stage_share": {"search": 0.16, "select": 0.10, "scrape": 0.30},
         "locks": {"second_pass": True},
@@ -1072,6 +1072,12 @@ class BrainedSearchConfig:
     llm2_timeout_s: float = field(
         default_factory=lambda: _env_float("LLM2_TIMEOUT_S", 15.0)
     )
+    # Taille du modèle de présélection (``little``, ``medium``), celle que
+    # l'onglet choisit sous « LLM2 » : elle fixe le vivier de candidats envoyé
+    # à sel_LLM (``llm2.candidate_factor``) et relève de moitié les plafonds
+    # par fournisseur du plan ``general`` (``categories.general_specs``). Un
+    # serveur MCP n'a pas de formulaire : cette valeur est son défaut.
+    llm2_size: str = field(default_factory=lambda: _env_str("LLM2_SIZE", "little"))
     # plafond d'une tentative d'une cascade sum_LLM/sel_LLM, et pas d'allongement de
     # l'enveloppe par repli (voir ``cascade.LLMCascade`` et
     # ``orchestrator._llm_budget``). Un modèle isolé n'utilise que ce plafond :

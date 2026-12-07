@@ -77,6 +77,44 @@ async def call_llm(
     return await asyncio.wait_for(future, timeout=timeout_s)
 
 
+#: Taille du vivier de candidats envoyé à sel_LLM, en multiples de ``k``
+#: (pages lues + réserve). ``little`` : modèle économique, prompt court, le
+#: vivier reste à 4 × k — assez pour choisir sans payer un long prompt.
+#: ``medium`` : modèle plus capable, 7 × k candidats — un meilleur classement
+#: quand la recherche rend beaucoup de résultats proches.
+LLM2_CANDIDATE_FACTORS: dict[str, int] = {"little": 4, "medium": 7}
+
+#: Facteur des **plafonds de résultats** demandés aux fournisseurs Web, par
+#: taille de sel_LLM (``categories.general_specs``) : ``medium`` reçoit un
+#: vivier plus large (7 × k candidats au lieu de 4 × k) et peut donc absorber
+#: environ une fois et demie plus de résultats par source sans que la
+#: présélection soit noyée.
+LLM2_SIZE_FACTORS: dict[str, float] = {"little": 1.0, "medium": 1.5}
+
+#: Taille retenue par défaut (celle des profils et de l'interface).
+DEFAULT_LLM2_SIZE = "little"
+
+
+def size_factor(llm2_size: Optional[str]) -> float:
+    """Facteur des plafonds de résultats pour la taille de sel_LLM choisie.
+
+    Une valeur absente ou inconnue vaut la taille par défaut (``little``,
+    × 1) : un réglage enregistré ne doit jamais élargir les appels facturés.
+    """
+    key = str(llm2_size or DEFAULT_LLM2_SIZE).strip().lower()
+    return LLM2_SIZE_FACTORS.get(key, LLM2_SIZE_FACTORS[DEFAULT_LLM2_SIZE])
+
+
+def candidate_factor(llm2_size: Optional[str]) -> int:
+    """Facteur du vivier de candidats pour la taille de sel_LLM choisie.
+
+    Une valeur absente ou inconnue vaut la taille par défaut (``little``,
+    4 × k) : un réglage enregistré ne doit jamais vider ni noyer le prompt.
+    """
+    key = str(llm2_size or DEFAULT_LLM2_SIZE).strip().lower()
+    return LLM2_CANDIDATE_FACTORS.get(key, LLM2_CANDIDATE_FACTORS[DEFAULT_LLM2_SIZE])
+
+
 LLM2_PROMPT = """You are a web source preselection assistant. You are given a brief
 and a list of search results (title, snippet, URL, date, engine).
 Brief:
@@ -584,6 +622,7 @@ async def select_urls(
     llm2_timeout_s: float = 15.0,
     freshness: str | None = None,
     max_per_domain: int = 2,
+    llm2_size: str | None = DEFAULT_LLM2_SIZE,
 ) -> URLSelection:
     """Présélection des URL : sel_LLM si disponible et valide, sinon repli règles.
 
@@ -594,6 +633,10 @@ async def select_urls(
     refusée (403, délai, page vide, habillage du site), c'est la suivante de
     la réserve qui est lue, jusqu'à épuisement du budget de l'étape.
     ``read_count`` absent vaut ``k`` (tout lire, pas de réserve).
+
+    ``llm2_size`` choisit la taille du vivier de candidats envoyé au modèle
+    (:data:`LLM2_CANDIDATE_FACTORS`) : ``little`` garde 4 × ``k`` candidats,
+    ``medium`` en envoie 7 × ``k``. Le quota rendu, lui, ne change pas.
 
     Dans les deux cas la sélection est *complétée* par le repli par règles
     quand elle ne contient pas ``k`` URL exploitables : une réponse partielle
@@ -625,13 +668,15 @@ async def select_urls(
         return sel
 
     if use_llm2 and llm2 is not None:
+        factor = candidate_factor(llm2_size)
         hits_txt = "\n".join(
             f"- url: {h.url}\n  titre: {h.title}\n  extrait: {h.snippet[:300]}\n"
             f"  date: {h.published or 'inconnue'}  moteur: {h.engine}"
-            for h in filtered[: k * 4]
+            for h in filtered[: k * factor]
         )
         # ``k`` (pages lues) et ``k_total`` (URL classées) : le modèle reçoit
-        # quatre fois le quota comme choix, mais ne rend que le quota, ordonné.
+        # ``factor`` fois le quota comme choix (4 × pour un petit modèle, 7 ×
+        # pour un modèle moyen), mais ne rend que le quota, ordonné.
         reads = int(read_count) if read_count is not None else int(k)
         prompt = LLM2_PROMPT.format(
             brief=brief,

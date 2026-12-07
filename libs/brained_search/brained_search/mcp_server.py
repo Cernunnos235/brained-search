@@ -35,8 +35,11 @@ Outils exposés :
 
 Les docstrings d'outils ne décrivent que les paramètres utiles : chaque
 description de paramètre part à chaque ``tools/list``, donc les paramètres
-avancés sont documentés à la demande par ``settings`` (ils restent
-acceptés par les outils de recherche). Chaque outil de recherche explique
+avancés sont documentés à la demande par ``settings``. Les réglages de
+pipeline (plafonds de passages, réglages de scraping, reranker, caches,
+``robots.txt``, safesearch…) ne sont **pas** exposés aux appelants MCP : ils
+se règlent depuis le GUI (profils de l'onglet « Unified search ») ou
+l'environnement. Chaque outil de recherche explique
 brièvement les catégories usuelles (``general``, ``it``, ``legal``,
 ``cybersecurity``, ``ai``, ``coding``, ``academic``, ``social_media``) et
 renvoie à ``settings`` pour les autres.
@@ -220,60 +223,47 @@ def normalize_tool_names(names: Iterable[str]) -> set:
 
 
 #: Paramètres avancés des outils de recherche, décrits à la demande par
-#: ``settings``. Ils restent acceptés par les outils sauf
-#: ``query_variants``, retiré de ``brained_search`` (qui ne génère plus de
-#: variantes) : seule leur **description** est déplacée, pour ne pas la payer à
-#: chaque ``tools/list`` ni laisser croire qu'ils sont nécessaires.
+#: ``settings``. Tout ce qui n'est pas un paramètre d'outil — réglages de
+#: pipeline (``max_passages``, ``results_per_query``, ``rag_top_k``,
+#: scraping, caches, ``robots.txt``, reranker, ``safesearch``…), format de
+#: sortie, vérification des citations, modèles et replis LLM — n'est plus
+#: exposé par MCP : cela se règle depuis le GUI ou l'environnement, et seuls
+#: les paramètres encore acceptés par les outils sont documentés ici — pour
+#: ne pas payer leur description à chaque ``tools/list`` ni laisser croire
+#: qu'ils sont nécessaires.
 ADVANCED_PARAMETER_DOCS = {
-    "max_passages": "Maximum passages returned (fixed profile default).",
     "max_tokens": "Approximate sum_LLM token budget (brained tools only).",
-    "results_per_query": "Results requested from each SearXNG/plugin query.",
     "query_variants": (
-        "sel_LLM-generated variants (deep_brained_search and fast_search only); "
+        "sel_LLM-generated variants (deep_brained_search only); "
         "inherits the first group's filters."
     ),
-    "rag_top_k": "Passages retrieved per optional RAG query.",
     "second_pass": (
         "Second Web pass decided by sum_LLM: it judges whether the passages "
         "cover the brief and writes the follow-up keyword sets itself "
         "(quota_mode=light keeps 4 sets, frequent keeps 2 with no quota API)."
     ),
-    "use_llm2": "Use sel_LLM for URL preselection; false uses rule-based selection.",
-    "use_cache": "Reuse search and page caches (default true).",
-    "respect_robots": "Read and obey robots.txt (default true).",
-    "use_jina_fallback": "Send failed web page URLs to the third-party Jina "
-    "Reader; internal documents never go through it.",
-    "page_timeout_s": "Maximum page scraping time in seconds.",
-    "max_page_bytes": "Maximum bytes read per page.",
-    "max_urls_per_domain": "Maximum retained URLs per domain.",
-    "max_passages_per_url": "Maximum passages from one URL.",
-    "max_passages_per_domain": "Maximum passages from one domain.",
-    "llm1_name": "Pool model used for synthesis (brained tools only).",
-    "llm2_name": "Pool model used for URL selection and query variants.",
-    "verify_citations": (
-        "Lexically check each claim against its cited passages "
-        "(free, on by default)."
-    ),
-    "semantic_verify": "Use an LLM judge for citations not lexically verified.",
-    "strict_citations": "Remove claims without verified evidence from the answer.",
-    "use_reranker": "Use cross-encoder reranking instead of RRF/BM25 alone.",
-    "reranker_name": "Named reranker used when use_reranker=true.",
-    "safesearch": 'SearXNG adult filter: "0" off, "1" moderate, "2" strict.',
     "quota_mode": (
-        "How often the provider with a quota (Decodo, relayed by ReefAPI) is "
-        "asked: 'light' (default) on every keyword set, 'frequent' only for "
-        "vertical views, localised searches and searches where SearXNG returns "
-        "fewer than 5 URLs (at most one call per search)."
+        "How often the metered sources are asked. 'light' (default) lets the "
+        "plan run as written; 'frequent' closes them (Decodo/ReefAPI, Bright "
+        "Data/Baidu) and lets the free sources answer instead: AnySearch, "
+        "Keenable (public path), LangSearch and the SearXNG instance. Other "
+        "categories keep the older rule: 'light' calls the SERP on every set, "
+        "'frequent' only when it is relevant or SearXNG returns fewer than 5 "
+        "URLs."
     ),
     "langsearch_enabled": (
-        "Enable LangSearch for the second and later keyword groups. Requires "
-        "LANGSEARCH_API_KEY. The count is fixed at 15 and contents.text at false."
+        "Enable LangSearch: the LAST keyword group in category general (10 "
+        "results, 15 with a medium sel_LLM), the second and later groups in "
+        "other categories (15 results). Requires LANGSEARCH_API_KEY; "
+        "contents.text is false."
     ),
     "anysearch_enabled": (
-        "Enable AnySearch for every keyword group. Requires "
+        "Enable AnySearch: groups 2 and 3 in category general (12 and 17 "
+        "results), every group in other categories. Requires "
         "BRAINED_ANYSEARCH_API_KEY (free, 1 000 searches a day, treated as "
-        "unlimited: no quota slot). Its vertical domain follows each group's "
-        "category; see `settings` → anysearch."
+        "unlimited: no quota slot); the API caps a call at 10 results. Its "
+        "vertical domain follows each group's category; see `settings` → "
+        "anysearch."
     ),
     "anysearch_tag": (
         "Force the AnySearch domain of this search as a tag "
@@ -286,16 +276,17 @@ ADVANCED_PARAMETER_DOCS = {
         "the group's category, filled with its keywords."
     ),
     "keenable_enabled": (
-        "Enable Keenable, the semantic Web index of the quota slot, for the "
-        "first keyword group — or every group in light use. It works WITHOUT a "
-        "key: the call goes to the free public path, rate-limited per IP "
-        "address. With KEENABLE_API_KEY (or KEENABLE) each successful call is "
-        "billed in credits. It relays a failed Decodo or ReefAPI call, and it "
-        "has no country and no language."
+        "Enable Keenable, the semantic Web index: group 3 of "
+        "deep_brained_search in category general (17 results), and otherwise "
+        "the relay of a failed Decodo or ReefAPI call. It works WITHOUT a key: "
+        "the call goes to the free public path, rate-limited per IP address. "
+        "With KEENABLE_API_KEY (or KEENABLE) each successful call is billed in "
+        "credits. It has no country and no language."
     ),
     "decodo_enabled": (
-        "Enable the Decodo search API (Google) for the first keyword group — "
-        "or every group in light use. Requires DECODO_API_KEY (or DECODO). "
+        "Enable the Decodo search API (Google) for the first keyword group of "
+        "category general (15 results) — or every group in light use, in the "
+        "other categories. Requires DECODO_API_KEY (or DECODO). "
         "The SERP is US/English by default and follows the first group's "
         "language (BCP 47: 'fr' → Google France in French, 'fr-CA' → Google "
         "Canada). Every successful call is billed (no local counter); ReefAPI "
@@ -303,10 +294,12 @@ ADVANCED_PARAMETER_DOCS = {
     ),
     "brightdata_enabled": (
         "Enable the Bright Data SERP API as the Chinese channel: it serves the "
-        "Chinese keyword group (language zh) of an IT, academic, AI, astronomy, "
-        "chemistry, coding, physics, mathematics or science group, by scraping "
-        "Baidu (raw HTML, parsed locally). Requires BRAINED_BRIGHTDATA_API_KEY "
-        "and BRAINED_BRIGHTDATA_ZONE; results are filtered hard."
+        "LAST keyword group when it is Chinese (12 results) — in category "
+        "general by position, and in the other categories for an IT, academic, "
+        "AI, astronomy, chemistry, coding, physics, mathematics or science "
+        "group — by scraping Baidu (raw HTML, parsed locally). Requires "
+        "BRAINED_BRIGHTDATA_API_KEY and BRAINED_BRIGHTDATA_ZONE; results are "
+        "filtered hard."
     ),
     "reefapi_enabled": (
         "Enable ReefAPI (Bing or Brave SERP) for the first keyword group when "
@@ -458,9 +451,12 @@ def _str_list(value) -> list[str]:
 
 
 def _fallback_specs(value) -> list[LLMFallback]:
-    """Replis de LLM reçus d'un client MCP -> objets ``LLMFallback``.
+    """Replis de LLM d'une valeur d'environnement -> objets ``LLMFallback``.
 
-    Deux formes sont acceptées pour ne pas échouer sur une syntaxe naturelle :
+    Plus aucun repli ne vient d'un appelant MCP (paramètre retiré) : cette
+    lecture ne sert plus qu'à ``BRAINED_LLM1_FALLBACKS`` /
+    ``BRAINED_LLM2_FALLBACKS`` du serveur standalone. Deux formes sont
+    acceptées pour ne pas échouer sur une syntaxe naturelle :
 
     - une liste d'objets ``{"provider": "openrouter", "model": "baidu/…"}`` ;
     - une chaîne ``"openrouter/baidu/…,lgw/kimi-k3.1-pro"`` découpée sur les
@@ -767,28 +763,20 @@ def create_server(
     except ImportError:
         raise ImportError("pip install 'brained-search[mcp]' (mcp>=1.0.0) requis")
 
-    #: Annotation des outils qui **lisent** un état déjà présent (collections,
-    #: réglages, passages d'une recherche). Sans elle, un client MCP applique les
-    #: valeurs par défaut de la spec (``readOnlyHint: false``,
-    #: ``destructiveHint: true``) et classe l'outil en « écriture/suppression ».
-    #: Les outils de recherche ne la portent pas : ils ne modifient rien, mais
-    #: ils consomment du budget LLM et sortent sur le réseau, donc la décision
-    #: d'auto-approbation reste au client.
+    #: Annotation des seuls outils « en lecture seule » : ``settings`` et
+    #: ``list_collections``, qui lisent un état déjà présent sans le modifier.
+    #: Sans elle, un client MCP applique les valeurs par défaut de la spec
+    #: (``readOnlyHint: false``, ``destructiveHint: true``) et classe l'outil
+    #: en « écriture/suppression ». Aucun autre outil ne la porte : les outils
+    #: de recherche et ``scrape_urls`` consomment du budget LLM et sortent sur
+    #: le réseau, ``get_source`` ressert l'état d'une recherche mais reste
+    #: gratuit et local, et les outils de plugins exécutent du code externe —
+    #: la décision d'auto-approbation reste au client.
     read_only = ToolAnnotations(
         readOnlyHint=True,
         destructiveHint=False,
         idempotentHint=True,
         openWorldHint=False,
-    )
-
-    #: ``scrape_urls`` lit aussi un état existant (des pages), mais il sort sur
-    #: le réseau et la page peut changer entre deux appels : lecture seule et
-    #: non destructive, sans promettre l'idempotence.
-    read_only_web = ToolAnnotations(
-        readOnlyHint=True,
-        destructiveHint=False,
-        idempotentHint=False,
-        openWorldHint=True,
     )
 
     mcp = FastMCP(name)
@@ -829,35 +817,29 @@ def create_server(
         return _skip
 
     def _request_options(**values) -> SearchOptions:
-        """Build advanced options while fixing category-tool invariants."""
+        """Build the request options from the tool parameters.
+
+        Tout ce qui n'est pas un paramètre d'outil (format de sortie,
+        vérification des citations, modèles et replis LLM, plafonds de
+        passages, réglages de scraping, caches, ``robots.txt``, reranker,
+        ``safesearch``…) n'est plus exposé aux appelants MCP :
+        ``SearchOptions`` garde ses défauts, et l'orchestrateur applique ceux
+        du profil ou de la configuration — les mêmes que le GUI règle.
+        """
         return SearchOptions(
             lang=[values["keyword_sets"][0].language],
             max_urls=values.get("max_urls"),
-            max_passages=values.get("max_passages"),
             max_tokens=values.get("max_tokens"),
             deadline_s=values.get("deadline_s"),
-            output=values.get("output", "synthesis"),
             include_domains=_str_list(values.get("include_domains")),
             exclude_domains=_str_list(values.get("exclude_domains")),
-            verify_citations=values.get("verify_citations", True),
-            semantic_verify=values.get("semantic_verify", False),
-            strict_citations=values.get("strict_citations", False),
-            respect_robots=values.get("respect_robots", True),
-            use_llm2=values.get("use_llm2", True),
-            use_cache=values.get("use_cache", True),
-            results_per_query=values.get("results_per_query"),
+            # ``brained_search`` et ``fast_search`` forcent 0 (aucune
+            # variante) : le profil ne peut pas en réintroduire, seul
+            # ``deep_brained_search`` laisse la valeur de l'appelant
             query_variants=values.get("query_variants"),
-            rag_top_k=values.get("rag_top_k"),
             second_pass=values.get("second_pass"),
-            page_timeout_s=values.get("page_timeout_s"),
-            max_page_bytes=values.get("max_page_bytes"),
-            use_jina_fallback=values.get("use_jina_fallback"),
-            max_urls_per_domain=values.get("max_urls_per_domain"),
-            max_passages_per_url=values.get("max_passages_per_url"),
-            max_passages_per_domain=values.get("max_passages_per_domain"),
             engines=None,
             categories=[],
-            safesearch=values.get("safesearch"),
             quota_mode=values.get("quota_mode"),
             langsearch_enabled=values.get("langsearch_enabled"),
             anysearch_enabled=values.get("anysearch_enabled"),
@@ -871,8 +853,6 @@ def create_server(
             langsearch_count=15,
             langsearch_freshness=None,
             langsearch_text_max_chars=0,
-            reranker_name=values.get("reranker_name"),
-            use_reranker=values.get("use_reranker", False),
         )
 
     async def _research(
@@ -902,16 +882,14 @@ def create_server(
             keyword_sets=keyword_sets,
             web_queries=groups,
             collections=_str_list(arguments.get("collections")),
-            sources=_str_list(arguments.get("sources"))
-            or (["rag", "web"] if backend is not None else ["web"]),
+            # les deux sources, toujours : le choix web/rag n'est plus exposé à
+            # l'appelant MCP (il se règle dans l'onglet GUI). Sans backend RAG
+            # (serveur standalone web-only), le web reste seul.
+            sources=(["rag", "web"] if backend is not None else ["web"]),
             profile=profile,
-            llm1_name=arguments.get("llm1_name"),
-            llm2_name=arguments.get("llm2_name"),
-            # repli explicite, comme l'onglet GUI : sans lui, un modèle absent
-            # (slug retiré chez le fournisseur) laisse la synthèse vide sans
-            # que rien ne soit tenté
-            llm1_fallbacks=_fallback_specs(arguments.get("llm1_fallbacks")),
-            llm2_fallbacks=_fallback_specs(arguments.get("llm2_fallbacks")),
+            # modèles et replis LLM : réglés par l'instance (GUI/env), pas
+            # par l'appelant MCP ; les défauts de ``SearchRequest`` (None,
+            # listes vides) laissent l'orchestrateur choisir
             options=options,
         )
         raw_fn = getattr(orchestrator, "research_raw", None)
@@ -939,34 +917,12 @@ def create_server(
         brief: str,
         keyword_sets: list[WebQuery] = Field(min_length=1, max_length=3),
         collections: Optional[list[str] | str] = None,
-        sources: Optional[list[str] | str] = None,
         max_urls: Optional[int] = None,
-        max_passages: Optional[int] = None,
         max_tokens: Optional[int] = None,
         deadline_s: Optional[float] = None,
-        output: str = "synthesis",
         include_domains: Optional[list[str] | str] = None,
         exclude_domains: Optional[list[str] | str] = None,
-        verify_citations: bool = True,
-        semantic_verify: bool = False,
-        strict_citations: bool = False,
-        respect_robots: bool = True,
-        use_llm2: bool = True,
-        use_cache: bool = True,
-        results_per_query: Optional[int] = None,
-        rag_top_k: Optional[int] = None,
         second_pass: Optional[bool] = None,
-        page_timeout_s: Optional[float] = None,
-        max_page_bytes: Optional[int] = None,
-        use_jina_fallback: Optional[bool] = None,
-        max_urls_per_domain: Optional[int] = None,
-        max_passages_per_url: Optional[int] = None,
-        max_passages_per_domain: Optional[int] = None,
-        llm1_name: Optional[str] = None,
-        llm2_name: Optional[str] = None,
-        llm1_fallbacks: Optional[list | str] = None,
-        llm2_fallbacks: Optional[list | str] = None,
-        safesearch: Optional[str] = None,
         quota_mode: Optional[str] = None,
         langsearch_enabled: Optional[bool] = None,
         anysearch_enabled: Optional[bool] = None,
@@ -977,18 +933,32 @@ def create_server(
         decodo_enabled: Optional[bool] = None,
         keenable_enabled: Optional[bool] = None,
         serpapi_enabled: Optional[bool] = None,
-        use_reranker: bool = False,
-        reranker_name: Optional[str] = None,
     ) -> dict:
         """Balanced web research with a sourced synthesis.
 
-        Provide ONE brief in english and 1-3 keyword groups:
+        Provide ONE brief in english and 2-3 keyword groups:
         {keywords: [...], language: "en", category: "general", time_range: "any"}.
         - Keywords in a group share ONE language (BCP 47 code, e.g. "en", "fr-CA").
-          "language" also sets the SERP country of group 1.
-        - Group N uses engine N of its category's source list (wraps around).
-          "category" is an app source list, not a SearXNG category.
-        - Group 1 also hits a paid SERP; groups 2 and 3 also hit LangSearch.
+          "language" also gives group 1 its SERP country.
+        - "category" is an app source list, not a SearXNG category.
+
+        Category "general" gives each group its own sources, by position:
+        - group 1: Brave + DuckDuckGo (one SearXNG query, 15 results) and Decodo
+          (Google, 15 results);
+        - group 2: AnySearch (12 results);
+        - group 3, the last one: Baidu (12 results) when the group is Chinese,
+          LangSearch (10 results) otherwise.
+        A source that is not configured drops out and the group keeps the others;
+        the last group falls back to LangSearch when Baidu is closed (quota_mode
+        "frequent", paid_web false, no Bright Data zone).
+
+        Chinese: ALWAYS put the Chinese group LAST — that position, not the
+        category, is what sends it to Baidu:
+        {keywords: [Chinese terms], language: "zh-Hans", category: <same as above>}.
+        It is never auto-generated: include it in the call.
+
+        Any other category: group N uses engine N of its category's source list
+        (wraps around), group 1 also hits the paid SERP, later groups LangSearch.
 
         Language rule: for technical/scientific categories (it, coding, ai, academic,
         medical, physics, mathematics, astronomy, chemistry, psychology,
@@ -996,13 +966,6 @@ def create_server(
         the sources are English-speaking. Use group 2 in the user's language only for
         local topics (law, administration, news, culture, national health). Never send
         the same keywords in two languages.
-
-        Chinese: for coding, it, ai, academic, astronomy, chemistry, physics,
-        mathematics, science_other, you may use ONE extra group
-        {keywords: [Chinese terms], language: "zh-Hans", category: same as the
-        technical group} (answered by Baidu on its own quota). It is never
-        auto-generated: include it in the call. Max 3 groups total: the Chinese
-        group can sit next to the English and local-language groups.
 
         Categories (sources):
         - general: Brave, DuckDuckGo, Google, Startpage
@@ -1018,16 +981,14 @@ def create_server(
         mythology, physics, psychology, mathematics, science_other): call `settings`
         for their engines.
 
-        Defaults: 8 URLs, 40 passages, 75 s deadline (each stage capped). A slow
+        Defaults: 8 URLs read, 32 passages, 75 s deadline (each stage capped). A slow
         source is cut and reported in partial_errors; you get what was found.
 
         Args:
             brief: what to find and why.
             keyword_sets: 1-3 groups (keywords, language, category, time_range).
-            sources: "web", "rag" or both (default both if RAG available).
             collections: optional document collection IDs.
             max_urls: max scraped pages (default 8).
-            output: "synthesis" (default) or "extracts".
             deadline_s: optional total deadline in seconds.
 
         Returns: search_id, answer, claims, passages, contradictions, missing,
@@ -1048,37 +1009,15 @@ def create_server(
     @_maybe_tool("deep_brained_search")
     async def deep_brained_search(
         brief: str,
-        keyword_sets: list[WebQuery] = Field(min_length=1, max_length=5),
+        keyword_sets: list[WebQuery] = Field(min_length=1, max_length=4),
         collections: Optional[list[str] | str] = None,
-        sources: Optional[list[str] | str] = None,
         max_urls: Optional[int] = None,
-        max_passages: Optional[int] = None,
         max_tokens: Optional[int] = None,
         deadline_s: Optional[float] = None,
-        output: str = "synthesis",
         include_domains: Optional[list[str] | str] = None,
         exclude_domains: Optional[list[str] | str] = None,
-        verify_citations: bool = True,
-        semantic_verify: bool = False,
-        strict_citations: bool = False,
-        respect_robots: bool = True,
-        use_llm2: bool = True,
-        use_cache: bool = True,
-        results_per_query: Optional[int] = None,
         query_variants: Optional[int] = None,
-        rag_top_k: Optional[int] = None,
         second_pass: Optional[bool] = None,
-        page_timeout_s: Optional[float] = None,
-        max_page_bytes: Optional[int] = None,
-        use_jina_fallback: Optional[bool] = None,
-        max_urls_per_domain: Optional[int] = None,
-        max_passages_per_url: Optional[int] = None,
-        max_passages_per_domain: Optional[int] = None,
-        llm1_name: Optional[str] = None,
-        llm2_name: Optional[str] = None,
-        llm1_fallbacks: Optional[list | str] = None,
-        llm2_fallbacks: Optional[list | str] = None,
-        safesearch: Optional[str] = None,
         quota_mode: Optional[str] = None,
         langsearch_enabled: Optional[bool] = None,
         anysearch_enabled: Optional[bool] = None,
@@ -1089,33 +1028,37 @@ def create_server(
         decodo_enabled: Optional[bool] = None,
         keenable_enabled: Optional[bool] = None,
         serpapi_enabled: Optional[bool] = None,
-        use_reranker: bool = False,
-        reranker_name: Optional[str] = None,
     ) -> dict:
         """Deep web research with a sourced synthesis and a second pass.
 
-        Same group objects and single-brief contract as brained_search, with 1-5
-        groups:
+        Provide ONE brief in english and 2-4 keyword groups:
         {keywords: [...], language: "en", category: "general", time_range: "any"}.
-        - Keywords in a group share ONE language (BCP 47 code, e.g. "en", "fr-CA").
-          "language" also sets the SERP country of group 1.
-        - Group N uses engine N of its category's source list (wraps around).
-          "category" is an app source list, not a SearXNG category.
-        - Group 1 also hits a paid SERP; groups 2 to 5 also hit LangSearch.
+        - Keywords in a group share ONE language (BCP 47, e.g. "en", "fr-CA"), which
+          also gives group 1 its SERP country.
+        - "category" is an app source list, not a SearXNG category.
+
+        Category "general" gives each group its own sources, by position:
+        - group 1: Brave + DuckDuckGo (one SearXNG query, 15 results) and Decodo
+          (Google, 15 results);
+        - group 2: AnySearch (12 results);
+        - group 3: Keenable (17 results) and AnySearch (17 results);
+        - group 4, the last one: Baidu (12 results) when the group is Chinese,
+          LangSearch (10 results) otherwise.
+        A source that is not configured drops out and the group keeps the others;
+        the last group falls back to LangSearch when Baidu is closed.
+
+        Chinese: ALWAYS put the Chinese group LAST — that position, not the
+        category, sends it to Baidu: {keywords: [Chinese terms], language: "zh-Hans"}.
+        It is never auto-generated.
+
+        Any other category: group N uses engine N of its category's source list
+        (wraps around), group 1 also hits the paid SERP, later groups LangSearch.
 
         Language rule: for technical/scientific categories (it, coding, ai, academic,
         medical, physics, mathematics, astronomy, chemistry, psychology,
-        science_other) ALWAYS make group 1 English, whatever the user's language:
-        the sources are English-speaking. Use group 2 in the user's language only for
-        local topics (law, administration, news, culture, national health). Never send
-        the same keywords in two languages.
-
-        Chinese: for coding, it, ai, academic, astronomy, chemistry, physics,
-        mathematics, science_other, you may use ONE extra group
-        {keywords: [Chinese terms], language: "zh-Hans", category: same as the
-        technical group} (answered by Baidu on its own quota). It is never
-        auto-generated: include it in the call. Max 5 groups total, so the Chinese
-        group can sit next to the English and local-language groups.
+        science_other) group 1 must be English, those sources are; use group 2 in the
+        user's language only for local topics (law, administration, news, culture,
+        national health). Never send the same keywords in two languages.
 
         Categories (sources):
         - general: Brave, DuckDuckGo, Google, Startpage
@@ -1131,51 +1074,32 @@ def create_server(
         mythology, physics, psychology, mathematics, science_other): call `settings`
         for their engines.
 
-        Defaults: 15 URLs, 80 passages, 120k tokens, 135 s deadline, 30 SearXNG
-        results per query and 3 sel_LLM variants. The second pass is decided by
-        sum_LLM: after its synthesis it judges whether the passages cover the brief
-        and writes the follow-up keyword groups (quota_mode decides how many are
-        used), so a covered brief costs nothing extra. Explicit options override the
-        defaults.
+        Defaults: 10 URLs read, 60 passages, 120k tokens, 135 s, 3 sel_LLM variants;
+        a slow source is cut and named in partial_errors. The second pass is decided
+        by sum_LLM (it judges coverage and writes the follow-up groups).
 
         Args:
             brief: what to find and why.
-            keyword_sets: 1-5 groups (keywords, language, category, time_range).
-            sources: "web", "rag" or both (default both if RAG available).
+            keyword_sets: 1-4 groups (keywords, language, category, time_range).
             collections: optional document collection IDs.
-            max_urls: max scraped pages (default 15).
-            deadline_s: optional total deadline in seconds.
+            max_urls: max scraped pages (default 10).
+            query_variants: sel_LLM query variants (default 3, this tool only).
+            deadline_s: total deadline in seconds.
 
         Returns: search_id, answer, claims, passages, contradictions, missing,
         partial_errors, trace.
         """
-        return await _research("extended", 5, False, locals())
+        return await _research("extended", 4, False, locals())
 
     @_maybe_tool("fast_search")
     async def fast_search(
         brief: str,
         keyword_sets: list[WebQuery] = Field(min_length=1, max_length=3),
         collections: Optional[list[str] | str] = None,
-        sources: Optional[list[str] | str] = None,
         max_urls: Optional[int] = None,
-        max_passages: Optional[int] = None,
         deadline_s: Optional[float] = None,
         include_domains: Optional[list[str] | str] = None,
         exclude_domains: Optional[list[str] | str] = None,
-        respect_robots: bool = True,
-        use_llm2: bool = True,
-        use_cache: bool = True,
-        results_per_query: Optional[int] = None,
-        query_variants: Optional[int] = None,
-        rag_top_k: Optional[int] = None,
-        page_timeout_s: Optional[float] = None,
-        max_page_bytes: Optional[int] = None,
-        use_jina_fallback: Optional[bool] = None,
-        max_urls_per_domain: Optional[int] = None,
-        max_passages_per_url: Optional[int] = None,
-        max_passages_per_domain: Optional[int] = None,
-        llm2_name: Optional[str] = None,
-        safesearch: Optional[str] = None,
         quota_mode: Optional[str] = None,
         langsearch_enabled: Optional[bool] = None,
         anysearch_enabled: Optional[bool] = None,
@@ -1186,18 +1110,32 @@ def create_server(
         decodo_enabled: Optional[bool] = None,
         keenable_enabled: Optional[bool] = None,
         serpapi_enabled: Optional[bool] = None,
-        use_reranker: bool = False,
-        reranker_name: Optional[str] = None,
     ) -> dict:
         """Fast web retrieval: ranked extracts, no synthesis.
 
-        Provide ONE brief in english and 1-3 keyword groups:
+        Provide ONE brief in english and 2-3 keyword groups:
         {keywords: [...], language: "en", category: "general", time_range: "any"}.
         - Keywords in a group share ONE language (BCP 47 code, e.g. "en", "fr-CA").
-          "language" also sets the SERP country of group 1.
-        - Group N uses engine N of its category's source list (wraps around).
-          "category" is an app source list, not a SearXNG category.
-        - Group 1 also hits a paid SERP; groups 2 and 3 also hit LangSearch.
+          "language" also gives group 1 its SERP country.
+        - "category" is an app source list, not a SearXNG category.
+
+        Category "general" gives each group its own sources, by position:
+        - group 1: Brave + DuckDuckGo (one SearXNG query, 15 results) and Decodo
+          (Google, 15 results);
+        - group 2: AnySearch (12 results);
+        - group 3, the last one: Baidu (12 results) when the group is Chinese,
+          LangSearch (10 results) otherwise.
+        A source that is not configured drops out and the group keeps the others;
+        the last group falls back to LangSearch when Baidu is closed (quota_mode
+        "frequent", paid_web false, no Bright Data zone).
+
+        Chinese: ALWAYS put the Chinese group LAST — that position, not the
+        category, is what sends it to Baidu:
+        {keywords: [Chinese terms], language: "zh-Hans", category: <same as above>}.
+        It is never auto-generated: include it in the call.
+
+        Any other category: group N uses engine N of its category's source list
+        (wraps around), group 1 also hits the paid SERP, later groups LangSearch.
 
         Language rule: for technical/scientific categories (it, coding, ai, academic,
         medical, physics, mathematics, astronomy, chemistry, psychology,
@@ -1205,14 +1143,6 @@ def create_server(
         the sources are English-speaking. Use group 2 in the user's language only for
         local topics (law, administration, news, culture, national health). Never send
         the same keywords in two languages.
-
-        Chinese: for coding, it, ai, academic, astronomy, chemistry, physics,
-        mathematics, science_other, you may use ONE extra group
-        {keywords: [Chinese terms], language: "zh-Hans", category: same as the
-        technical group} (answered by Baidu on its own quota). It is never
-        auto-generated: include it in the call. Max 3 groups total: the Chinese
-        group can now sit next to group 1 in English AND group 2 in the user's
-        language.
 
         Categories (sources):
         - general: Brave, DuckDuckGo, Google, Startpage
@@ -1228,29 +1158,29 @@ def create_server(
         mythology, physics, psychology, mathematics, science_other): call `settings`
         for their engines.
 
-        Defaults: 4 URLs, 28 passages, 29 s deadline (each stage capped). Slow
+        Defaults: 8 URLs read, 26 passages, 29 s deadline (each stage capped). Slow
         sources are cut and reported in partial_errors; you get what was found.
 
         Args:
             brief: what to find and why.
             keyword_sets: 1-3 groups (keywords, language, category, time_range).
-            sources: "web", "rag" or both (default both if RAG available).
             collections: optional document collection IDs.
-            max_urls: max scraped pages (default 4).
+            max_urls: max scraped pages (default 8).
             deadline_s: optional total deadline in seconds.
 
         Returns: search_id, raw answer, passages, partial_errors, trace.
         """
-        return await _research("fast", 3, True, locals())
+        arguments = locals()
+        # pas de variantes de requêtes dans cet outil (paramètre retiré, comme
+        # brained_search) : seuls les ensembles donnés partent, un appel de
+        # sel_LLM de moins
+        arguments["query_variants"] = 0
+        return await _research("fast", 3, True, arguments)
 
-    @_maybe_tool("scrape_urls", annotations=read_only_web)
+    @_maybe_tool("scrape_urls")
     async def scrape_urls(
         urls: list[str] = Field(min_length=1, max_length=10),
         max_chars_per_url: int = 8000,
-        respect_robots: bool = True,
-        use_jina_fallback: Optional[bool] = None,
-        use_cache: bool = True,
-        deadline_s: Optional[float] = None,
     ) -> dict:
         """Read pages the caller already has: URLs in, text out, no search.
 
@@ -1263,20 +1193,15 @@ def create_server(
         returned.
 
         Local limits shared with the search tools: private/loopback hosts and
-        non-HTTP schemes are refused (never read, never sent to Jina),
-        `robots.txt` is honoured when `respect_robots` is true, and the whole
-        call is capped by `deadline_s` — pages already read are kept.
+        non-HTTP schemes are refused (never read, never sent to Jina), and
+        the whole call is capped by the MCP deadline — pages already read are
+        kept. The other limits (robots.txt, page cache, Jina fallback, page
+        timeout and bytes) are the instance settings, not parameters.
 
         Args:
             urls: 1-10 page URLs (http/https). Duplicates are read once.
-            max_chars_per_url: text kept per page (default 6000); the full
+            max_chars_per_url: text kept per page (default 8000); the full
                 text is not returned beyond it (`truncated` says so).
-            respect_robots: honour robots.txt (default true).
-            use_jina_fallback: send a failing page to Jina Reader; default is
-                the instance setting (on unless disabled).
-            use_cache: reuse pages already read within the page cache TTL.
-            deadline_s: total budget in seconds (default the MCP deadline,
-                29 s).
 
         Returns: requested, read, failed, pages [{url, title, date, passages,
         chars, truncated, text}], errors [{url, error}], jina_fallback,
@@ -1306,10 +1231,8 @@ def create_server(
                 continue
             unique.append(url)
 
-        jina = bool(
-            config.use_jina_fallback if use_jina_fallback is None else use_jina_fallback
-        )
-        budget = float(deadline_s) if deadline_s else mcp_deadline_s()
+        jina = bool(config.use_jina_fallback)
+        budget = mcp_deadline_s()
         cap = max(200, int(max_chars_per_url))
         pages: list[dict] = []
         if unique:
@@ -1318,7 +1241,7 @@ def create_server(
                 timeout_s=config.page_timeout_s,
                 max_bytes=config.max_page_bytes,
                 user_agent=config.user_agent,
-                respect_robots=respect_robots,
+                respect_robots=True,
                 passage_chars=config.passage_chars,
                 max_concurrency=config.scrape_concurrency,
                 jina_base=config.jina_reader_base,
@@ -1326,7 +1249,7 @@ def create_server(
                 use_jina_fallback=jina,
                 page_cache_ttl_s=config.page_cache_ttl_s,
                 robots_cache_ttl_s=config.robots_cache_ttl_s,
-                use_cache=use_cache,
+                use_cache=True,
                 budget_s=budget,
             )
             errors.extend(scrape_errors)
@@ -1430,10 +1353,10 @@ def create_server(
         **applicatives** acceptées par le champ ``category`` d'un groupe de
         mots-clés, catégories et moteurs de l'instance SearXNG.
 
-        Appelez-la avant d'utiliser un paramètre avancé (vérification des
-        citations, reranking, LangSearch, modèles, réglages de scraping) et
-        pour les catégories non usuelles : les descriptions ne sont pas dans
-        le schéma des outils pour ne pas les payer à chaque appel.
+        Appelez-la avant d'utiliser un paramètre avancé (second tour, quota,
+        LangSearch, AnySearch, moteurs payants) et pour les catégories non
+        usuelles : les descriptions ne sont pas dans le schéma des outils
+        pour ne pas les payer à chaque appel.
 
         Returns:
             ``{"search_categories": [...], "search_categories_labeled": {...},
@@ -1534,7 +1457,7 @@ def create_server(
             "advanced_parameters": ADVANCED_PARAMETER_DOCS,
         }
 
-    @_maybe_tool("get_source", annotations=read_only)
+    @_maybe_tool("get_source")
     async def get_source(id: str, search_id: Optional[str] = None) -> dict:
         """Retourne le passage complet d'une source (id p12 / w3 / r2 / x1).
 
@@ -1617,7 +1540,9 @@ def create_server(
             ", ".join(spec["tool"] for spec in plugin_specs),
         )
     for plugin_spec in plugin_specs:
-        _register_plugin_tool(mcp, plugin_spec, orchestrator, read_only_web)
+        # pas d'annotation « lecture seule » : un plugin exécute du code
+        # externe, la décision d'approbation reste au client
+        _register_plugin_tool(mcp, plugin_spec, orchestrator, None)
 
     return mcp
 
@@ -2359,9 +2284,10 @@ def build_orchestrator_from_env() -> UnifiedSearchOrchestrator:
     ``brained_search`` dégrade (passages sans synthèse). RAG :
     ``BRAINED_RAG_DOCS_DIR`` branche le backend local
     (``local_rag.LocalDirRAGBackend``) ; sans lui, le serveur est web-only et
-    ``sources=["web"]`` est recommandé. Pour la surface complète (index ktem +
-    droits utilisateur), passez par l'app ktem, qui héberge ce même serveur via
-    ``ktem.mcp.server``.
+    les outils de recherche interrogent le web seul (choix automatique : le
+    paramètre ``sources`` n'est plus exposé). Pour la surface complète (index
+    ktem + droits utilisateur), passez par l'app ktem, qui héberge ce même
+    serveur via ``ktem.mcp.server``.
     """
     # les réglages (SearXNG, Jina, scraping, cache) viennent de l'environnement
     # via BrainedSearchConfig : un seul endroit à documenter
@@ -2440,11 +2366,11 @@ def main(argv: Optional[list[str]] = None):
     if rag_backend is None:
         logger.warning(
             "Serveur MCP standalone en mode web-only : aucun BRAINDED_RAG_DOCS_DIR "
-            "défini, les outils rag_search et list_collections ne sont pas exposés — "
-            "utilisez sources=['web']. Pour le RAG local, définissez "
-            "BRAINDED_RAG_DOCS_DIR (sous-dossiers = collections). Pour les index "
-            "Kotaemon et les droits utilisateur, hébergez le serveur dans l'app "
-            "(voir ktem.mcp.server)."
+            "défini, les outils rag_search et list_collections ne sont pas exposés "
+            "et les recherches interrogent le web seul (choix automatique). Pour "
+            "le RAG local, définissez BRAINDED_RAG_DOCS_DIR (sous-dossiers = "
+            "collections). Pour les index Kotaemon et les droits utilisateur, "
+            "hébergez le serveur dans l'app (voir ktem.mcp.server)."
         )
     # la branche RAG (rag_search / list_collections) est déduite du backend
     # porté par l'orchestrateur : absent en standalone sans répertoire de docs.

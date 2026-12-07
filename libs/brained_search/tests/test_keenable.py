@@ -268,15 +268,30 @@ class _FakeKeenable:
         return [SearchHit(title="keen", url="https://keen.example/a", query=query)]
 
 
-class SlotWiringTests(unittest.IsolatedAsyncioTestCase):
-    """Le créneau appelle vraiment Keenable, avec les arguments des autres SERP."""
+class _FakeAnySearch:
+    """AnySearch simulé : rend un hit et note les arguments reçus."""
 
-    async def test_the_grouped_path_asks_keenable_for_the_first_set(self):
+    name = "anysearch"
+
+    def __init__(self):
+        self.calls: list = []
+
+    async def search(self, query, **kwargs):
+        self.calls.append({"query": query, **kwargs})
+        from brained_search.providers.base import SearchHit
+
+        return [SearchHit(title="any", url="https://any.example/a", query=query)]
+
+
+class SlotWiringTests(unittest.IsolatedAsyncioTestCase):
+    """Le plan ``general`` appelle vraiment Keenable, avec les arguments des SERP."""
+
+    def _setup(self, keen, groups):
+        """Orchestrateur sans Decodo ni ReefAPI : Keenable est le SERP du plan."""
         from unittest import mock as _mock
 
-        from brained_search import orchestrator as bs_orch
         from brained_search.config import PROFILES
-        from brained_search.models import SearchRequest, Trace
+        from brained_search.models import SearchRequest
 
         config = BrainedSearchConfig(
             search_provider=_SilentSearx(), langsearch_enabled=False
@@ -284,17 +299,24 @@ class SlotWiringTests(unittest.IsolatedAsyncioTestCase):
         orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
         orchestrator.decodo_provider = lambda options: None
         orchestrator.reefapi_provider = lambda options: None
-        keen = _FakeKeenable()
         orchestrator.keenable_provider = lambda options: keen
         request = SearchRequest(
             brief="Compare two search APIs for a report on paid SERPs",
-            keyword_sets=[["rag hybride"], ["vector store"]],
-            web_queries=[{"keywords": ["rag hybride"]}, {"keywords": ["vector store"]}],
+            keyword_sets=[[group["keywords"][0]] for group in groups],
+            web_queries=groups,
             sources=["web"],
             profile="fast",
             options=SearchOptions(quota_mode="light"),
         )
         settings = bs_orch.effective_settings(request, PROFILES["fast"], config)
+        return orchestrator, request, settings, _mock
+
+    async def test_the_first_group_asks_the_configured_serp(self):
+        from brained_search.models import Trace
+
+        keen = _FakeKeenable()
+        groups = [{"keywords": ["rag hybride"]}, {"keywords": ["vector store"]}]
+        orchestrator, request, settings, _mock = self._setup(keen, groups)
 
         async def no_scrape(urls, **kwargs):
             return [], []
@@ -302,16 +324,54 @@ class SlotWiringTests(unittest.IsolatedAsyncioTestCase):
         trace = Trace()
         with _mock.patch.object(bs_orch, "scrape_urls", no_scrape):
             await orchestrator._run_grouped_web(request, settings, trace, lambda: 100)
-        # usage ``light`` (§4.24) : le créneau sert **chaque** ensemble
-        self.assertEqual(
-            [call["query"] for call in keen.calls], ["rag hybride", "vector store"]
-        )
+        # le plan ne paie qu'un ensemble : Keenable prend le premier, le second
+        # reste sur SearXNG (LangSearch est désactivé)
+        self.assertEqual([call["query"] for call in keen.calls], ["rag hybride"])
         # les arguments d'un SERP sont acceptés (langue, catégorie, domaines)
         for key in ("lang", "category", "max_results", "use_cache"):
             self.assertIn(key, keen.calls[0])
+        self.assertEqual(keen.calls[0]["max_results"], 15)
         self.assertIn("https://keen.example/a", trace.urls_selected)
         self.assertEqual(trace.providers, ["searxng", "keenable"])
-        self.assertTrue(trace.queries[0].endswith("searxng engines=brave; keenable]"))
+        self.assertTrue(
+            trace.queries[0].endswith(
+                "searxng(15) engines=brave,duckduckgo; keenable(15)]"
+            )
+        )
+
+    async def test_the_third_group_asks_keenable_and_anysearch(self):
+        """Troisième ensemble du plan ``general`` : Keenable **et** AnySearch."""
+        from brained_search.models import Trace
+
+        keen = _FakeKeenable()
+        anysearch = _FakeAnySearch()
+        groups = [
+            {"keywords": ["rag hybride"]},
+            {"keywords": ["vector store"]},
+            {"keywords": ["indexation"]},
+        ]
+        orchestrator, request, settings, _mock = self._setup(keen, groups)
+        orchestrator.anysearch_provider = lambda options: anysearch
+
+        async def no_scrape(urls, **kwargs):
+            return [], []
+
+        trace = Trace()
+        with _mock.patch.object(bs_orch, "scrape_urls", no_scrape):
+            await orchestrator._run_grouped_web(request, settings, trace, lambda: 100)
+        # l'ensemble 2 va à AnySearch seul, l'ensemble 3 à Keenable **et**
+        # AnySearch ; Keenable sert aussi le premier ensemble comme SERP du
+        # créneau (ni Decodo ni ReefAPI ici)
+        self.assertEqual(
+            [call["query"] for call in anysearch.calls], ["vector store", "indexation"]
+        )
+        self.assertEqual(
+            [call["query"] for call in keen.calls], ["rag hybride", "indexation"]
+        )
+        self.assertEqual(anysearch.calls[0]["max_results"], 12)
+        self.assertEqual(anysearch.calls[1]["max_results"], 17)
+        self.assertEqual([c["max_results"] for c in keen.calls], [15, 17])
+        self.assertTrue(trace.queries[2].endswith("keenable(17); anysearch(17)]"))
 
 
 if __name__ == "__main__":

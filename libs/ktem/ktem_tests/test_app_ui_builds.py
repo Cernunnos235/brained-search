@@ -57,6 +57,8 @@ def test_the_full_ui_builds():
     assert page.plugin_results is not None
     assert page.settings_path is not None
     assert page.btn_settings_save is not None
+    # le choix « little / medium » de sel_LLM (vivier de candidats 4 × k / 7 × k)
+    assert page.llm2_size is not None
     assert page.settings_file is not None
     assert page.btn_settings_load is not None
     assert page.btn_settings_apply_tool is not None

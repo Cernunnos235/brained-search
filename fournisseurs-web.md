@@ -497,3 +497,58 @@ passe).
 **Suites.** **432 tests** `libs/brained_search` (419 avant : +11 `test_decodo.py`,
 `test_brightdata.py` réécrit à 27, `test_serpapi.py` réduit à 17),
 **151/152** `libs/ktem`.
+
+---
+
+## 4.40 Le plan de la catégorie `general` : un fournisseur par ensemble
+
+**Demande.** « Pour `little_LLM` et avec les 3 outils (fast_search,
+brained_search, deep_brained_search) dans la catégorie `general` : le 1er
+ensemble cherche sur Brave **et** DuckDuckGo avec SearXNG (15 URL) et sur
+Decodo (Google, 15 URL) ; le deuxième sur AnySearch (12) ; le troisième de
+`deep` sur Keenable (17) et AnySearch (17) ; le dernier (3ᵉ pour fast et
+balanced, 4ᵉ pour deep) c'est Baidu si c'est en chinois, sinon LangSearch
+(10). Pour `medium`, multiplie les plafonds par 1,5 environ. »
+
+**La table, une ligne par ensemble** (`categories.GENERAL_SLOTS`). Chaque
+ensemble n'interroge **que** ses fournisseurs : le plan remplace, pour cette
+catégorie, le partage des créneaux à quota de `dispatch`.
+
+| Ensemble | Fournisseurs (little)                         | `medium` (× 1,5)         |
+| -------- | --------------------------------------------- | ------------------------ |
+| 1        | SearXNG (`brave` + `duckduckgo`, 1 requête) 15, SERP à quota (Decodo → Google) 15 | 23 et 23 |
+| 2        | AnySearch 12                                  | 18                       |
+| 3 (deep) | Keenable 17, AnySearch 17                     | 26 et 26                 |
+| dernier  | **Baidu** 12 si l'ensemble est chinois, sinon **LangSearch** 10 | 18 / 15 |
+
+**Les règles, sans heuristique.**
+
+- le dernier ensemble reçoit sa source **par sa position**, pas par sa
+  catégorie : c'est ce que les descriptions d'outils demandent au modèle
+  (groupe chinois **en dernier**) ;
+- un fournisseur **non configuré** (pas de clé, interrupteur fermé) disparaît
+  de son ensemble, qui garde les autres ;
+- `paid_web=false` et `quota_mode=frequent` retirent les appels **facturés**
+  (SERP à quota, Baidu) : le dernier ensemble chinois repasse à LangSearch, les
+  autres restent sur AnySearch, Keenable (voie publique) et l'instance ;
+- une **variante** de requête n'ouvre jamais Baidu (§4.25) ;
+- s'il ne reste rien, **SearXNG** reprend ses moteurs généraux : un ensemble
+  muet n'apprend rien ;
+- la panne du SERP reste relayée (ReefAPI, §4.23) ; la ligne de trace nomme le
+  relais et le plafond de chaque appel (`searxng(15) engines=brave,duckduckgo;
+  decodo(15)`).
+
+**Deux limites assumées.**
+
+- **AnySearch plafonne à 10 résultats par appel** (au-delà : `400`). Ses
+  plafonds 12 / 17 / 18 / 26 sont donc ramenés à 10 par l'API : pour cette
+  source, `medium` n'ajoute rien. Augmenter le nombre d'URL demandées
+  demanderait plusieurs appels, donc plusieurs crédits de la même capacité —
+  non retenu.
+- **`deep_brained_search` passe à 4 ensembles** (au lieu de 5) : le plan a
+  quatre positions, et `config.PROFILES["extended"]["max_keyword_sets"]` comme
+  le schéma MCP suivent.
+
+Les autres catégories gardent le routage par liste de sources
+(`CategorySourceRegistry.dispatch`) : un moteur SearXNG par ensemble, SERP sur
+le premier, LangSearch sur les suivants.

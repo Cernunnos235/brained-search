@@ -8,7 +8,7 @@ et rien de plus. La surface n'est donc pas redéclarée ici : elle vient de
 hébergé. Un agent et un client MCP externe partagent ainsi :
 
 - la même sélection d'outils (Resources → Outils MCP, sinon
-  ``BRAINED_MCP_TOOLS``, sinon tous) ;
+  ``BRAINED_MCP_TOOLS``, sinon tous les outils sauf ``rag_search``) ;
 - le même orchestrateur (index fichiers, droits, reranker, sum_LLM/sel_LLM,
   vérificateur de citations) ;
 - la même validation d'arguments et les mêmes messages d'erreur.

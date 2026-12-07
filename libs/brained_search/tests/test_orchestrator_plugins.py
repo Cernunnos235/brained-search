@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import threading
 import time
@@ -299,6 +300,60 @@ class Llm2RoutingTests(_Base):
             "https://invented.example/page",
             [item["url"] for item in trace.urls_rejected],
         )
+
+
+class Llm2SizeTests(_Base):
+    """« little » / « medium » règle le vivier de candidats envoyé à sel_LLM.
+
+    Chaîne complète : ``SearchOptions.llm2_size`` -> ``_run_web`` -> prompt de
+    présélection, avec ``k`` = pages lues + réserve (12 pour ``balanced``).
+    """
+
+    async def _prompt_candidates(self, llm2_size) -> int:
+        prompts: list[str] = []
+
+        def llm2(prompt: str) -> str:
+            prompts.append(prompt)
+            return json.dumps({"selected": [], "rejected": []})
+
+        provider = _HitsProvider(
+            _hits(*[f"https://site{index}.example/page" for index in range(100)])
+        )
+        config = BrainedSearchConfig(
+            search_provider=provider,
+            llm1=None,
+            llm2=llm2,
+            rag_backend=None,
+            langsearch_enabled=False,
+        )
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
+        orchestrator.plugin_loader = _loader()
+        request = self._request(
+            options=SearchOptions(
+                lang=["en"],
+                use_llm2=True,
+                use_cache=False,
+                use_jina_fallback=False,
+                deadline_s=20,
+                llm2_size=llm2_size,
+            )
+        )
+        settings = self._settings(orchestrator, request)
+        trace = Trace(queries=[])
+        with self._offline(orchestrator), mock.patch.object(
+            bs_orch, "scrape_urls", new=mock.AsyncMock(return_value=([], []))
+        ):
+            await orchestrator._run_web(request, settings, trace, lambda: 20.0)
+        return prompts[0].count("- url: ")
+
+    async def test_little_keeps_four_candidates_per_url(self):
+        self.assertEqual(await self._prompt_candidates("little"), 4 * 12)
+
+    async def test_medium_sends_seven_candidates_per_url(self):
+        self.assertEqual(await self._prompt_candidates("medium"), 7 * 12)
+
+    async def test_absent_size_falls_back_to_little(self):
+        self.assertEqual(await self._prompt_candidates(None), 4 * 12)
 
 
 class ScraperRoutingTests(_Base):

@@ -24,6 +24,7 @@ from ktem.mcp.server import (
     endpoint_summary,
     restart_mcp_server,
     selected_tools,
+    tool_enabled,
     write_tools_selection,
 )
 from ktem.mcp.ui import MCPManagement
@@ -1140,13 +1141,13 @@ class ResourcesTab(BasePage):
         )
 
         self.mcp_tool_checkboxes = []
-        current = selected_tools()  # None = tous les outils
+        current = selected_tools()  # None = sélection par défaut
         for tool, label in MCP_TOOL_LABELS.items():
             with gr.Row():
                 gr.Markdown(f"**`{tool}`** — {label}")
                 self.mcp_tool_checkboxes.append(
                     gr.Checkbox(
-                        value=current is None or tool in current,
+                        value=tool_enabled(tool, current),
                         label="enable",
                         scale=0,
                         elem_id=f"mcp-tool-{tool}",
@@ -1158,7 +1159,8 @@ class ResourcesTab(BasePage):
             gr.Markdown(plugin_warning)
         gr.Markdown(
             "*`rag_search` and `list_collections` are only exposed when a "
-            "RAG backend is connected anyway.*"
+            "RAG backend is connected anyway. `rag_search` is unchecked by "
+            "default: check it and “Apply” to expose document search.*"
         )
         gr.Markdown(endpoint_summary())
         with gr.Row():
@@ -1176,7 +1178,9 @@ class ResourcesTab(BasePage):
                 "selection": None
                 if selected_tools() is None
                 else sorted(selected_tools()),
-                "selection_meaning": "null = all tools",
+                "selection_meaning": (
+                    "null = default selection (all tools but rag_search)"
+                ),
                 "labels": dict(MCP_TOOL_LABELS),
             },
             download=False,  # écriture serveur simple (partie exclue)
@@ -1201,7 +1205,7 @@ class ResourcesTab(BasePage):
             data = {
                 "tool": tool,
                 "label": label,
-                "enabled": current is None or tool in current,
+                "enabled": tool_enabled(tool, current),
                 "server": "brained_search MCP endpoint hosted by the app",
             }
             if tool in SEARCH_TOOLS:
@@ -1523,8 +1527,7 @@ class ResourcesTab(BasePage):
         """Réaligne les cases sur la sélection persistée (après application)."""
         current = selected_tools()
         return [
-            gr.update(value=current is None or tool in current)
-            for tool in MCP_TOOL_LABELS
+            gr.update(value=tool_enabled(tool, current)) for tool in MCP_TOOL_LABELS
         ]
 
     def on_subscribe_public_events(self):

@@ -38,6 +38,7 @@ from .categories import (
     DBLP_PROVIDER,
     GDELT_PROVIDER,
     GITHUB_PROVIDER,
+    GENERAL_LAST,
     HACKERNEWS_PROVIDER,
     HAL_PROVIDER,
     LANGSEARCH_COUNT,
@@ -50,10 +51,14 @@ from .categories import (
     anysearch_tag,
     anysearch_tag_for_searxng,
     apis_requested,
+    general_searxng_spec,
+    general_specs,
     is_baidu_group,
+    is_chinese_group,
     is_chinese_language,
     relay_engine,
     searxng_relay_name,
+    slot_count,
     without_api_engines,
 )
 from .citations import (
@@ -86,6 +91,7 @@ from .llm2 import (
     queries_for_gaps,
     rule_based_select,
     select_urls,
+    size_factor,
 )
 from .models import (
     Claim,
@@ -1738,13 +1744,32 @@ class UnifiedSearchOrchestrator:
         # l'appel échoué n'étant facturé par personne
         relays = paid_chain[1:]
         plugins = self.config.provider_plugins
+        # Réglage du quota (4.md §4.24) : ``light`` ouvre le créneau sur tous
+        # les ensembles, ``frequent`` seulement sur le premier et s'il est très
+        # pertinent. La trace ne liste que les fournisseurs réellement ouverts.
+        mode = self.quota_mode(opts)
+        paid_ok = self.paid_allowed(opts)
+        # Plan de la catégorie ``general`` (``categories.general_specs``) : les
+        # trois outils Web y envoient chaque ensemble vers un fournisseur
+        # distinct au lieu de partager les créneaux à quota. Il ne s'applique
+        # que si **tous** les ensembles sont en ``general`` : sinon les rangs ne
+        # correspondent plus au plan, et le routage par liste de sources
+        # (``dispatch``) garde la main.
+        general_plan = bool(request.web_queries) and all(
+            group.category == "general" for group in request.web_queries
+        )
+        last_index = len(request.web_queries) - 1
+        # ``little`` (défaut) ou ``medium`` : le second relève de moitié les
+        # plafonds du plan, son vivier de candidats étant plus large.
+        plan_factor = size_factor(opts.llm2_size or self.config.llm2_size)
+        # Keenable n'a besoin d'aucune clé (voie publique gratuite) : il n'est
+        # pas arbitré par ``quota_mode``, seul ``paid_web`` le ferme.
+        keenable = self.keenable_provider(opts) if paid_ok else None
         # Canal chinois (4.md §4.25) : un seul ensemble y a droit, le premier
         # qui soit à la fois chinois et d'une catégorie technique/scientifique.
         # Les autres ensembles chinois (deuxième langue d'un même sujet) et les
         # catégories non concernées restent sur les fournisseurs habituels.
-        baidu_provider = (
-            self.brightdata_provider(opts) if self.paid_allowed(opts) else None
-        )
+        baidu_provider = self.brightdata_provider(opts) if paid_ok else None
         baidu_index = next(
             (
                 index
@@ -1753,12 +1778,16 @@ class UnifiedSearchOrchestrator:
             ),
             None,
         )
+        if general_plan:
+            # en ``general``, Baidu sert le **dernier** ensemble s'il est
+            # chinois : c'est le plan, pas le premier ensemble chinois
+            baidu_index = (
+                last_index
+                if is_chinese_group(request.web_queries[last_index])
+                else None
+            )
         if baidu_provider is None:
             baidu_index = None
-        # Réglage du quota (4.md §4.24) : ``light`` ouvre le créneau sur tous
-        # les ensembles, ``frequent`` seulement sur le premier et s'il est très
-        # pertinent. La trace ne liste que les fournisseurs réellement ouverts.
-        mode = self.quota_mode(opts)
         located = bool(getattr(serp_provider, "uule", ""))
         first_group = request.web_queries[0] if request.web_queries else None
         serp_in_wave = serp_provider is not None and (
@@ -1773,27 +1802,151 @@ class UnifiedSearchOrchestrator:
         lang_used = lang_provider is not None and (
             len(request.web_queries) > 1 or not serp_in_wave
         )
+
+        def _plan_specs(
+            group_index: int, group: WebQuery, variant: bool = False
+        ) -> list[dict]:
+            """Appels d'un ensemble en catégorie ``general``.
+
+            Même contrat que :meth:`CategorySourceRegistry.dispatch` (un
+            dictionnaire par appel), mais les fournisseurs viennent du plan
+            (:func:`categories.general_specs`) et non des créneaux à quota. Les
+            règles de repli tiennent en quatre lignes :
+
+            - un fournisseur **non configuré** (pas de clé, interrupteur fermé)
+              disparaît ; l'ensemble garde les autres ;
+            - ``paid_web=False`` et le mode « fréquente » retirent les appels
+              **facturés** (SERP à quota, Baidu) : un ensemble chinois repasse
+              alors à LangSearch, les autres restent sur AnySearch, Keenable et
+              l'instance ;
+            - une **variante** de requête n'ouvre jamais le canal chinois
+              (§4.25) : elle multiplierait les crédits Baidu ;
+            - s'il ne reste rien, SearXNG interroge ses moteurs généraux
+              (:func:`categories.general_searxng_spec`) : un ensemble muet
+              n'apprend rien.
+            """
+            available = {
+                "langsearch": lang_provider,
+                ANYSEARCH_PROVIDER: anysearch,
+                "keenable": keenable,
+            }
+            metered = not paid_ok or mode == "frequent"
+
+            def _call(name: str, count: int, engines=None) -> dict:
+                call = {
+                    "provider": name,
+                    "query": group.query,
+                    "language": None if name == "langsearch" else group.language,
+                    "time_range": group.time_range,
+                    "categories": [],
+                    "count": count,
+                }
+                if name == "langsearch":
+                    call["freshness"] = group.time_range
+                if engines:
+                    call["engines"] = engines
+                return call
+
+            def _langsearch(count: int) -> dict:
+                return _call("langsearch", count)
+
+            kept: list[dict] = []
+            # un ensemble chinois dont Baidu est écarté garde un index : c'est
+            # LangSearch qui le sert, comme pour un ensemble non chinois
+            fallback_to_lang = False
+            for spec in general_specs(
+                group_index,
+                last_index,
+                language=group.language,
+                chinese=is_chinese_group(group),
+                factor=plan_factor,
+            ):
+                name, count = spec["provider"], spec["count"]
+                if name == "searxng":
+                    kept.append(_call(name, count, spec["engines"]))
+                elif name == "decodo":
+                    # le SERP que l'installation a réellement configuré :
+                    # Decodo, ou ReefAPI quand c'est lui qui a la clé
+                    if serp_provider is not None and not metered:
+                        kept.append(_call(serp_name, count))
+                elif name == "baidu":
+                    # le plan nomme l'index chinois ; le fournisseur qui le sert
+                    # est Bright Data (:data:`BAIDU_PROVIDER`)
+                    if baidu_provider is None or metered or variant:
+                        fallback_to_lang = True
+                    else:
+                        kept.append(_call(BAIDU_PROVIDER, count))
+                elif available.get(name) is not None:
+                    kept.append(_call(name, count))
+            if fallback_to_lang and lang_provider is not None:
+                kept.append(_langsearch(slot_count(GENERAL_LAST[1], plan_factor)))
+            if kept:
+                return kept
+            fallback = general_searxng_spec(group.language, plan_factor)
+            return [_call("searxng", fallback["count"], fallback["engines"])]
+
+        def _general_trace_line(index: int, group: WebQuery, relay: str = "") -> str:
+            """Ligne de trace d'un ensemble du plan ``general``.
+
+            Elle nomme les fournisseurs **retenus** (donc configurés) et le
+            plafond demandé à chacun : c'est le seul endroit où le plan est
+            lisible après coup, ``dispatch`` n'étant pas consulté. ``relay``
+            remplace le SERP du plan quand une panne l'a fait répondre
+            (:meth:`_relay_paid_call`) : la ligne nomme celui qui a répondu.
+            """
+            details = []
+            for spec in _plan_specs(index, group):
+                name = spec["provider"]
+                if relay and name == serp_name:
+                    name = relay
+                details.append(
+                    f"{name}({spec['count']})"
+                    + (
+                        f" engines={','.join(spec['engines'])}"
+                        if spec.get("engines")
+                        else ""
+                    )
+                )
+            return (
+                f"web: {group.query} [language={group.language}; "
+                f"category={group.category}; time_range={group.time_range}; "
+                + "; ".join(details)
+                + "]"
+            )
+
         # APIs bibliographiques : la catégorie de l'ensemble dit si son index est
         # interrogé. ``dispatch`` est la seule source de vérité (il applique
         # aussi la règle de langue), donc la trace en dérive au lieu de la
         # recalculer.
         api_used: list[str] = []
-        for index, group in enumerate(request.web_queries):
-            for spec in self.category_sources.dispatch(
-                group, index, paid="", paid_all=False
-            ):
-                name = spec["provider"]
-                if name in api_providers and name not in api_used:
-                    api_used.append(name)
-        trace.providers = (
-            ["searxng"]
-            + ([serp_name] if serp_in_wave else [])
-            + ([BAIDU_PROVIDER] if baidu_index is not None else [])
-            + (["langsearch"] if lang_used else [])
-            # AnySearch sert **tous** les ensembles dès qu'il est activé
-            + ([ANYSEARCH_PROVIDER] if anysearch is not None else [])
-            + api_used
-        )
+        if general_plan:
+            # Le plan tient tout le routage : aucun index bibliographique n'y
+            # figure, et la trace se déduit des appels retenus.
+            used: list[str] = []
+            for index, group in enumerate(request.web_queries):
+                for spec in _plan_specs(index, group):
+                    if spec["provider"] not in used:
+                        used.append(spec["provider"])
+            serp_in_wave = serp_name in used
+            lang_used = "langsearch" in used
+            trace.providers = ["searxng"] + [n for n in used if n != "searxng"]
+        else:
+            for index, group in enumerate(request.web_queries):
+                for spec in self.category_sources.dispatch(
+                    group, index, paid="", paid_all=False
+                ):
+                    name = spec["provider"]
+                    if name in api_providers and name not in api_used:
+                        api_used.append(name)
+            trace.providers = (
+                ["searxng"]
+                + ([serp_name] if serp_in_wave else [])
+                + ([BAIDU_PROVIDER] if baidu_index is not None else [])
+                + (["langsearch"] if lang_used else [])
+                # AnySearch sert **tous** les ensembles dès qu'il est activé
+                + ([ANYSEARCH_PROVIDER] if anysearch is not None else [])
+                + api_used
+            )
 
         async def _serp(query: str, kwargs: dict, state: dict) -> list[SearchHit]:
             """Appel à l'API à quota ; une **panne** est relayée tout de suite.
@@ -1833,14 +1986,16 @@ class UnifiedSearchOrchestrator:
                 )
                 return []
 
-        def _paid_kwargs(group: WebQuery) -> dict:
+        def _paid_kwargs(group: WebQuery, count: Optional[int] = None) -> dict:
             """Arguments d'un appel au fournisseur à quota, pour un ensemble.
 
             Le même dictionnaire sert à la vague parallèle et au relais d'après
             coup (mode ``frequent``) : la requête doit être identique.
+            ``count`` est le plafond du plan ``general`` ; sans lui, celui du
+            profil.
             """
             return {
-                "max_results": settings.results_per_query,
+                "max_results": int(count or settings.results_per_query),
                 "lang": [group.language],
                 "freshness": None if group.time_range == "any" else group.time_range,
                 "category": group.category,
@@ -1905,39 +2060,47 @@ class UnifiedSearchOrchestrator:
             baidu_here = (
                 baidu_index is not None and group_index == baidu_index and not variant
             )
-            # un ensemble ne consomme qu'un seul quota : celui de Baidu quand
-            # c'est le canal chinois qui le sert
-            specs = self.category_sources.dispatch(
-                group,
-                group_index,
-                paid="" if baidu_here else (serp_name if opens_now else ""),
-                paid_all=mode == "light" and not baidu_here,
-            )
-            if baidu_here:
-                specs.append(
-                    {
-                        "provider": BAIDU_PROVIDER,
-                        "query": group.query,
-                        "language": group.language,
-                        "time_range": group.time_range,
-                    }
+            if general_plan:
+                # plan ``general`` : les fournisseurs et les plafonds sont
+                # fixés par l'ensemble, aucun créneau à arbitrer
+                specs = _plan_specs(group_index, group, variant)
+            else:
+                # un ensemble ne consomme qu'un seul quota : celui de Baidu
+                # quand c'est le canal chinois qui le sert
+                specs = self.category_sources.dispatch(
+                    group,
+                    group_index,
+                    paid="" if baidu_here else (serp_name if opens_now else ""),
+                    paid_all=mode == "light" and not baidu_here,
                 )
-            if _alone_in_group(group_index):
-                specs.append(
-                    {
-                        "provider": "langsearch",
-                        "query": group.query,
-                        "language": None,
-                        "count": LANGSEARCH_COUNT,
-                        "freshness": group.time_range,
-                    }
-                )
+                if baidu_here:
+                    specs.append(
+                        {
+                            "provider": BAIDU_PROVIDER,
+                            "query": group.query,
+                            "language": group.language,
+                            "time_range": group.time_range,
+                        }
+                    )
+                if _alone_in_group(group_index):
+                    specs.append(
+                        {
+                            "provider": "langsearch",
+                            "query": group.query,
+                            "language": None,
+                            "count": LANGSEARCH_COUNT,
+                            "freshness": group.time_range,
+                        }
+                    )
             for spec in specs:
                 name = spec["provider"]
+                # plafond du plan ``general`` quand il y en a un, sinon celui
+                # du profil (comme avant)
+                cap = int(spec.get("count") or settings.results_per_query)
                 if name == "searxng":
                     provider = base_provider
                     kwargs = {
-                        "max_results": settings.results_per_query,
+                        "max_results": cap,
                         "lang": [spec["language"]],
                         "freshness": None
                         if spec["time_range"] == "any"
@@ -1962,7 +2125,15 @@ class UnifiedSearchOrchestrator:
                     if baidu_provider is None:
                         continue
                     provider = baidu_provider
-                    kwargs = _paid_kwargs(group)
+                    kwargs = _paid_kwargs(group, spec.get("count"))
+                elif name == "keenable":
+                    # Keenable du plan ``general`` : le troisième ensemble de
+                    # ``deep_brained_search``, sans passer par le créneau à
+                    # quota ni par son relais
+                    if keenable is None:
+                        continue
+                    provider = keenable
+                    kwargs = _paid_kwargs(group, spec.get("count"))
                 elif name == ANYSEARCH_PROVIDER:
                     if anysearch is None:
                         continue
@@ -1971,7 +2142,7 @@ class UnifiedSearchOrchestrator:
                         # l'API borne ``max_results`` à 10 ; ``tag`` est le
                         # domaine de la catégorie de l'ensemble, ``params`` ses
                         # paramètres obligatoires remplis par les mots-clés
-                        "max_results": settings.results_per_query,
+                        "max_results": cap,
                         "lang": [group.language],
                         "freshness": None
                         if group.time_range == "any"
@@ -1992,7 +2163,7 @@ class UnifiedSearchOrchestrator:
                     if provider is None:
                         continue
                     kwargs = {
-                        "max_results": settings.results_per_query,
+                        "max_results": cap,
                         "lang": [spec["language"]],
                         "freshness": None
                         if spec["time_range"] == "any"
@@ -2004,7 +2175,7 @@ class UnifiedSearchOrchestrator:
                     if serp_provider is None or name != serp_name:
                         continue
                     provider = serp_provider
-                    kwargs = _paid_kwargs(group)
+                    kwargs = _paid_kwargs(group, spec.get("count"))
                 else:
                     provider = plugins.get(name) if plugins is not None else None
                     if provider is None:
@@ -2028,7 +2199,7 @@ class UnifiedSearchOrchestrator:
                     exclude_domains=opts.exclude_domains or None,
                     use_cache=settings.use_cache,
                 )
-                if name in PAID_PROVIDER_NAMES:
+                if name in PAID_PROVIDER_NAMES and name == serp_name:
                     calls.append((provider, _serp(group.query, kwargs, serp_state)))
                 elif name == BAIDU_PROVIDER:
                     calls.append((provider, _baidu(group.query, kwargs)))
@@ -2121,7 +2292,8 @@ class UnifiedSearchOrchestrator:
             if serp_state.get("relay"):
                 relays_used[group_index] = serp_state["relay"]
             if (
-                mode == "frequent"
+                not general_plan
+                and mode == "frequent"
                 and serp_provider is not None
                 and group_index == 0
                 and not opens_now
@@ -2196,24 +2368,32 @@ class UnifiedSearchOrchestrator:
                     for v in variants
                 )
             )
-        trace.queries.extend(
-            self.category_sources.trace(
-                group,
-                index,
-                # l'ensemble servi par Baidu n'a pas vu le SERP du créneau :
-                # ni ``paid`` ni les relais ne le concernent
-                paid="" if index == baidu_index else relays_used.get(index, serp_name),
-                paid_all=mode == "light" and index != baidu_index,
-                # le canal chinois ne vient pas de ``dispatch`` : la ligne de
-                # trace le nomme explicitement, sinon elle annoncerait un
-                # fournisseur qui n'a pas répondu
-                extra=(BAIDU_PROVIDER,) if index == baidu_index else (),
-                # AnySearch sans clé n'est pas interrogé : la ligne ne doit
-                # pas l'annoncer
-                skip=() if anysearch is not None else (ANYSEARCH_PROVIDER,),
+        if general_plan:
+            trace.queries.extend(
+                _general_trace_line(index, group, relays_used.get(index, ""))
+                for index, group in enumerate(request.web_queries)
             )
-            for index, group in enumerate(request.web_queries)
-        )
+        else:
+            trace.queries.extend(
+                self.category_sources.trace(
+                    group,
+                    index,
+                    # l'ensemble servi par Baidu n'a pas vu le SERP du créneau :
+                    # ni ``paid`` ni les relais ne le concernent
+                    paid=""
+                    if index == baidu_index
+                    else relays_used.get(index, serp_name),
+                    paid_all=mode == "light" and index != baidu_index,
+                    # le canal chinois ne vient pas de ``dispatch`` : la ligne
+                    # de trace le nomme explicitement, sinon elle annoncerait
+                    # un fournisseur qui n'a pas répondu
+                    extra=(BAIDU_PROVIDER,) if index == baidu_index else (),
+                    # AnySearch sans clé n'est pas interrogé : la ligne ne doit
+                    # pas l'annoncer
+                    skip=() if anysearch is not None else (ANYSEARCH_PROVIDER,),
+                )
+                for index, group in enumerate(request.web_queries)
+            )
         trace.queries.extend(f"web variant: {q}" for q in variants)
         # un hit récupéré sur une recherche coupée ne peut pas déloger un hit
         # d'une recherche menée à son terme : il part dans un classement à
@@ -2804,6 +2984,9 @@ class UnifiedSearchOrchestrator:
                 ),
                 freshness=selection_freshness,
                 max_per_domain=settings.max_urls_per_domain,
+                # taille du vivier envoyé à sel_LLM : 4 × k (little) ou
+                # 7 × k (medium), choisi dans l'onglet
+                llm2_size=opts.llm2_size,
             )
         except BaseException:
             # une présélection qui échoue ne doit pas laisser le scraping

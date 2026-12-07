@@ -78,6 +78,7 @@ def kwargs(**overrides):
         collections=[],
         llm1_name="",
         llm2_name="",
+        llm2_size="little",
         llm1_fb1_provider="",
         llm1_fb1_model="",
         llm1_fb2_provider="",
@@ -251,6 +252,21 @@ def test_plan_case_off_does_not_call_llm2(page):
     assert llm2.calls == 0
     assert orchestrator.requests[0].keyword_sets == [["un", "deux"]]
     assert outputs[KEYWORDS_OUT] == {"__type__": "update"}
+
+
+def test_query_variants_only_for_deep_brained_search(page):
+    """Les variantes de requêtes n'existent que pour ``deep_brained_search`` :
+    le curseur est verrouillé ailleurs, mais un réglage chargé depuis un
+    fichier pourrait quand même porter une valeur — elle n'est pas lue, 0
+    part à l'orchestrateur."""
+    for profile in ("fast_search", "brained_search"):
+        orchestrator = FakeOrchestrator(FakeLLM2())
+        run(page, orchestrator, profile=profile, query_variants=3)
+        assert orchestrator.requests[0].options.query_variants == 0, profile
+
+    orchestrator = FakeOrchestrator(FakeLLM2())
+    run(page, orchestrator, profile="deep_brained_search", query_variants=3)
+    assert orchestrator.requests[0].options.query_variants == 3
 
 
 def test_plan_uses_its_own_budget(page):

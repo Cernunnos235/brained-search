@@ -2,13 +2,15 @@
 
 Deux valeurs, aucun compteur local :
 
-- ``light`` (défaut) : le quota du compte est loin d'être atteint, donc le
-  fournisseur à quota est sollicité sur **toutes** les recherches — tous les
-  ensembles de mots-clés, et toutes les requêtes du chemin sans groupes ;
-- ``frequent`` : il n'est sollicité que sur les recherches où il apporte ce que
-  le reste n'apporte pas — vue verticale, localisation demandée, ou moteur
-  gratuit muet/faible (moins de cinq URL uniques) — et **au plus une fois** par
-  recherche.
+- ``light`` (défaut) : le plan ``general`` s'exécute tel qu'il est écrit — un
+  seul ensemble paie (le SERP du créneau), les autres interrogeant AnySearch,
+  Keenable, Baidu ou LangSearch ; le chemin sans groupes sollicite le
+  fournisseur à quota sur toutes ses requêtes ;
+- ``frequent`` : les sources **facturées** (Decodo/ReefAPI, Baidu) sont
+  fermées : en catégorie ``general`` les sources gratuites répondent seules
+  (SearXNG, AnySearch, Keenable public, LangSearch), et dans les autres
+  catégories le fournisseur à quota n'est sollicité que s'il apporte ce que le
+  reste n'apporte pas (vue verticale, localisation, SearXNG muet ou faible).
 
 Aucun réseau : les fournisseurs sont simulés.
 """
@@ -149,17 +151,17 @@ class NormalisationTests(unittest.TestCase):
 
 
 class LightModeTests(unittest.IsolatedAsyncioTestCase):
-    """Mode par défaut : le quota est sollicité sur toutes les recherches."""
+    """Mode par défaut : le plan ``general`` s'exécute tel qu'il est écrit."""
 
-    async def test_every_keyword_group_asks_the_provider_with_a_quota(self):
+    async def test_the_first_group_asks_the_provider_with_a_quota(self):
         orchestrator, serp, lang = _orchestrator(_hits(6), quota_mode="light")
         request = _request(TWO_GROUPS)
 
         await _run(orchestrator, request)
 
-        # un appel par ensemble, dans la langue de l'ensemble
-        self.assertEqual(serp.calls, ["rag hybride", "fusion rrf"])
-        # LangSearch garde son propre ensemble (il n'a pas de quota)
+        # le premier ensemble seulement paie, dans sa langue
+        self.assertEqual(serp.calls, ["rag hybride"])
+        # LangSearch sert le dernier ensemble (il n'a pas de quota)
         self.assertEqual(lang.calls, ["fusion rrf"])
 
     async def test_the_request_option_overrides_the_environment(self):
@@ -169,9 +171,9 @@ class LightModeTests(unittest.IsolatedAsyncioTestCase):
 
         await _run(orchestrator, request)
 
-        self.assertEqual(serp.calls, ["rag hybride", "fusion rrf"])
+        self.assertEqual(serp.calls, ["rag hybride"])
 
-    async def test_the_trace_names_the_provider(self):
+    async def test_the_trace_names_the_providers_of_the_plan(self):
         orchestrator, _serp, _lang = _orchestrator(_hits(6), quota_mode="light")
         request = _request([TWO_GROUPS[0]])
         settings = bs_orch.effective_settings(
@@ -182,38 +184,48 @@ class LightModeTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(bs_orch, "scrape_urls", _scrape):
             await orchestrator._run_grouped_web(request, settings, trace, lambda: 60.0)
 
-        self.assertEqual(trace.providers, ["searxng", "decodo"])
+        # un seul ensemble : il est aussi le dernier, donc LangSearch s'ajoute
+        self.assertEqual(trace.providers, ["searxng", "decodo", "langsearch"])
+        self.assertTrue(
+            trace.queries[0].endswith(
+                "searxng(15) engines=brave,duckduckgo; decodo(15); langsearch(10)]"
+            )
+        )
+
+    async def test_a_failing_quota_call_is_named_without_landing_the_wave(self):
+        orchestrator, _serp, _lang = _orchestrator(_hits(6), quota_mode="light")
+
+        class Broken:
+            name = "decodo"
+
+            async def search(self, query, **kwargs):
+                raise RuntimeError("SERP HTTP 401: Customer not found")
+
+        orchestrator.decodo_provider = lambda options: Broken()
+        # aucun relais (ni ReefAPI ni Keenable) : la panne est nommée
+        orchestrator.reefapi_provider = lambda options: None
+        orchestrator.keenable_provider = lambda options: None
+        request = _request(TWO_GROUPS)
+
+        _passages, errors = await _run(orchestrator, request)
+
+        self.assertTrue(any("[decodo]" in e.target for e in errors))
+        self.assertTrue(any("401" in e.error for e in errors))
 
 
 class FrequentModeTests(unittest.IsolatedAsyncioTestCase):
-    """Mode « utilisation fréquente » : le quota ne sert qu'à bon escient."""
+    """Mode « utilisation fréquente » : rien de facturé n'est appelé."""
 
-    async def test_a_strong_searxng_never_touches_the_quota(self):
+    async def test_frequent_closes_the_metered_sources(self):
         orchestrator, serp, lang = _orchestrator(_hits(6), quota_mode="frequent")
         request = _request(TWO_GROUPS)
 
         await _run(orchestrator, request)
 
+        # le SERP du plan (Decodo) n'est pas appelé du tout
         self.assertEqual(serp.calls, [])
-        # le premier ensemble garde un second index gratuit, le deuxième aussi
-        self.assertEqual(lang.calls, ["rag hybride", "fusion rrf"])
-
-    async def test_an_empty_searxng_opens_the_quota_once(self):
-        orchestrator, serp, _lang = _orchestrator([], quota_mode="frequent")
-        request = _request(TWO_GROUPS)
-
-        await _run(orchestrator, request)
-
-        # une seule fois, sur le premier ensemble : la dépense est bornée
-        self.assertEqual(serp.calls, ["rag hybride"])
-
-    async def test_a_weak_searxng_opens_the_quota_once(self):
-        orchestrator, serp, _lang = _orchestrator(_hits(4), quota_mode="frequent")
-        request = _request(TWO_GROUPS)
-
-        await _run(orchestrator, request)
-
-        self.assertEqual(serp.calls, ["rag hybride"])
+        # le dernier ensemble reste servi par LangSearch
+        self.assertEqual(lang.calls, ["fusion rrf"])
 
     async def test_a_vertical_view_opens_the_quota_in_the_wave(self):
         orchestrator, serp, _lang = _orchestrator(_hits(6), quota_mode="frequent")
@@ -226,32 +238,42 @@ class FrequentModeTests(unittest.IsolatedAsyncioTestCase):
         # SearXNG a pourtant rendu six URL : seul un SERP sait rendre la vue
         self.assertEqual(serp.calls, ["greve"])
 
-    async def test_a_location_opens_the_quota_in_the_wave(self):
+    async def test_a_general_group_in_a_mixed_search_opens_the_quota(self):
+        """Hors plan (catégories mixtes), la localisation ouvre encore le créneau."""
         orchestrator, serp, _lang = _orchestrator(
             _hits(6), quota_mode="frequent", uule="Paris,IDF,France"
         )
-        request = _request([TWO_GROUPS[0]])
+        request = _request(
+            [
+                {"keywords": ["rag hybride"], "language": "fr"},
+                {"keywords": ["greve"], "language": "fr", "category": "news"},
+            ]
+        )
 
         await _run(orchestrator, request)
 
+        # le plan ne s'applique pas (les catégories diffèrent) : la règle de
+        # localisation décide, et le créneau ne sert qu'un ensemble
         self.assertEqual(serp.calls, ["rag hybride"])
 
-    async def test_a_failing_quota_call_is_named_without_landing_the_wave(self):
-        orchestrator, _serp, _lang = _orchestrator([], quota_mode="frequent")
-
-        class Broken:
-            name = "decodo"
-
-            async def search(self, query, **kwargs):
-                raise RuntimeError("SERP HTTP 401: Customer not found")
-
-        orchestrator.decodo_provider = lambda options: Broken()
-        request = _request(TWO_GROUPS)
-
-        _passages, errors = await _run(orchestrator, request)
-
-        self.assertTrue(any("[decodo]" in e.target for e in errors))
-        self.assertTrue(any("401" in e.error for e in errors))
+    def test_the_relevance_rules_are_pure(self):
+        """Les deux règles du mode ``frequent``, sans réseau ni recherche."""
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(BrainedSearchConfig())
+        # vue verticale : toute catégorie applicative autre que ``general``
+        self.assertTrue(orchestrator.quota_is_relevant("news"))
+        # localisation : seulement si le SERP en porte une
+        self.assertTrue(orchestrator.quota_is_relevant("general", located=True))
+        self.assertFalse(orchestrator.quota_is_relevant("general", located=False))
+        # SearXNG muet ou faible : moins de cinq URL uniques
+        self.assertTrue(bs_orch.UnifiedSearchOrchestrator.quota_opens_after_gap([]))
+        self.assertTrue(
+            bs_orch.UnifiedSearchOrchestrator.quota_opens_after_gap(_hits(4))
+        )
+        self.assertFalse(
+            bs_orch.UnifiedSearchOrchestrator.quota_opens_after_gap(
+                _hits(bs_orch.QUOTA_WEAK_SEARXNG_URLS)
+            )
+        )
 
 
 class UngroupedWebTests(unittest.IsolatedAsyncioTestCase):

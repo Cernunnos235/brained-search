@@ -391,6 +391,15 @@ class SearchOptions(BaseModel):
     )
     respect_robots: bool = True
     use_llm2: bool = Field(True, description="Active la présélection d'URL par sel_LLM")
+    llm2_size: Optional[Literal["little", "medium"]] = Field(
+        None,
+        description=(
+            "Taille du modèle de présélection : ``little`` (défaut) envoie "
+            "4 × k candidats, ``medium`` 7 × k, où k = pages lues + réserve, et "
+            "relève de moitié les plafonds par fournisseur du plan de la "
+            "catégorie ``general`` (le nombre d'URL lues ne change pas)"
+        ),
+    )
     use_cache: bool = Field(
         True, description="Réutilise les caches de recherche et de pages"
     )

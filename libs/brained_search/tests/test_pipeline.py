@@ -206,7 +206,7 @@ class PresetAndToggleTests(unittest.TestCase):
         self.assertTrue(bs_config.profile_synthesizes("brained_search"))
         self.assertEqual(bs_config.profile_max_keyword_sets("fast_search"), 3)
         self.assertEqual(bs_config.profile_max_keyword_sets("brained_search"), 3)
-        self.assertEqual(bs_config.profile_max_keyword_sets("deep_brained_search"), 5)
+        self.assertEqual(bs_config.profile_max_keyword_sets("deep_brained_search"), 4)
 
     def test_fast_profile_limits(self):
         fast = bs_config.PROFILES["fast"]
@@ -647,6 +647,48 @@ class LLM2Tests(unittest.TestCase):
         )
         self.assertEqual(len(selection.selected), 2)
         self.assertTrue(selection.used_fallback)
+
+    def test_llm2_size_sets_the_candidate_pool(self):
+        """``little`` envoie 4 × k candidats à sel_LLM, ``medium`` 7 × k.
+
+        Le quota rendu ne change pas : seule la taille du vivier classé bouge,
+        et une taille absente ou inconnue retombe sur ``little``.
+        """
+        hits = [
+            SearchHit(
+                title=f"T{i}",
+                url=f"https://d{i}.example/{i}",
+                snippet="rag hybride",
+                engine="bing",
+            )
+            for i in range(20)
+        ]
+
+        def candidates(size) -> int:
+            seen: list[str] = []
+
+            def llm2(prompt: str) -> str:
+                seen.append(prompt)
+                return json.dumps(
+                    {"selected": [{"url": "https://d0.example/0"}], "rejected": []}
+                )
+
+            asyncio.run(
+                select_urls(
+                    llm2,
+                    "rag hybride",
+                    hits,
+                    2,
+                    llm2_timeout_s=2,
+                    llm2_size=size,
+                )
+            )
+            return seen[0].count("- url: ")
+
+        self.assertEqual(candidates("little"), 8)
+        self.assertEqual(candidates("medium"), 14)
+        self.assertEqual(candidates(None), 8)
+        self.assertEqual(candidates("inconnue"), 8)
 
     def test_rule_based_select_counts_www_and_bare_domain_together(self):
         """Régression : domain_count utilisait « www.alpha » alors que le filtre

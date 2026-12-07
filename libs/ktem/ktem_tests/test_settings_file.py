@@ -60,6 +60,7 @@ def _form_values(**overrides):
             "rag_top_k": 20,
             "second_pass": True,
             "use_llm2": True,
+            "llm2_size": "medium",
             "output": "synthesis",
             "decodo_api_key": "sk-secret",
         }
@@ -124,6 +125,7 @@ def test_load_fills_the_form_and_skips_masked_values(tmp_path):
     by_name = dict(zip(SAVE_FIELD_COMPONENTS, updates))
     assert by_name["deadline"]["value"] == 90.0
     assert by_name["max_urls"]["value"] == 12
+    assert by_name["llm2_size"]["value"] == "medium"
     assert by_name["keyword_sets"]["value"] == "test\nrecherche"
     assert by_name["profile"]["value"] == "deep_brained_search"
     # une clé masquée ne recharge pas : le secret ne quitte pas la machine
@@ -218,6 +220,35 @@ def test_apply_refuses_out_of_range_values_by_naming_them(tmp_path):
     assert PROFILES["fast"]["deadline_s"] == 29.0
     # le reste est appliqué quand même
     assert PROFILES["fast"]["synthesize"] is False
+
+
+def test_apply_to_fast_search_keeps_the_query_variants_lock(tmp_path):
+    """``query_variants`` n'est réglable que pour ``deep_brained_search`` :
+    l'écrire pour un autre outil retirerait son verrou
+    (:func:`brained_search.config.apply_profile_overrides`) et rendrait le
+    curseur réglable — « Apply » ne l'écrit donc pas, la valeur du code tient."""
+    BrainedSearchPage._apply_settings_to_tool(
+        _page_stub(),
+        "fast_search",
+        False,
+        29.0,  # deadline
+        24,  # results_per_query
+        8,  # max_urls
+        15,  # rag_top_k
+        26,  # max_passages
+        42000,  # max_tokens
+        4,  # max_passages_per_url
+        3,  # query_variants (hors deep_brained_search : ignoré)
+        True,  # use_llm2
+        False,  # second_pass
+        "extracts",
+    )
+
+    saved = json.loads((tmp_path / "profiles.json").read_text(encoding="utf-8"))
+    assert "query_variants" not in saved["profiles"]["fast_search"]
+    # le verrou du code tient toujours : le curseur reste non réglable
+    assert PROFILES["fast"]["locks"]["query_variants"] == 0
+    assert PROFILES["fast"]["query_variants"] == 0
 
 
 def _plugin_page(tmp_path):

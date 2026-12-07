@@ -145,6 +145,7 @@ SAVE_FIELD_COMPONENTS = (
     "collections",
     "llm1",
     "llm2",
+    "llm2_size",
     "llm1_fb1_provider",
     "llm1_fb1_model",
     "llm1_fb2_provider",
@@ -531,6 +532,21 @@ class BrainedSearchPage(BasePage):
                             "automatic OpenRouter fallbacks."
                         ),
                     )
+                self.llm2_size = gr.Radio(
+                    label="sel_LLM size (candidates it ranks, general-plan caps)",
+                    choices=[
+                        ("little LLM — 4 × k candidates", "little"),
+                        ("medium LLM — 7 × k candidates", "medium"),
+                    ],
+                    value="little",
+                    info=(
+                        "k = scraped URLs + reserve. A little model keeps the "
+                        "preselection prompt short (4 × k candidates); a medium "
+                        "model ranks a wider pool (7 × k). A medium model also "
+                        "raises the per-source caps of the MCP tools' general "
+                        "plan by half (15 → 23 results, and so on)."
+                    ),
+                )
                 with gr.Accordion(
                     "LLM fallbacks (used when the chosen model fails)",
                     open=False,
@@ -1703,6 +1719,12 @@ class BrainedSearchPage(BasePage):
             "second_pass": second_pass,
             "synthesize": output == "synthesis",
         }
+        if resolve_profile(tool) != "extended":
+            # les variantes de requêtes n'existent que pour deep_brained_search :
+            # écrire la valeur pour un autre outil retirerait son verrou
+            # (``apply_profile_overrides``) et rendrait le curseur réglable
+            # ailleurs — la valeur du code reste
+            settings.pop("query_variants")
         path, rejected = save_profile_settings(
             tool if set_default else None, {tool: settings}
         )
@@ -1963,6 +1985,7 @@ class BrainedSearchPage(BasePage):
                 self.collections,
                 self.llm1,
                 self.llm2,
+                self.llm2_size,
                 self.llm1_fb1_provider,
                 self.llm1_fb1_model,
                 self.llm1_fb2_provider,
@@ -2356,6 +2379,7 @@ class BrainedSearchPage(BasePage):
         collections,
         llm1_name,
         llm2_name,
+        llm2_size,
         llm1_fb1_provider,
         llm1_fb1_model,
         llm1_fb2_provider,
@@ -2579,6 +2603,11 @@ class BrainedSearchPage(BasePage):
         keyword_sets, sets_warning = limit_profile_keyword_sets(keyword_sets, profile)
         if sets_warning:
             gr.Warning(sets_warning)
+        # les variantes de requêtes n'existent que pour deep_brained_search :
+        # le curseur est verrouillé ailleurs, mais un réglage chargé depuis un
+        # fichier pourrait quand même porter une valeur — elle n'est pas lue
+        if resolve_profile(profile) != "extended":
+            query_variants = 0
 
         def _csv(value: str) -> list[str]:
             return [
@@ -2603,6 +2632,7 @@ class BrainedSearchPage(BasePage):
                 strict_citations=bool(strict),
                 respect_robots=bool(robots),
                 use_llm2=bool(use_llm2),
+                llm2_size=llm2_size or None,
                 results_per_query=int(results_per_query),
                 query_variants=int(query_variants),
                 rag_top_k=int(rag_top_k),

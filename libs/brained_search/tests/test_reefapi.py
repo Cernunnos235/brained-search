@@ -298,8 +298,6 @@ class PaidSlotTests(unittest.IsolatedAsyncioTestCase):
             search_provider=_SilentSearx(),
             langsearch_enabled=False,
             reefapi_api_key="reef-key",
-            # mode « fréquente » : un seul appel à quota par recherche
-            quota_mode="frequent",
         )
         orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
         reef = _FakePaid("reefapi")
@@ -323,8 +321,8 @@ class PaidSlotTests(unittest.IsolatedAsyncioTestCase):
         trace = Trace()
         with mock.patch.object(bs_orch, "scrape_urls", no_scrape):
             await orchestrator._run_grouped_web(request, settings, trace, lambda: 100)
-        # Le premier ensemble seulement paie : le second n'a pas de fournisseur
-        # payant (LangSearch est désactivé) et reste sur SearXNG.
+        # Le plan ``general`` ne paie qu'un ensemble : le second n'a pas de
+        # fournisseur payant (LangSearch est désactivé) et reste sur SearXNG.
         self.assertEqual(len(reef.calls), 1)
         # l'URL du fournisseur payant entre bien dans la sélection
         self.assertIn("https://reefapi.example/a", trace.urls_selected)
@@ -416,8 +414,13 @@ class PaidRelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(errors), 1)
         self.assertEqual(errors[0].target, "rag hybride [decodo]")
         self.assertIn("relais reefapi", errors[0].error)
-        # la ligne de requête nomme l'API qui a répondu, pas celle qui a échoué
-        self.assertTrue(trace.queries[0].endswith("searxng engines=brave; reefapi]"))
+        # la ligne de requête nomme l'API qui a répondu, pas celle qui a échoué,
+        # avec le plafond que le plan lui demande
+        self.assertTrue(
+            trace.queries[0].endswith(
+                "searxng(15) engines=brave,duckduckgo; reefapi(15)]"
+            )
+        )
 
     async def test_a_working_paid_api_is_never_relayed(self):
         orchestrator = self._orchestrator()
@@ -462,7 +465,7 @@ class PaidRelayTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(errors[0].target, "rag hybride [decodo]")
 
-    async def test_langsearch_is_the_last_resort_when_nothing_answers(self):
+    async def test_the_last_group_asks_langsearch(self):
         lang = _FakeLangSearch()
         orchestrator = self._orchestrator(langsearch=lang, with_reef=False)
         request = self._request()
@@ -478,9 +481,11 @@ class PaidRelayTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(bs_orch, "scrape_urls", no_scrape):
             await orchestrator._run_grouped_web(request, settings, trace, lambda: 100)
         self.assertEqual(len(lang.calls), 1)
+        # le dernier ensemble du plan reçoit LangSearch (10 résultats)
+        self.assertEqual(lang.calls[0]["max_results"], 10)
         self.assertEqual(trace.providers, ["searxng", "decodo", "langsearch"])
         self.assertIn("https://lang.example/a", trace.urls_selected)
-        self.assertIn("web last resort: rag hybride [langsearch]", trace.queries)
+        self.assertTrue(trace.queries[0].endswith("langsearch(10)]"))
 
     async def test_langsearch_is_not_a_rescue_when_searxng_answers(self):
         class _AnsweringSearx(_SilentSearx):
@@ -506,7 +511,35 @@ class PaidRelayTests(unittest.IsolatedAsyncioTestCase):
 
         with mock.patch.object(bs_orch, "scrape_urls", no_scrape):
             await orchestrator._run_grouped_web(request, settings, Trace(), lambda: 100)
-        self.assertEqual(lang.calls, [])
+        # le plan l'appelle pour le dernier ensemble, sans qu'il soit un secours
+        self.assertEqual(len(lang.calls), 1)
+
+    async def test_langsearch_is_the_last_resort_outside_the_general_plan(self):
+        """Hors catégorie ``general``, LangSearch reste le filet du vide total.
+
+        Le plan ``general`` le sollicite d'office : ce test garde la couverture
+        de ``_langsearch_last_resort``, qui répond quand **rien** n'a rendu
+        d'URL (SearXNG muet, API facturée en panne).
+        """
+        lang = _FakeLangSearch()
+        orchestrator = self._orchestrator(langsearch=lang, with_reef=False)
+        request = self._request()
+        request.web_queries = [
+            request.web_queries[0].model_copy(update={"category": "medical"})
+        ]
+        settings = bs_orch.effective_settings(
+            request, PROFILES["fast"], orchestrator.config
+        )
+        from brained_search.models import Trace
+
+        async def no_scrape(urls, **kwargs):
+            return [], []
+
+        trace = Trace()
+        with mock.patch.object(bs_orch, "scrape_urls", no_scrape):
+            await orchestrator._run_grouped_web(request, settings, trace, lambda: 100)
+        self.assertEqual(len(lang.calls), 1)
+        self.assertIn("web last resort: rag hybride [langsearch]", trace.queries)
 
     async def test_the_ungrouped_path_relays_too(self):
         orchestrator = self._orchestrator()
