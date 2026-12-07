@@ -987,9 +987,9 @@ class LoadApiTests(TempRootTestCase):
     def test_spec_normalization_and_validation(self):
         self.assertEqual(sp.parse_plugin_specs(" a , b,,"), ["a", "b"])
         valid, errors = sp.validate_plugin_specs("alpha, searxng, ../x, mod:Cls")
-        self.assertEqual(valid, ["alpha", "mod:Cls"])
-        self.assertEqual(len(errors), 2)
-        self.assertEqual(sp.validate_plugin_specs("mod:Cls,mod:Cls")[0], ["mod:Cls"])
+        self.assertEqual(valid, ["alpha"])
+        self.assertEqual(len(errors), 3)
+        self.assertEqual(sp.validate_plugin_specs("mod:Cls,mod:Cls")[0], [])
 
 
 class TestPluginTests(TempRootTestCase):
@@ -1129,11 +1129,11 @@ class TestPluginTests(TempRootTestCase):
         write_plugin(self.root, "alpha", config="enabled = false\n")
 
         report = sp.test_plugin("alpha", root=self.root)
+        self.assertTrue(report["ok"], report["errors"])
+
+        report = sp.run_plugin_once("alpha", root=self.root)
         self.assertFalse(report["ok"])
         self.assertIn("désactivé", report["errors"][0])
-
-        report = sp.test_plugin("alpha", root=self.root, include_disabled=True)
-        self.assertTrue(report["ok"], report["errors"])
 
     def test_unknown_plugin_never_raises(self):
         report = sp.test_plugin("absent", root=self.root)

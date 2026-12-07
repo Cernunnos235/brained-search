@@ -381,7 +381,8 @@ def test_plugin_apply_reports_a_missing_socle_api(tmp_path, monkeypatch):
     )
 
     assert message.startswith("❌")
-    assert "n'est pas encore disponible" in message
+    assert "indisponible" in message
+    assert "apply_plugin_settings" in message
 
 
 def _dynamic_values(**overrides):
@@ -591,39 +592,59 @@ def test_direct_plugin_refresh_keeps_a_valid_selection(monkeypatch):
     assert update["value"] == "beta"
 
 
-def test_run_direct_plugin_wrapper_adapts_socle_signatures(monkeypatch):
+def test_run_direct_plugin_forwards_to_the_public_api(monkeypatch):
+    """Le pont appelle l'API publique, sans deviner de signature."""
+    sentinel = object()
     calls: dict = {}
 
-    def fake_find(name):
-        if name == "run_direct_plugin":
-            return None
-        if name == "call_plugin_tool":
-            return lambda plugin_name, query, root=None: calls.update(
-                plugin_name=plugin_name, query=query, root=str(root)
-            ) or {"ok": True}
-        return None
+    def fake_direct(root, name, query, services=None):
+        calls.update(root=str(root), name=name, query=query, services=services)
+        return {"ok": True}
 
-    monkeypatch.setattr(plugins_api, "_find", fake_find)
-    result = plugins_api.run_direct_plugin("/tmp/plugins", "demo", "requête")
+    monkeypatch.setattr(plugins_api, "_run_direct_plugin", fake_direct)
+
+    result = plugins_api.run_direct_plugin("/tmp/plugins", "demo", "requête", sentinel)
+
     assert result == {"ok": True}
     assert calls == {
-        "plugin_name": "demo",
-        "query": "requête",
         "root": "/tmp/plugins",
+        "name": "demo",
+        "query": "requête",
+        "services": sentinel,
     }
 
 
-def test_run_direct_plugin_wrapper_uses_name_query_signature(monkeypatch):
-    calls: dict = {}
+def test_plugin_api_mismatch_is_reported_at_import(monkeypatch):
+    """Un socle incomplet échoue au démarrage, en nommant la fonction absente.
 
-    def fake_direct(name=None, query=None):
-        calls.update(name=name, query=query)
-        return {"ok": True}
+    L'ancien pont cherchait la fonction dans une liste de modules et retombait
+    sur d'autres formes d'appel : un décalage de version devenait un
+    comportement silencieusement différent. Le pont direct, lui, ne peut pas
+    démarrer sans l'API publique — et le dit.
+    """
+    import importlib
+    import sys
+    import types
 
-    monkeypatch.setattr(
-        plugins_api,
-        "_find",
-        lambda name: fake_direct if name == "run_direct_plugin" else None,
-    )
-    assert plugins_api.run_direct_plugin("/tmp", "demo", "q") == {"ok": True}
-    assert calls == {"name": "demo", "query": "q"}
+    real = sys.modules["brained_search.search_plugins"]
+    incomplete = types.ModuleType("brained_search.search_plugins")
+    for name in getattr(real, "__all__", ()):
+        if name != "create_snapshot":
+            setattr(incomplete, name, getattr(real, name))
+
+    monkeypatch.setitem(sys.modules, "brained_search.search_plugins", incomplete)
+    monkeypatch.delitem(sys.modules, "ktem.utils.plugins", raising=False)
+
+    # Le module réimporté définit sa propre classe d'erreur : on vérifie le
+    # contrat (RuntimeError, nom de la fonction, remède), pas l'identité.
+    with pytest.raises(RuntimeError) as failure:
+        importlib.import_module("ktem.utils.plugins")
+
+    assert "create_snapshot" in str(failure.value)
+    assert "brained_search.search_plugins" in str(failure.value)
+
+
+def test_the_bridge_has_no_dynamic_lookup(monkeypatch):
+    """Aucun repli dynamique ne doit revenir dans le pont."""
+    for name in ("_find", "_require", "_API_MODULES"):
+        assert not hasattr(plugins_api, name), name

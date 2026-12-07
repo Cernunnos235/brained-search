@@ -1234,8 +1234,9 @@ class BrainedSearchPage(BasePage):
                         "surcharges effectives pour le pipeline, puis "
                         "reconstruit le serveur MCP hébergé pour que "
                         "`tools/list` reflète les outils des plugins. Le "
-                        "serveur MCP **autonome** (autre processus) n'est pas "
-                        "modifié à chaud : redémarrez-le. Les résultats des "
+                        "serveur MCP **autonome** (autre processus) lit le "
+                        "même fichier `pipeline_plugins.json`, mais seulement "
+                        "à son démarrage : redémarrez-le. Les résultats des "
                         "plugins restent dans leur bloc, jamais mélangés à la "
                         "réponse.*"
                     )
@@ -1789,10 +1790,10 @@ class BrainedSearchPage(BasePage):
         if restart is not None:
             message += "\n\n" + restart()
         message += (
-            "\n\n*Le serveur MCP autonome (autre processus) n'est pas "
-            "modifié à chaud : redémarrez-le pour charger ces réglages. Les "
-            "résultats des plugins restent dans leur bloc, jamais mélangés à la "
-            "réponse.*"
+            "\n\n*Le serveur MCP autonome (autre processus) lit le même "
+            "fichier `pipeline_plugins.json` à son démarrage : redémarrez-le "
+            "pour charger ces réglages. Les résultats des plugins restent dans "
+            "leur bloc, jamais mélangés à la réponse.*"
         )
         return message
 

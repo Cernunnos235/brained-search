@@ -211,6 +211,19 @@ MCP (port 8765) reçoit toujours des mots-clés explicites de ses clients.
 - Le contenu Web est traité comme une donnée non fiable (balises dans le
   prompt de sum_LLM).
 
+## Fournisseurs et plugins : deux mécanismes distincts
+
+| | **fournisseur de recherche** | **plugin de pipeline** |
+| --- | --- | --- |
+| module | `provider_plugins.py` (entry points `brained_search.providers`) | `search_plugins/` (dossier versionné) |
+| rend | des résultats web, comme SearXNG ou LangSearch | une étape : `hits` (`llm2`, `scraper`), `passages`/`documents` (`llm1`), `data` (`output`) |
+| installé par | `pip install` d'un paquet | copie / import ZIP / création sous la racine des plugins |
+| activé par | son nom dans la liste d'une catégorie | `enabled = true` **et** présence dans l'allowlist |
+| cycle de vie | paquet, monté à la recherche | dossier + snapshots `versions/vNNNN` |
+
+Les deux ne se remplacent pas et ne sont pas fusionnés : un fournisseur répond
+à la place de SearXNG, un plugin **ajoute une étape** au pipeline.
+
 ## Plugins de pipeline
 
 Un plugin de pipeline est une **étape optionnelle** ajoutée à une cible du
@@ -259,15 +272,18 @@ tronquées à `max_results` (1–50), et un plugin en échec est signalé dans
    (`Resources → Plugins`) ; un plugin installé n'est **jamais** exécuté ;
 2. **`enabled = true`** dans `config.toml` (bouton « Activer sur disque
    uniquement ») ;
-3. **autoriser** : entrée ajoutée à la liste d'autorisation ordonnée
-   (persistée dans `<KH_APP_DATA_DIR>/pipeline_plugins.json`, ou
-   `BRAINED_PIPELINE_PLUGINS`).
+3. **autoriser** : entrée ajoutée à la liste d'autorisation ordonnée,
+   persistée dans `<KH_APP_DATA_DIR>/pipeline_plugins.json`
+   (`search_plugins/settings.py`). Ce fichier est la **source de vérité** :
+   l'application et le serveur MCP autonome le lisent tous les deux
+   (`BRAINED_PIPELINE_PLUGINS` / `BRAINED_PIPELINE_PLUGINS_DIR` ne sont que des
+   surcharges de déploiement, prioritaires même vides).
 
 Le bouton « Activer » de `Resources → Plugins` fait 2 **et** 3 après la case de
 confiance ; il redémarre aussi l'endpoint MCP hébergé pour que `tools/list`
-reflète les outils des plugins (le serveur autonome, autre processus, doit être
-relancé). Un plugin n'est exécuté que s'il est installé, `enabled` **et** dans
-l'allowlist.
+reflète les outils des plugins (le serveur autonome, autre processus, applique
+le fichier à son démarrage : relancez-le). Un plugin n'est exécuté que s'il est
+installé, `enabled` **et** dans l'allowlist.
 
 ```bash
 export BRAINED_PIPELINE_PLUGINS=demo_echo               # liste ordonnée

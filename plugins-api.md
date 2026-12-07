@@ -9,6 +9,11 @@ plugin directement_). Il décrit les noms, les signatures et les retours
 réellement livrés ; toute évolution garde ces noms (un alias est ajouté plutôt
 qu'un renommage).
 
+Le pont d'interface (`ktem.utils.plugins`) **importe** ces noms une fois, à
+l'import du module : un socle incomplet échoue au démarrage avec le nom de la
+fonction manquante (`PluginApiUnavailable`), au lieu de chercher la fonction
+dans plusieurs modules et d'essayer plusieurs formes d'appel.
+
 Trois principes valent pour toutes les fonctions :
 
 1. **le rendu ne charge aucun code** — l'état vient de `describe_plugins`, qui
@@ -19,6 +24,28 @@ Trois principes valent pour toutes les fonctions :
    d'erreur ne recopient jamais une valeur, les sorties sont bornées ;
 3. **chemins confinés** — racine des plugins, écritures atomiques, liens
    symboliques refusés, archives validées avant toute écriture.
+
+## 0. Deux mécanismes différents, deux vocabulaires
+
+Le dépôt a deux sortes d'extensions tierces. Elles ne se chargent pas au même
+moment, ne s'activent pas de la même façon et **ne se remplacent pas** :
+
+| | **fournisseur de recherche** | **plugin de pipeline** |
+| --- | --- | --- |
+| module | `brained_search.provider_plugins` | `brained_search.search_plugins` |
+| paquetage | paquet Python installé, groupe d'entry points `brained_search.providers` | dossier sous la racine des plugins (`plugin.py` + `manifest.json` + `config.toml`) |
+| ce qu'il rend | des résultats web (comme SearXNG) | une étape du pipeline : `hits` (`llm2`, `scraper`), `passages`/`documents` (`llm1`), `data` (`output`) |
+| où on le règle | `Resources → Categories` (un fournisseur par catégorie d'application) | `Resources → Plugins` (installer, activer, autoriser) |
+| cycle de vie | installé avec `pip`, chargé à la recherche, **pas** de versionnement sur disque | installé/copié dans un dossier, versionné en snapshots `versions/vNNNN`, activé par `config.toml` + allowlist |
+| désactivation | retirer le nom de la liste de la catégorie | `enabled = false` **et/ou** retirer de `BRAINED_PIPELINE_PLUGINS` |
+
+D'où les noms employés partout (documentation et interface) :
+**« fournisseurs de recherche »** pour les entry points, **« plugins de
+pipeline »** pour les étapes (l'onglet `Resources → Plugins`, la page
+« Unified search » et les outils MCP `plugin_<nom>` ne parlent que de ces
+derniers). Les deux mécanismes ne sont pas fusionnés : leurs cycles de vie
+(paquet installé vs dossier versionné) et leurs droits (résultats web vs
+exécution d'une étape) diffèrent trop pour un seul modèle.
 
 ## 1. Modèle : installé, activé, autorisé
 
@@ -231,17 +258,19 @@ load_plugins(specs=None, services=None, root=None, include_disabled=False) -> (l
 parse_plugin_specs(specs) -> list[str]
 validate_plugin_specs(specs) -> (valid: list[str], errors: list[str])
 
+run_plugin_once(name=None, root=None, plugin=None, brief="", keyword_sets=None,
+                 languages=None, services=None, timeout_s=10.0,
+                 include_disabled=False) -> dict
 test_plugin(name=None, root=None, plugin=None, brief="", keyword_sets=None,
-            languages=None, services=None, timeout_s=5.0,
-            include_disabled=False) -> dict
+            languages=None, services=None, timeout_s=10.0,
+            include_disabled=True) -> dict
 ```
 
-- `load_plugin` ne lève jamais ; les raisons sont explicites : `non trouvé sous la racine des plugins`, `désactivé (config.toml : enabled = false)`. Les
-  entrées `module:Classe` restent acceptées par `load_plugins` (module déjà
-  installé), mais elles ne peuvent ni être éditées, ni versionnées, ni
-  exposer d'outil MCP.
-- `test_plugin` exécute le plugin **une fois**, désactivé compris quand
-  `include_disabled=True`, **sans rien activer** ni modifier l'allowlist. Un
+- `load_plugin` ne lève jamais ; les raisons sont explicites : `non trouvé sous la racine des plugins`, `désactivé (config.toml : enabled = false)`. Les entrées doivent être des noms
+  de dossiers sous la racine.
+- `test_plugin` exécute le plugin **une fois**, désactivé compris pour l'UI,
+  **sans rien activer** ni modifier l'allowlist ; `run_plugin_once` est le
+  chemin de production et refuse les plugins désactivés. Un
   plugin `blocking` (fonction `search` synchrone) est exécuté dans un fil.
   Retour : `{ok, name, target, uses, duration_ms, output, errors, warnings, counts, truncated}` ; `output` est le `PluginOutput` sérialisé
   (`model_dump(mode="json")`) **après** `truncate_output` et
@@ -287,15 +316,14 @@ run_direct_plugin(root=None, name="", query="", keyword_sets=None,
 - **Le listing ne charge aucun code** : `list_plugin_tools` dérive de
   `describe_plugins` (manifestes, `enabled`, `target`) et de l'allowlist. Un
   outil n'apparaît que pour un plugin **installé, `enabled`, autorisé, de cible
-  `output`, sans erreur de manifeste ni `plugin.py` absent**. Une entrée
-  `module:Classe` n'a pas de dossier, donc pas d'outil. Une collision avec un
+  `output`, sans erreur de manifeste ni `plugin.py` absent**. Une collision avec un
   outil fixe (`ALL_TOOLS`, `TOOL_ALIASES`) écarte le plugin et journalise la
   raison.
 - **L'appel charge le code**, dans la limite de l'allowlist : `call_plugin_tool`
   revérifie l'allowlist à l'appel (un plugin retiré après la construction du
   serveur n'est plus exécutable), charge le plugin avec ses services (SearXNG
   partagé, `fetch_url`, configuration), exige `target == "output"` et exécute
-  `test_plugin` (mêmes bornes, même troncature, `data` ≤ 100 000 caractères de
+  `run_plugin_once` (mêmes bornes, même troncature, `data` ≤ 100 000 caractères de
   JSON). Aucune recherche Web n'est lancée.
 - Contexte reçu : `PluginContext(brief=query, keyword_sets=keyword_sets ou [[query]], languages=languages ou lang ou [])`, `user_id=None`. Le champ
   MCP historique `lang` accepte aussi l'alias `languages` ; si les deux sont
@@ -304,12 +332,10 @@ run_direct_plugin(root=None, name="", query="", keyword_sets=None,
 - Retour, de forme stable : `{ok, plugin, target, output, errors, duration_ms}` (+ `warnings` éventuels). Ni configuration ni secret. Aucune
   exception ne sort : plugin absent, désactivé, hors allowlist, d'une autre
   cible ou en erreur ⇒ `{"ok": false, "errors": [...]}`.
-- Bornes dures côté MCP (`call_plugin_tool_async`) : délai ≤ **30 s** par
-  appel (`MAX_PLUGIN_TOOL_TIMEOUT_S`, défaut 10 s), au plus **2** appels
-  simultanés (`MAX_CONCURRENT_PLUGIN_TOOL_CALLS`, sémaphore par boucle
-  d'événements) ; dépassement ⇒ `{"ok": false, "errors": ["délai dépassé (N s)"]}`. L'appel **synchrone** (`run_direct_plugin`, interface) transmet
-  son `timeout_s` à `test_plugin` (défaut **5 s**, plafond 60 s) : c'est
-  l'appelant qui attend, et c'est le délai qu'il passe qui décide.
+- Politique partagée : timeout MCP plafonné à **30 s**, autres exécutions à
+  **60 s**, au plus **2** appels simultanés à l'échelle du processus. Le timeout
+  abandonne l'attente mais ne termine pas le thread Python sous-jacent. Le
+  délai par défaut d'exécution est **10 s**.
 - `run_direct_plugin` est l'alias public utilisé par l'interface (bouton
   « Interroger le plugin ») : même exécution, même allowlist, même rapport.
 - Schéma d'entrée commun (`PLUGIN_TOOL_INPUT_SCHEMA`) : `query` (requis),
@@ -363,13 +389,63 @@ facultatif permet de **prévisualiser** un dossier avant de l'enregistrer.
 Persistance : `<KH_APP_DATA_DIR>/pipeline_plugins.json`
 (`{"plugins": [...], "directory": "…"}`), appliquée aussi à `os.environ`.
 Priorité documentée : **une variable déjà définie l'emporte** (lancement, test,
-opérateur) et n'est jamais écrasée ; les valeurs posées par le pont suivent le
-fichier (mécanisme `_APPLIED_PLUGIN_ENV`). `apply_saved_pipeline_plugins()` est
-appelée à l'import du pont (démarrage de l'application et du MCP hébergé) :
-l'allowlist survit au redémarrage même sans `BRAINED_PIPELINE_PLUGINS`.
+opérateur) et n'est jamais écrasée ; les valeurs posées depuis le fichier
+suivent le fichier (mécanisme `_APPLIED_ENV`, dans le module partagé).
+`apply_saved_pipeline_plugins()` est appelée à l'import du pont (démarrage de
+l'application et du MCP hébergé) : l'allowlist survit au redémarrage même sans
+`BRAINED_PIPELINE_PLUGINS`.
+
+## 10 bis. `pipeline_plugins.json` : une seule source de vérité
+
+Le fichier, son chemin, sa lecture et son écriture vivent dans
+`brained_search.search_plugins.settings` — **un seul** module, appelé par
+l'application et par le serveur MCP autonome :
+
+```python
+settings_path(app_data_dir=None) -> Path
+load_settings(app_data_dir=None) -> {"plugins", "directory", "errors", "persisted", "path"}
+save_settings(plugins, directory, app_data_dir=None) -> Path    # atomique
+apply_settings_to_environment(app_data_dir=None) -> {"applied", "skipped", "errors", "persisted", "path"}
+set_environment_value(name, value) -> None                      # geste administratif
+environment_source(name) -> "fichier" | "environnement" | "absent"
+```
+
+**Chemin** — le premier trouvé gagne :
+
+1. `BRAINED_PIPELINE_PLUGINS_CONFIG` : chemin **du fichier** (surcharge de
+   déploiement, utile si le serveur autonome ne partage pas le dossier de
+   données de l'application) ;
+2. `<KH_APP_DATA_DIR>/pipeline_plugins.json` si la variable est dans
+   l'environnement du processus ;
+3. `<répertoire courant>/ktem_app_data/pipeline_plugins.json` (défaut de
+   `flowsettings`, donc `/app/ktem_app_data` dans l'image Docker).
+
+L'application passe son `KH_APP_DATA_DIR` **résolu** : elle n'a besoin d'aucune
+variable.
+
+**Précédence** — fichier (base) < environnement (surcharge de déploiement). Une
+variable **présente** dans l'environnement, même vide, l'emporte : c'est le
+moyen de retirer tous les plugins d'un déploiement sans toucher au fichier.
+`apply_settings_to_environment` ne pose donc une valeur que si la variable est
+absente, ou si c'est le fichier qui l'avait posée (elle suit alors le fichier).
+
+**Fichier absent** — aucun réglage persisté (`persisted = False`) : le chargeur
+retombe sur l'environnement et sur `./brained_plugins`, rien n'est créé, aucune
+erreur n'est signalée. **Fichier illisible** (JSON invalide, mauvaise forme) :
+l'erreur est nommée dans `errors`, le fichier est ignoré et l'environnement
+n'est **pas** écrasé.
+
+**Écritures concurrentes** — écriture **atomique** (fichier temporaire unique
+dans le même dossier, `fsync`, puis `os.replace`) : un lecteur voit toujours un
+JSON complet, deux écrivains (deux threads, deux instances de l'application) ne
+se volent pas leur fichier temporaire. Le **dernier écrit gagne**, sans fusion
+de champs ; un enregistrement ne portant que l'allowlist doit relire l'état
+courant pour conserver la racine (c'est ce que fait le pont). Le serveur MCP
+autonome ne fait que **lire** : il applique le fichier à la construction du
+serveur (donc à son démarrage), et sa liste d'outils reste figée ensuite.
 
 `set_pipeline_plugin_allowlist` / `set_pipeline_plugins_root` valident
-(entrées `^[a-z0-9_]+$` non réservées, ou `module:Classe` ; racine non vide,
+(entrées `^[a-z0-9_]+$` non réservées ; racine non vide,
 sans octet nul, rendue absolue), lèvent `ValueError` **sans rien écrire** en
 cas d'erreur, posent la variable d'environnement et vident le cache
 d'orchestrateurs.
@@ -398,10 +474,12 @@ contenu n'entre dans l'empreinte : uniquement des hachages.
 - **Aucun outil de gestion n'est exposé par MCP** : ni test, ni import, ni
   accès à la racine ou à `config.toml`. Un outil `plugin_<name>` ne rend que la
   sortie de son plugin.
-- **Serveur MCP autonome** : autre processus, autre environnement. Il ne relit
-  pas `pipeline_plugins.json` ; il ne voit les réglages qu'en définissant
-  `BRAINED_PIPELINE_PLUGINS` et `BRAINED_PIPELINE_PLUGINS_DIR` à son
-  lancement, et ses outils de plugins ne changent qu'à la relance.
+- **Serveur MCP autonome** : autre processus, mais **le même fichier**. Il lit
+  `pipeline_plugins.json` (chemin : `BRAINED_PIPELINE_PLUGINS_CONFIG`, sinon
+  `KH_APP_DATA_DIR`, sinon `./ktem_app_data`) à la construction du serveur ; une
+  variable `BRAINED_PIPELINE_PLUGINS` / `BRAINED_PIPELINE_PLUGINS_DIR` posée à
+  son lancement reste prioritaire. Sa liste d'outils est figée à la
+  construction : un changement dans l'interface demande une relance.
 - **Serveur MCP hébergé** : même processus que l'application ; l'allowlist et
   `enabled` sont relus à chaque recherche, mais `tools/list` ne reflète un
   nouveau plugin qu'après reconstruction (redémarrage de l'endpoint).
@@ -417,6 +495,8 @@ contenu n'entre dans l'empreinte : uniquement des hachages.
 
 Socle : `libs/brained_search/tests/test_search_plugins.py`,
 `test_plugin_management.py`, `test_plugin_runtime.py`, `test_plugin_tools.py`,
+`test_plugin_settings.py` (fichier `pipeline_plugins.json` : chemin,
+précédence, écritures concurrentes, lecture par le serveur autonome),
 `test_orchestrator_plugins.py`, `test_pipeline_plugins_e2e.py` et
 `test_shared_searxng.py`. Application :
 `libs/ktem/ktem_tests/test_brained_plugin_settings.py`,

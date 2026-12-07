@@ -1,12 +1,15 @@
-"""Accès unique de l'UI aux plugins de pipeline (couche d'import défensive).
+"""Accès unique de l'UI aux plugins de pipeline (pont direct et typé).
 
 L'interface Gradio ne connaît que ce module : les fonctions de **gestion**
 (activer, configurer, lire/écrire les fichiers, tester, versionner, importer,
-exporter) vivent dans ``brained_search.search_plugins`` et sont construites par
-le worker du socle. Chaque nom est résolu **à l'appel** : une API qui arrive
-après le démarrage de l'application est donc utilisée sans redémarrage, et une
-API encore absente produit un message explicite dans l'onglet au lieu de
-casser la construction de la page.
+exporter) vivent dans ``brained_search.search_plugins``, et les réglages
+persistés (allowlist, racine, état du tableau de bord) dans
+``ktem.brained_search_bridge``.
+
+Ce module est un **pont**, pas un résolveur : les fonctions du socle sont
+importées ici, une fois, sous leur nom public. Un décalage de version se voit
+donc au démarrage — un message explicite dit quelle fonction manque — au lieu
+de produire une cascade de formes d'appel décidées à l'exécution.
 
 Noms convenus :
 
@@ -26,8 +29,8 @@ Noms convenus :
 ``apply_plugin_settings``  rendre les réglages de l'onglet effectifs (socle)
 =======================  =================================================
 
-Les signatures exposées par **ce module** (les wrappers adaptent celles du
-socle, qui peuvent changer) ::
+Les signatures exposées par **ce module** ; le pont adapte celles du socle
+**une fois**, explicitement, à l'import :
 
     set_plugin_enabled(root, name, enabled)
     set_plugin_config(root, name, values)
@@ -42,53 +45,81 @@ socle, qui peuvent changer) ::
 
 Le socle rend ``test_plugin`` en ``name=``/``root=``, les **octets** de
 l'archive à l'export et lit les octets à l'import : ces trois écarts sont
-absorbés ici (écriture du ZIP sous ``saves/plugins/``, lecture du fichier
-uploadé, essai d'un plugin désactivé avec ``include_disabled=True``).
+absorbés ici, une fois (écriture du ZIP sous ``saves/plugins/``, lecture du
+fichier uploadé, essai d'un plugin désactivé avec ``include_disabled=True``).
 
-Les replis de ce module ne **chargent aucun code de plugin** : le rendu de la
-page se contente des métadonnées de ``describe_plugins``.
+Le pont ne **charge aucun code de plugin** : le rendu de la page se contente
+des métadonnées de ``describe_plugins``.
 """
 
 from __future__ import annotations
 
 import html
-import importlib
 import json
-import logging
-import os
 import re
 from pathlib import Path
 from typing import Any, Iterable, Optional
 from urllib.parse import parse_qsl, urlsplit
 
-from brained_search.config import _env_str
-from brained_search.search_plugins import (
-    DEFAULT_PLUGINS_DIR,
-    PIPELINE_PROFILES,
-    TARGETS,
-    USES,
-)
-from brained_search.search_plugins import create_snapshot as _create_snapshot
-from brained_search.search_plugins import describe_plugins as _describe_plugins
-from brained_search.search_plugins import plugins_root as _plugins_root
 
-try:  # constante publique du chargeur, avec repli si le module évolue
-    from brained_search.search_plugins.loader import PLUGINS_ENV
-except Exception:  # pragma: no cover - dépend du socle
-    PLUGINS_ENV = "BRAINED_PIPELINE_PLUGINS"
+class PluginApiUnavailable(RuntimeError):
+    """API de gestion des plugins incomplète (le socle ne fournit pas tout).
 
-#: Modules où le socle peut exposer la gestion ; le premier trouvé gagne.
-_API_MODULES = (
-    "brained_search.search_plugins",
-    "brained_search.search_plugins.management",
-    "brained_search.search_plugins.dashboard",
-    "brained_search.search_plugins.storage",
-    "brained_search.plugin_management",
-    "brained_search.plugin_tools",
-    # les réglages d'application (allowlist ordonnée, racine, effet immédiat
-    # sur les orchestrateurs et le MCP hébergé) vivent dans le pont ktem
-    "ktem.brained_search_bridge",
-)
+    Levée **à l'import de ce module** : un décalage de version se voit au
+    démarrage, avec le nom de la fonction manquante, plutôt que par une suite
+    de replis décidés à l'exécution.
+    """
+
+    def __init__(self, name: str, detail: str = ""):
+        message = (
+            f"L'API de gestion des plugins `{name}` est indisponible : "
+            "l'onglet Plugins ne peut pas être construit."
+        )
+        if detail:
+            message = f"{message} {detail}"
+        super().__init__(message)
+        self.name = name
+
+
+try:
+    from brained_search.search_plugins import (
+        DEFAULT_PLUGINS_DIR,
+        PIPELINE_PROFILES,
+        RESERVED_NAMES,
+        TARGETS,
+        USES,
+        activate_version as _activate_version,
+        create_plugin as _create_plugin,
+        create_snapshot as _create_snapshot,
+        create_url_plugin as _create_url_plugin,
+        describe_plugins as _describe_plugins,
+        export_plugin_archive as _export_plugin_archive,
+        import_plugin_archive as _import_plugin_archive,
+        parse_plugin_specs,
+        plugins_root as _plugins_root,
+        read_plugin_file as _read_plugin_file,
+        run_direct_plugin as _run_direct_plugin,
+        set_plugin_config as _set_plugin_config,
+        set_plugin_enabled as _set_plugin_enabled,
+        test_plugin as _test_plugin,
+        write_plugin_file as _write_plugin_file,
+    )
+    from ktem.brained_search_bridge import (
+        apply_plugin_settings as _apply_plugin_settings,
+        plugin_dashboard_state as _plugin_dashboard_state,
+        set_pipeline_plugin_allowlist as _set_pipeline_plugin_allowlist,
+        set_pipeline_plugins_root as _set_pipeline_plugins_root,
+    )
+except ImportError as exc:  # pragma: no cover - dépend des versions installées
+    raise PluginApiUnavailable(
+        getattr(exc, "name", "") or "socle",
+        detail=(
+            "Le pont importe l'API publique de `brained_search.search_plugins` "
+            "et les réglages de `ktem.brained_search_bridge` ; réinstallez les "
+            "deux paquets du dépôt (`libs/brained_search`, `libs/ktem`) au lieu "
+            f"de mélanger des versions. Détail : {type(exc).__name__}: {exc}"
+        ),
+    ) from exc
 
 #: Fichiers éditables dans l'onglet (le dernier est créé s'il manque).
 PLUGIN_FILES = ("plugin.py", "manifest.json", "config.toml", "README.md")
@@ -97,135 +128,72 @@ PLUGIN_FILES = ("plugin.py", "manifest.json", "config.toml", "README.md")
 MAX_OUTPUT_CHARS = 4000
 
 
-class PluginApiUnavailable(RuntimeError):
-    """API de gestion absente (le socle n'a pas encore livré cette fonction)."""
-
-    def __init__(self, name: str):
-        super().__init__(
-            f"L'API de gestion des plugins `{name}` n'est pas encore "
-            "disponible. L'interface reste utilisable ; les fichiers du plugin "
-            "peuvent toujours être modifiés à la main."
-        )
-        self.name = name
-
-
-logger = logging.getLogger(__name__)
-
-
-def _find(name: str):
-    """Fonction ``name`` dans le premier module du socle qui la fournit."""
-    for module_name in _API_MODULES:
-        try:
-            module = importlib.import_module(module_name)
-        except Exception:
-            logger.warning(
-                "Impossible de charger le module de plugins %s",
-                module_name,
-                exc_info=True,
-            )
-            continue
-        candidate = getattr(module, name, None)
-        if callable(candidate):
-            return candidate
-    return None
-
-
-def _require(name: str):
-    function = _find(name)
-    if function is None:
-        raise PluginApiUnavailable(name)
-    return function
-
-
 # ---------------------------------------------------------------------------
 # Racine, allowlist, état du tableau de bord
 # ---------------------------------------------------------------------------
 def plugins_root(root: str | Path | None = None) -> Path:
     """Racine résolue (argument, sinon ``BRAINED_PIPELINE_PLUGINS_DIR``)."""
-    function = _find("plugins_root")
-    return function(root) if function is not None else _plugins_root(root)
+    return _plugins_root(root)
 
 
 def describe_plugins(root: str | Path | None = None) -> list[dict[str, Any]]:
     """Métadonnées des plugins d'une racine, **sans charger leur code**."""
-    function = _find("describe_plugins")
-    return function(root) if function is not None else _describe_plugins(root)
+    return _describe_plugins(root)
 
 
 def _allowlist() -> list[str]:
-    """Allowlist effective : celle du socle, sinon ``BRAINED_PIPELINE_PLUGINS``."""
-    raw = (
-        os.getenv(PLUGINS_ENV)
-        or os.getenv("BRAINDED_PIPELINE_PLUGINS")
-        or _env_str("PIPELINE_PLUGINS", "")
-    )
-    return [item.strip() for item in raw.split(",") if item.strip()]
+    """Allowlist effective (``BRAINED_PIPELINE_PLUGINS``).
+
+    Même découpage que le chargeur (:func:`parse_plugin_specs`) : l'interface
+    ne peut pas inventer une liste différente de celle qui est appliquée.
+    """
+    return parse_plugin_specs(None)
 
 
-def _normalize_state(state: Any, root: str | Path | None) -> dict[str, Any]:
-    """Ramène un état de tableau de bord à la forme attendue par l'UI."""
-    if isinstance(state, list):
-        state = {"plugins": state}
-    if not isinstance(state, dict):
-        state = {}
+def _dashboard_state(state: Any, root: str | Path | None) -> dict[str, Any]:
+    """État de tableau de bord avec les clés garanties pour l'UI.
+
+    Le pont du socle rend déjà cette forme ; ce passage à zéro comble les
+    champs facultatifs (racine non résolue, listes absentes) pour que la page
+    n'ait jamais à tester un ``None``. Les autres clés du pont (``sources``,
+    ``persisted``, ``preview``…) sont conservées telles quelles : l'export JSON
+    de l'état les reprend.
+    """
+    state = state if isinstance(state, dict) else {}
+    result = dict(state)
     root_path = plugins_root(state.get("root") or root)
-    allowlist = state.get("allowlist")
-    if not isinstance(allowlist, (list, tuple)):
-        allowlist = _allowlist()
-    allowlist = [str(item) for item in allowlist]
-    valid = list(state.get("allowlist_valid") or [])
-    if not valid:
-        valid = list(allowlist)
-    valid_names = {str(item) for item in valid}
-    plugins = []
-    for plugin in state.get("plugins") or []:
-        if not isinstance(plugin, dict):
-            continue
-        entry = dict(plugin)
-        # le pont renvoie déjà ``allowed`` ; le repli le calcule pour que la
-        # colonne « dans la liste » reste juste sans API de tableau de bord
-        entry.setdefault("allowed", str(entry.get("name")) in valid_names)
-        plugins.append(entry)
-    errors = state.get("errors") or []
-    if not isinstance(errors, (list, tuple)):
-        errors = [str(errors)]
-    exists = state.get("exists", state.get("root_exists"))
-    return {
-        "root": str(root_path),
-        "exists": bool(root_path.is_dir() if exists is None else exists),
-        "allowlist": allowlist,
-        "plugins": plugins,
-        "errors": [str(item) for item in errors],
-        "mcp": str(state.get("mcp") or ""),
-        "allowlist_valid": [str(item) for item in valid],
-        "invalid": list(state.get("invalid") or []),
-    }
+    exists = state.get("root_exists", state.get("exists"))
+    allowlist = [str(item) for item in state.get("allowlist") or []]
+    result.update(
+        {
+            "root": str(root_path),
+            "exists": bool(root_path.is_dir() if exists is None else exists),
+            "allowlist": allowlist,
+            "allowlist_valid": [
+                str(item) for item in state.get("allowlist_valid") or allowlist
+            ],
+            "invalid": list(state.get("invalid") or []),
+            "plugins": [
+                dict(entry)
+                for entry in state.get("plugins") or []
+                if isinstance(entry, dict)
+            ],
+            "errors": [str(item) for item in state.get("errors") or []],
+            "mcp": str(state.get("mcp") or ""),
+        }
+    )
+    return result
 
 
 def plugin_dashboard_state(root: str | Path | None = None) -> dict[str, Any]:
     """État affichable : racine, allowlist effective et description des plugins.
 
-    Repli (API du socle absente) : ``describe_plugins`` + allowlist de
-    l'environnement. Aucun plugin n'est importé.
+    Racine, allowlist et persistance viennent du pont applicatif
+    (:func:`ktem.brained_search_bridge.plugin_dashboard_state`), qui lit
+    ``pipeline_plugins.json`` — le même fichier que le serveur MCP autonome.
+    Aucun code de plugin n'est importé.
     """
-    import inspect
-
-    function = _find("plugin_dashboard_state")
-    if function is not None:
-        parameters = inspect.signature(function).parameters
-        state = function(root) if parameters else function()
-        return _normalize_state(state, root)
-    root_path = plugins_root(root)
-    return _normalize_state(
-        {
-            "root": str(root_path),
-            "exists": root_path.is_dir(),
-            "allowlist": _allowlist(),
-            "plugins": describe_plugins(root_path),
-            "errors": [],
-        },
-        root,
-    )
+    return _dashboard_state(_plugin_dashboard_state(root), root)
 
 
 def safe_dashboard_state(root: str | Path | None = None) -> dict[str, Any]:
@@ -241,13 +209,16 @@ def safe_dashboard_state(root: str | Path | None = None) -> dict[str, Any]:
             root_text = str(plugins_root(root))
         except Exception:
             root_text = str(root or DEFAULT_PLUGINS_DIR)
-        return {
-            "root": root_text,
-            "exists": False,
-            "allowlist": _allowlist(),
-            "plugins": [],
-            "errors": [f"{type(exc).__name__}: {exc}"],
-        }
+        return _dashboard_state(
+            {
+                "root": root_text,
+                "root_exists": False,
+                "allowlist": _allowlist(),
+                "plugins": [],
+                "errors": [f"{type(exc).__name__}: {exc}"],
+            },
+            root,
+        )
 
 
 def export_state(root: str | Path | None = None) -> dict[str, Any]:
@@ -460,22 +431,26 @@ def save_download_page_url(raw: Any) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# Wrappers de gestion (résolus à l'appel : testables et remplaçables)
+# Ponts de gestion (signatures adaptées une fois, pas devinées à l'appel)
 # ---------------------------------------------------------------------------
 def set_plugin_enabled(root: str | Path, name: str, enabled: bool):
-    return _require("set_plugin_enabled")(root, name, bool(enabled))
+    """Bascule ``enabled`` dans ``config.toml`` (état décrit en retour)."""
+    return _set_plugin_enabled(root, name, bool(enabled))
 
 
 def set_plugin_config(root: str | Path, name: str, values: dict[str, Any]):
-    return _require("set_plugin_config")(root, name, values)
+    """Écrit les surcharges de ``config.toml`` sans rien perdre."""
+    return _set_plugin_config(root, name, values)
 
 
 def read_plugin_file(root: str | Path, name: str, filename: str) -> str:
-    return _require("read_plugin_file")(root, name, filename)
+    """Lit un fichier de travail autorisé (``PLUGIN_FILES``)."""
+    return _read_plugin_file(root, name, filename)
 
 
 def write_plugin_file(root: str | Path, name: str, filename: str, content: str):
-    return _require("write_plugin_file")(root, name, filename, content)
+    """Écrit un fichier de travail autorisé (``PLUGIN_FILES``)."""
+    return _write_plugin_file(root, name, filename, content)
 
 
 def test_plugin(
@@ -486,41 +461,35 @@ def test_plugin(
     languages: Iterable[str],
     services: Any = None,
 ):
-    """Exécute le plugin une fois, **désactivé compris**, sans l'activer."""
-    import inspect
+    """Exécute le plugin une fois, **désactivé compris**, sans l'activer.
 
-    function = _require("test_plugin")
-    sets = [list(item) for item in keyword_sets]
-    codes = list(languages)
-    parameters = inspect.signature(function).parameters
-    if "name" in parameters and "root" in parameters:
-        keywords = {
-            "name": name,
-            "root": root,
-            "brief": brief,
-            "keyword_sets": sets,
-            "languages": codes,
-            "include_disabled": True,
-        }
-        if services is not None and "services" in parameters:
-            keywords["services"] = services
-        return function(**keywords)
-    return function(root, name, brief, sets, codes)
-
-
-def create_snapshot(root: str | Path, name: str) -> Path:
-    function = _find("create_snapshot")
-    return (
-        function(root, name) if function is not None else _create_snapshot(root, name)
+    Seul écart avec le chemin de production : ``include_disabled=True``, pour
+    qu'un plugin créé (donc désactivé) reste testable depuis l'interface.
+    """
+    return _test_plugin(
+        name=name,
+        root=root,
+        brief=brief,
+        keyword_sets=[list(item) for item in keyword_sets],
+        languages=[str(code) for code in languages],
+        services=services,
+        include_disabled=True,
     )
 
 
+def create_snapshot(root: str | Path, name: str) -> Path:
+    """Fige les fichiers de travail dans ``versions/vNNNN``."""
+    return _create_snapshot(root, name)
+
+
 def activate_version(root: str | Path, name: str, version: Optional[str] = None):
-    return _require("activate_version")(root, name, version)
+    """Active un snapshot, ou revient aux fichiers de travail (``None``)."""
+    return _activate_version(root, name, version)
 
 
 def create_plugin(root: str | Path, name: str, target: str, uses: str):
-    return _require("create_plugin")(root, name, target, uses)
+    """Crée le squelette d'un plugin, **désactivé**."""
+    return _create_plugin(root, name, target, uses)
 
 
 def export_plugin_archive(root: str | Path, name: str) -> Path:
@@ -531,7 +500,7 @@ def export_plugin_archive(root: str | Path, name: str) -> Path:
     """
     from ktem import saves
 
-    payload = _require("export_plugin_archive")(root, name)
+    payload = _export_plugin_archive(root, name)
     if isinstance(payload, (bytes, bytearray)):
         directory = saves.saves_dir() / "plugins"
         directory.mkdir(parents=True, exist_ok=True)
@@ -546,42 +515,33 @@ def export_plugin_archive(root: str | Path, name: str) -> Path:
 def import_plugin_archive(
     root: str | Path, archive: str | Path, overwrite: bool = False
 ):
-    """Importe une archive ZIP **locale** (chemin uploadé), bornée par le socle."""
-    import inspect
-    from pathlib import Path as _Path
+    """Importe une archive ZIP **locale** (chemin uploadé), bornée par le socle.
 
-    function = _require("import_plugin_archive")
-    data = _Path(str(archive)).read_bytes()
-    parameters = inspect.signature(function).parameters
-    if "data" in parameters:
-        if "replace" in parameters:
-            return function(root, data, replace=bool(overwrite))
-        return function(root, data)
-    return function(root, archive, bool(overwrite))
+    Le socle lit des **octets** ; l'interface, elle, reçoit un chemin du
+    fichier téléversé : la lecture est faite ici, une fois.
+    """
+    data = Path(str(archive)).read_bytes()
+    return _import_plugin_archive(root, data, replace=bool(overwrite))
 
 
 def apply_plugin_settings(payload: dict[str, Any]):
-    return _require("apply_plugin_settings")(payload)
+    """Applique un formulaire de réglages (allowlist, racine, activations…)."""
+    return _apply_plugin_settings(payload)
 
 
 def set_pipeline_plugin_allowlist(names):
     """Allowlist persistée (pont ktem) : ``{"plugins", "path", "message"}``."""
-    return _require("set_pipeline_plugin_allowlist")(names)
+    return _set_pipeline_plugin_allowlist(names)
 
 
 def set_pipeline_plugins_root(path):
     """Racine persistée (pont ktem) : ``{"root", "path", "message"}``."""
-    return _require("set_pipeline_plugins_root")(path)
+    return _set_pipeline_plugins_root(path)
 
 
 def reserved_plugin_names() -> set[str]:
     """Noms refusés par le socle (cibles, réservés des fournisseurs)."""
-    try:
-        from brained_search.search_plugins.contract import RESERVED_NAMES
-
-        return {str(item).lower() for item in RESERVED_NAMES}
-    except Exception:
-        return {"output", "llm1", "llm2", "scraper"}
+    return {str(item).lower() for item in RESERVED_NAMES}
 
 
 def derive_url_plugin_name(
@@ -669,17 +629,18 @@ def url_security_warning(url: str) -> str:
 def restart_hosted_mcp(app) -> str:
     """Redémarre l'endpoint MCP hébergé et rend un statut **en français**.
 
-    Le serveur autonome (autre processus) n'est pas concerné. Sans
-    ``settings_state`` (page construite hors application), on ne tente rien et
-    on le dit. Le message du socle est traduit ici pour que la zone Plugins
-    reste entièrement française.
+    Le serveur autonome (autre processus) n'est pas concerné par ce
+    redémarrage : il lit le même ``pipeline_plugins.json``, mais seulement à
+    son démarrage. Sans ``settings_state`` (page construite hors application),
+    on ne tente rien et on le dit. Le message du socle est traduit ici pour que
+    la zone Plugins reste entièrement française.
     """
     if getattr(app, "settings_state", None) is None:
         return (
             "Redémarrage du serveur MCP hébergé indisponible ici : redémarrez "
             "l'application pour que `tools/list` reflète les outils des "
             "plugins. Le serveur MCP autonome (autre processus) n'est pas "
-            "modifié."
+            "redémarré ici : relancez-le."
         )
     try:
         from ktem.mcp.server import restart_mcp_server
@@ -690,7 +651,7 @@ def restart_hosted_mcp(app) -> str:
             f"Redémarrage du serveur MCP hébergé impossible ({exc}) : "
             "redémarrez l'application pour que `tools/list` reflète les outils "
             "des plugins. Le serveur MCP autonome (autre processus) n'est pas "
-            "modifié."
+            "redémarré ici : relancez-le."
         )
     lowered = raw.lower()
     if "restarted" in lowered:
@@ -734,22 +695,9 @@ def create_url_plugin(
     """Crée un plugin depuis une URL (page fixe ou modèle ``{query}``).
 
     Le plugin créé est **désactivé** : l'activer reste un geste explicite.
-    L'API du socle peut ne pas encore exister ; l'appelant affiche alors le
-    message de :class:`PluginApiUnavailable`.
+    Aucun appel réseau n'est fait à la création.
     """
-    import inspect
-
-    function = _require("create_url_plugin")
-    parameters = inspect.signature(function).parameters
-    if "title" in parameters:
-        try:
-            return function(root=root, name=name, url=url, title=title)
-        except TypeError:
-            return function(root, name, url, title)
-    try:
-        return function(root=root, name=name, url=url)
-    except TypeError:
-        return function(root, name, url)
+    return _create_url_plugin(root, name, url, title)
 
 
 def run_direct_plugin(
@@ -760,37 +708,16 @@ def run_direct_plugin(
 ):
     """Exécute un plugin pour une requête directe (hors recherche unifiée).
 
-    API socle attendue : ``run_direct_plugin(root, name, query)`` (ou
-    ``run_direct_plugin(name, root=…, query=…)``). Tant qu'elle n'existe pas,
-    repli sur ``call_plugin_tool(name, query, root=…)``, l'outil MCP équivalent
-    (même exécution bornée, même allowlist, même rapport JSON). Aucun mélange
-    avec la réponse : l'appelant affiche le résultat dans son propre bloc.
-    """
-    import inspect
+    Appelle :func:`brained_search.search_plugins.run_direct_plugin`, le même
+    chemin que l'outil MCP ``plugin_<nom>`` (mêmes bornes, même allowlist, même
+    rapport JSON) avec les services du pipeline (``searxng`` partagé,
+    ``fetch_url`` gardé). Aucun mélange avec la réponse : l'appelant affiche le
+    résultat dans son propre bloc.
 
-    function = _find("run_direct_plugin")
-    if function is None:
-        # Repli sur l'outil MCP équivalent du socle : même exécution bornée,
-        # même allowlist, même rapport JSON ; il n'exige que ``output``.
-        function = _find("call_plugin_tool")
-        if function is None:
-            raise PluginApiUnavailable("run_direct_plugin")
-        keywords = {"root": root}
-        if services is not None:
-            keywords["services"] = services
-        return function(name, query, **keywords)
-    parameters = inspect.signature(function).parameters
-    if "query" in parameters and "name" in parameters:
-        keywords = {"name": name, "query": query}
-        if "root" in parameters:
-            keywords["root"] = root
-        if services is not None and "services" in parameters:
-            keywords["services"] = services
-        try:
-            return function(**keywords)
-        except TypeError:
-            pass
-    return function(root, name, query)
+    Le plugin doit être installé, ``enabled`` et dans l'allowlist : hors de ces
+    conditions le socle rend ``{"ok": false, "errors": [...]}``, il ne lève pas.
+    """
+    return _run_direct_plugin(root, name, query, services=services)
 
 
 __all__ = [

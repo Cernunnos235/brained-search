@@ -112,6 +112,7 @@ from .scrape import scrape_urls as scrape_pages
 from .search_plugins.plugin_policy import (  # noqa: F401 - réexport public
     PLUGIN_TOOL_PREFIX,
 )
+from .search_plugins.settings import apply_settings_to_environment
 
 logger = logging.getLogger(__name__)
 
@@ -752,6 +753,13 @@ def create_server(
     sélection exige de reconstruire le serveur (restart de l'endpoint hébergé,
     relance du serveur autonome). :func:`plugin_tool_names` donne la liste
     courante pour l'affichage ou la reconstruction.
+
+    L'allowlist et la racine viennent de ``pipeline_plugins.json``, le même
+    fichier que celui écrit par l'application (:func:`brained_search.
+    search_plugins.settings.apply_settings_to_environment`) : un serveur
+    autonome n'a donc plus besoin d'une seconde configuration. Les variables
+    ``BRAINED_PIPELINE_PLUGINS`` et ``BRAINED_PIPELINE_PLUGINS_DIR``, si elles
+    sont posées, restent des surcharges de déploiement prioritaires.
     """
     try:
         from mcp.server.fastmcp import FastMCP
@@ -1576,6 +1584,18 @@ def create_server(
     # changer l'allowlist exige de reconstruire le serveur MCP (restart de
     # l'endpoint hébergé, relance du serveur autonome).
     # ------------------------------------------------------------------
+    # Allowlist et racine : même source de vérité que l'application
+    # ------------------------------------------------------------------
+    # ``pipeline_plugins.json`` (écrit par l'application) est la base ; les
+    # variables ``BRAINED_PIPELINE_PLUGINS`` / ``BRAINED_PIPELINE_PLUGINS_DIR``
+    # présentes dans l'environnement sont des surcharges de déploiement et
+    # gardent la priorité. L'appel est idempotent : dans l'application, le pont
+    # ktem a déjà appliqué le même fichier. Un fichier absent ne pose rien (le
+    # chargeur retombe alors sur ``./brained_plugins`` et une allowlist vide).
+    # ------------------------------------------------------------------
+    resolved = apply_settings_to_environment()
+    for message in resolved["errors"]:
+        logger.warning("réglages de plugins ignorés : %s", message)
     plugin_specs, plugin_errors = list_plugin_tools(
         reserved=frozenset(ALL_TOOLS) | frozenset(TOOL_ALIASES)
     )

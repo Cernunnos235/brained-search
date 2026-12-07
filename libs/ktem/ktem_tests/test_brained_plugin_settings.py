@@ -24,6 +24,7 @@ from brained_search.search_plugins import (
     create_snapshot,
     set_plugin_enabled,
 )
+from brained_search.search_plugins import settings as plugin_settings
 from ktem import brained_search_bridge as bridge
 from theflow.settings import settings as flowsettings
 
@@ -51,9 +52,10 @@ class PluginSettingsTestCase(unittest.TestCase):
         self.addCleanup(restore)
         for key in (bridge.PIPELINE_PLUGINS_ENV, bridge.PIPELINE_PLUGINS_DIR_ENV):
             os.environ.pop(key, None)
-        # Ce module a « posé » les valeurs : on repart d'un état vierge pour que
-        # les tests puissent simuler un redémarrage.
-        self._patch("_APPLIED_PLUGIN_ENV", {})
+        # Le suivi de ce qui a été posé dans l'environnement vit dans le module
+        # partagé (``pipeline_plugins.json``) : on repart d'un état vierge pour
+        # que les tests puissent simuler un redémarrage.
+        plugin_settings._APPLIED_ENV.clear()
         # Répertoire de données de l'application : le fichier de persistance y
         # va, jamais dans le vrai ktem_app_data du dépôt.
         self._patch_attr(flowsettings, "KH_APP_DATA_DIR", self.root)
@@ -107,17 +109,20 @@ class PluginSettingsTestCase(unittest.TestCase):
         """Oublie l'environnement appliqué, comme un nouveau processus."""
         os.environ.pop(bridge.PIPELINE_PLUGINS_ENV, None)
         os.environ.pop(bridge.PIPELINE_PLUGINS_DIR_ENV, None)
-        bridge._APPLIED_PLUGIN_ENV.clear()
+        plugin_settings._APPLIED_ENV.clear()
 
 
 class AllowlistPersistenceTests(PluginSettingsTestCase):
     def test_allowlist_is_written_to_file_and_environment(self):
-        result = bridge.set_pipeline_plugin_allowlist(["alpha", "mod:Cls"])
+        # Les entrées sont des noms de dossiers (``^[a-z0-9_]+$``) : la forme
+        # ``module:Classe`` a été retirée du chargeur, elle est donc refusée
+        # ici aussi (voir test_invalid_allowlist_is_refused_without_writing).
+        result = bridge.set_pipeline_plugin_allowlist(["alpha", "beta"])
 
-        self.assertEqual(result["plugins"], ["alpha", "mod:Cls"])
-        self.assertEqual(os.environ[bridge.PIPELINE_PLUGINS_ENV], "alpha,mod:Cls")
+        self.assertEqual(result["plugins"], ["alpha", "beta"])
+        self.assertEqual(os.environ[bridge.PIPELINE_PLUGINS_ENV], "alpha,beta")
         payload = json.loads(self.settings_file.read_text(encoding="utf-8"))
-        self.assertEqual(payload["plugins"], ["alpha", "mod:Cls"])
+        self.assertEqual(payload["plugins"], ["alpha", "beta"])
         self.clear.assert_called_once()
 
     def test_allowlist_survives_a_restart(self):
@@ -344,7 +349,7 @@ class FingerprintTests(PluginSettingsTestCase):
         self.plugins = self.root / "plugins"
         os.environ[bridge.PIPELINE_PLUGINS_DIR_ENV] = str(self.plugins)
         os.environ[bridge.PIPELINE_PLUGINS_ENV] = "demo"
-        bridge._APPLIED_PLUGIN_ENV.update(
+        plugin_settings._APPLIED_ENV.update(
             {
                 bridge.PIPELINE_PLUGINS_ENV: "demo",
                 bridge.PIPELINE_PLUGINS_DIR_ENV: str(self.plugins),

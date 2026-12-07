@@ -21,9 +21,8 @@ fournit seulement le chargement, la validation et les bornes de sécurité.
 
 Chargement — **explicite uniquement**, jamais de scan automatique
 -----------------------------------------------------------------
-``BRAINED_PIPELINE_PLUGINS`` est une liste séparée par des virgules. Chaque
-entrée est soit un **nom de dossier** sous la racine, soit
-``module:Classe`` (un module Python déjà installé). Si la variable est absente
+``BRAINED_PIPELINE_PLUGINS`` est une liste séparée par des virgules de noms
+de dossiers sous la racine. Si la variable est absente
 ou vide, ``load_plugins()`` retourne ``([], [])`` : aucun dossier n'est
 parcouru à l'aveugle.
 
@@ -67,7 +66,7 @@ En plus du contrat ``SearchPlugin``, ``load_plugins`` expose sur l'instance :
 ``profiles``, ``local``, ``weight`` (défaut 0.8), ``timeout_s`` (défaut
 ``None``), ``plugin_config`` (configuration normalisée, susceptible de
 contenir des valeurs sensibles) et ``manifest`` (métadonnées sûres). Pour une
-entrée ``module:Classe`` sans manifeste : tous les profils, ``local=False``,
+entrée sans manifeste : tous les profils, ``local=False``,
 ``plugin_config={}``, ``weight=0.8``, ``timeout_s=None`` et ``manifest={}``,
 sauf attributs explicitement définis par la classe.
 
@@ -131,11 +130,21 @@ renvoient que l'état décrit (aucune valeur de ``config.toml``) :
   mesure la durée et ne lève jamais ; ``services`` est vide par défaut, donc
   aucun réseau implicite.
 
-L'allowlist et la racine effectives, leur persistance et l'application
-immédiate (cache d'orchestrateurs, MCP hébergé) vivent côté application, dans
-``ktem.brained_search_bridge`` : ``plugin_dashboard_state``,
-``set_pipeline_plugin_allowlist``, ``set_pipeline_plugins_root``,
-``apply_saved_pipeline_plugins`` et ``apply_plugin_settings``.
+Allowlist et racine : une seule source de vérité
+------------------------------------------------
+L'allowlist et la racine sont persistées dans ``pipeline_plugins.json`` (sous
+le dossier de données de l'application). :mod:`settings` est le seul module qui
+connaît le chemin, la lecture, l'écriture atomique et la précédence
+« fichier < variables d'environnement » ; l'application et le serveur MCP
+autonome l'appellent tous les deux, donc ``list_plugin_tools`` et
+``load_plugins`` voient la même liste de plugins des deux côtés.
+
+L'état affichable et les gestes d'administration (écrire l'allowlist, choisir
+la racine, appliquer un formulaire, redémarrer l'endpoint MCP hébergé) restent
+côté application, dans ``ktem.brained_search_bridge`` :
+``plugin_dashboard_state``, ``set_pipeline_plugin_allowlist``,
+``set_pipeline_plugins_root``, ``apply_saved_pipeline_plugins`` et
+``apply_plugin_settings``.
 
 Organisation du paquet
 -----------------------
@@ -144,7 +153,10 @@ Organisation du paquet
 - :mod:`storage` : manifestes, ``config.toml``, confinement des chemins,
   snapshots, fichiers, archives — donc aucune exécution de code de plugin ;
 - :mod:`loader` : allowlist, import, instanciation, application du manifeste,
-  essai d'un plugin (``test_plugin``).
+  essai d'un plugin (``test_plugin``) ;
+- :mod:`settings` : ``pipeline_plugins.json`` — chemin, lecture, écriture
+  atomique et application à l'environnement (source de vérité partagée avec le
+  serveur MCP autonome).
 
 Ce paquet est distinct de :mod:`brained_search.provider_plugins`. L'API
 publique est réexportée ici : ``from .search_plugins import ...`` continue de
@@ -189,8 +201,22 @@ from .loader import (
     load_plugin,
     load_plugins,
     parse_plugin_specs,
+    run_plugin_once,
     test_plugin,
     validate_plugin_specs,
+)
+from .settings import (
+    ALLOWLIST_ENV,
+    CONFIG_ENV,
+    DEFAULT_APP_DATA_DIR,
+    ROOT_ENV,
+    SETTINGS_FILE_NAME,
+    apply_settings_to_environment,
+    environment_source,
+    load_settings,
+    save_settings,
+    set_environment_value,
+    settings_path,
 )
 from .storage import (
     DEFAULT_PLUGINS_DIR,
@@ -260,6 +286,9 @@ def run_direct_plugin(
 
 
 __all__ = [
+    "ALLOWLIST_ENV",
+    "CONFIG_ENV",
+    "DEFAULT_APP_DATA_DIR",
     "DEFAULT_PLUGIN_LOCAL",
     "DEFAULT_PLUGIN_WEIGHT",
     "DEFAULT_PLUGINS_DIR",
@@ -278,6 +307,8 @@ __all__ = [
     "PLUGIN_FILES",
     "PROFILE_ALIASES",
     "RESERVED_NAMES",
+    "ROOT_ENV",
+    "SETTINGS_FILE_NAME",
     "TARGETS",
     "USES",
     "PluginContext",
@@ -292,26 +323,33 @@ __all__ = [
     "URL_PLUGIN_TEMPLATE",
     "URL_TEMPLATE_MARKER",
     "activate_version",
+    "apply_settings_to_environment",
     "create_plugin",
     "create_snapshot",
     "create_url_plugin",
     "delete_snapshot",
     "describe_plugin",
+    "environment_source",
     "describe_plugins",
     "export_plugin_archive",
     "import_plugin_archive",
     "is_private_or_local_url",
     "load_plugin",
+    "load_settings",
     "load_plugins",
     "parse_plugin_specs",
     "plugins_root",
     "read_plugin_file",
     "remove_plugin",
+    "save_settings",
+    "set_environment_value",
     "set_plugin_config",
     "set_plugin_enabled",
+    "settings_path",
     "test_plugin",
     "truncate_output",
     "run_direct_plugin",
+    "run_plugin_once",
     "validate_page_url",
     "validate_plugin_specs",
     "write_plugin_file",

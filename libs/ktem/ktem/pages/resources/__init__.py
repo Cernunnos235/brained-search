@@ -141,16 +141,23 @@ class ResourcesTab(BasePage):
                     lines=1,
                 )
         gr.Markdown(
-            "### Additional search provider plugins\n"
-            "Optional: install trusted Python packages exposing providers in "
-            "the `brained_search.providers` entry-point group, then enter "
-            "provider names per category below. These providers run in addition "
-            "to SearXNG/LangSearch. Empty means no additional provider."
+            "### Search providers (installed packages)\n"
+            "Optional: install trusted Python packages that expose providers "
+            "in the `brained_search.providers` entry-point group, then enter "
+            "provider names per category below. A **provider** answers with "
+            "Web results, like SearXNG or LangSearch, and runs in addition to "
+            "them. Empty means no additional provider.\n\n"
+            "**Not the same thing as a pipeline plugin** (tab *Plugins*): a "
+            "provider is a package you `pip install` and route to a category; "
+            "a pipeline plugin is a versioned folder (`plugin.py`, "
+            "`manifest.json`, `config.toml`) that runs one step of the "
+            "pipeline (`llm2`, `scraper`, `llm1`, `output`). Neither replaces "
+            "the other."
         )
         self.category_plugins = {}
         for category in SEARCH_CATEGORIES:
             self.category_plugins[category] = gr.Textbox(
-                label=f"{CATEGORY_LABELS.get(category, category)} provider plugins",
+                label=f"{CATEGORY_LABELS.get(category, category)} search providers",
                 value=", ".join(category_settings["providers"].get(category, [])),
                 placeholder="my_api_provider",
             )
@@ -210,7 +217,15 @@ class ResourcesTab(BasePage):
             "recherche (cible `llm2`, `scraper`, `llm1` ou `output`). Il "
             "**n'est pas isolé** : n'activez que du code de confiance. Cet "
             "onglet n'importe aucun code de plugin au chargement ; la vue "
-            "d'ensemble ne lit que les manifestes."
+            "d'ensemble ne lit que les manifestes.\n\n"
+            "À ne pas confondre avec les **fournisseurs de recherche** "
+            "(paquets installés, groupes d'entry points "
+            "`brained_search.providers`), qui rendent des résultats web et se "
+            "règlent dans l'onglet *Categories* : un plugin de pipeline est "
+            "un dossier versionné (`plugin.py`, `manifest.json`, "
+            "`config.toml`) qui exécute une étape de la recherche. Les deux "
+            "mécanismes ont des cycles de vie différents et ne se remplacent "
+            "pas."
         )
         state = plugins_api.safe_dashboard_state()
         first_plugin = state["plugins"][0] if state["plugins"] else {}
@@ -242,8 +257,10 @@ class ResourcesTab(BasePage):
             value=", ".join(state["allowlist"]),
             interactive=False,
             info=(
-                "Lue depuis la configuration persistée ou "
-                "BRAINED_PIPELINE_PLUGINS. « Activer » ajoute le plugin à "
+                "Lue depuis pipeline_plugins.json (défaut "
+                "`<KH_APP_DATA_DIR>/pipeline_plugins.json`) ou, si elle est "
+                "définie, de BRAINED_PIPELINE_PLUGINS. Ce même fichier est lu "
+                "par le serveur MCP autonome. « Activer » ajoute le plugin à "
                 "cette liste ; un plugin absent de la liste n'est pas exécuté."
             ),
         )

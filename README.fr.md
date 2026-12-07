@@ -528,6 +528,21 @@ fichiers), LLMs, Embeddings, Rerankings (avec `Set default` pour changer de
 modèle), MCP Servers (serveurs MCP sortants utilisables par le chat), **MCP tools** (cases à cocher qui sélectionnent les outils exposés par
 l'endpoint intégré ; l'application du choix le relance à chaud).
 
+Deux mécanismes d'extension, distincts et non interchangeables :
+
+- **fournisseurs de recherche** (onglet _Categories_) : paquets Python
+  installés qui déclarent une entrée dans le groupe d'entry points
+  `brained_search.providers`. Ils répondent des résultats web, comme SearXNG, et
+  se désactivent en retirant leur nom de la catégorie ;
+- **plugins de pipeline** (onglet _Plugins_, onglet _Unified search_) : dossiers
+  versionnés (`plugin.py`, `manifest.json`, `config.toml`, snapshots
+  `versions/vNNNN`) qui exécutent **une étape** de la recherche (`llm2`,
+  `scraper`, `llm1`, `output`). Ils s'activent par `enabled = true` **et** par
+  présence dans la liste d'autorisation ordonnée, persistée dans
+  `<KH_APP_DATA_DIR>/pipeline_plugins.json` — le même fichier que lit le serveur
+  MCP autonome (`BRAINED_PIPELINE_PLUGINS` n'est qu'une surcharge de
+  déploiement). Contrat complet : [plugins-api.md](plugins-api.md).
+
 **Settings** — pipeline de raisonnement (QA simple, décomposition de question,
 ReAct, ReWOO), langue, longueur de contexte maximale.
 

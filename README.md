@@ -656,10 +656,19 @@ attribute in the tailnet ACLs. The token and OAuth remain the only barrier.
 
 ## Pipeline plugins
 
-Plugins add optional **steps** to the search pipeline (target `llm2`,
-`scraper`, `llm1` or `output`). They never replace a Web provider, and they run
-as **trusted Python code**: there is no sandbox and no signature — only enable
-code you have read.
+Two different extension mechanisms live in this repository, with different
+lifecycles — neither replaces the other:
+
+| | **search provider** | **pipeline plugin** |
+| --- | --- | --- |
+| what it is | a `pip install`ed package declaring an entry point in `brained_search.providers` | a versioned folder (`plugin.py`, `manifest.json`, `config.toml`) under the plugins root |
+| what it returns | Web results, like SearXNG or LangSearch | one pipeline step: `hits` (`llm2`, `scraper`), `passages`/`documents` (`llm1`), `data` (`output`) |
+| where you configure it | `Resources → Categories` (per application category) | `Resources → Plugins` (install, activate, allow) |
+| disable it by | removing the name from the category | `enabled = false` and/or removing it from the allowlist |
+
+**Pipeline plugins** add optional **steps** to the search pipeline. They run as
+**trusted Python code**: there is no sandbox and no signature — only enable code
+you have read.
 
 A plugin lives in the plugins folder (`BRAINED_PIPELINE_PLUGINS_DIR`, default
 `./brained_plugins`): `manifest.json`, `plugin.py`, `config.toml`, optional
@@ -668,8 +677,10 @@ A plugin lives in the plugins folder (`BRAINED_PIPELINE_PLUGINS_DIR`, default
 1. **installed** — the folder exists (copy, ZIP import, skeleton, or created
    from a URL); an installed plugin never runs;
 2. **active** — `enabled = true` in its `config.toml`;
-3. **allowed** — listed in the ordered allowlist (`BRAINED_PIPELINE_PLUGINS`,
-   or the persisted `<KH_APP_DATA_DIR>/pipeline_plugins.json`).
+3. **allowed** — listed in the ordered allowlist, persisted in
+   `<KH_APP_DATA_DIR>/pipeline_plugins.json`: the app **and** the standalone MCP
+   server read that file, and `BRAINED_PIPELINE_PLUGINS` is only a deployment
+   override (a variable set in the environment, even empty, wins).
 
 `Resources → Plugins` shows the overview and does the gestures: **Activate**
 (writes `enabled` **and** adds to the allowlist after a trust checkbox),
@@ -693,7 +704,8 @@ in _Unified search_, and an MCP tool **`plugin_<name>`** (`query` required,
 used by the _Interroger un plugin directement_ accordion. The tool list is frozen when the MCP server
 is built: activating a plugin, changing the allowlist or the MCP selection
 (`mcp_tools.json`) requires restarting the hosted endpoint (the Activate button
-does it) or the standalone server.
+does it) or the standalone server — which reads `pipeline_plugins.json` at
+startup, so the same allowlist applies to both.
 
 Contract, management API, archive security and limits:
 [`plugins-api.md`](plugins-api.md). A ready-to-copy example, disabled by

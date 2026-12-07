@@ -37,7 +37,6 @@ import asyncio
 import logging
 import re
 import time
-import weakref
 from typing import Any, Iterable, Optional
 
 from .fetch_service import complete_plugin_services
@@ -45,21 +44,23 @@ from .search_plugins import (
     describe_plugins,
     load_plugin,
     parse_plugin_specs,
-    test_plugin,
+    run_plugin_once,
     validate_plugin_specs,
 )
-from .search_plugins.plugin_policy import PLUGIN_TOOL_PREFIX, clamp_timeout
+from .search_plugins.plugin_policy import (
+    DEFAULT_PLUGIN_TIMEOUT_S,
+    MAX_CONCURRENT_PLUGIN_CALLS,
+    MAX_PLUGIN_TOOL_TIMEOUT_S,
+    PLUGIN_TOOL_PREFIX,
+    clamp_timeout,
+)
 
 logger = logging.getLogger(__name__)
 
 #: ``PLUGIN_TOOL_PREFIX`` reste réexporté depuis ce module pour compatibilité.
-#: Délai maximal d'un appel d'outil de plugin (secondes), quel que soit le
-#: délai déclaré par le plugin (celui du runtime est plafonné à 60 s).
-MAX_PLUGIN_TOOL_TIMEOUT_S = 30.0
-#: Délai utilisé quand le plugin n'en déclare aucun (comme le runtime).
-DEFAULT_PLUGIN_TOOL_TIMEOUT_S = 10.0
-#: Nombre d'appels d'outils de plugin simultanés (borne dure de concurrence).
-MAX_CONCURRENT_PLUGIN_TOOL_CALLS = 2
+#: Alias historiques des constantes partagées par toutes les voies plugin.
+DEFAULT_PLUGIN_TOOL_TIMEOUT_S = DEFAULT_PLUGIN_TIMEOUT_S
+MAX_CONCURRENT_PLUGIN_TOOL_CALLS = MAX_CONCURRENT_PLUGIN_CALLS
 #: Longueur maximale de la description d'un outil.
 MAX_TOOL_DESCRIPTION_CHARS = 300
 
@@ -95,23 +96,6 @@ PLUGIN_TOOL_INPUT_SCHEMA: dict[str, Any] = {
     "required": ["query"],
     "additionalProperties": False,
 }
-
-#: Sémaphores de concurrence, un par boucle d'événements (les boucles sont des
-#: clés faibles : rien ne survit à un redémarrage du serveur).
-_GATES: "weakref.WeakKeyDictionary[Any, asyncio.Semaphore]" = (
-    weakref.WeakKeyDictionary()
-)
-
-
-def _gate() -> asyncio.Semaphore:
-    """Sémaphore de concurrence de la boucle courante (créé à la demande)."""
-    loop = asyncio.get_running_loop()
-    semaphore = _GATES.get(loop)
-    if semaphore is None:
-        semaphore = asyncio.Semaphore(MAX_CONCURRENT_PLUGIN_TOOL_CALLS)
-        _GATES[loop] = semaphore
-    return semaphore
-
 
 def plugin_tool_name(name: str) -> str:
     """Nom d'outil MCP stable d'un plugin (``plugin_<name>``)."""
@@ -185,8 +169,7 @@ def list_plugin_tools(
     for name in valid:
         entry = by_name.get(name)
         if entry is None:
-            # Entrée ``module:Classe`` : pas de dossier, donc pas d'outil (un
-            # plugin ``output`` exposé par MCP doit être un dossier versionné).
+            # Aucun outil MCP n'est exposé pour une allowlist invalide.
             continue
         if entry.get("target") != "output":
             continue  # seuls les plugins de sortie directe deviennent des outils
@@ -304,12 +287,17 @@ def call_plugin_tool(
         )
     sets = keyword_sets if keyword_sets else [[str(query or "")]]
     try:
-        report = test_plugin(
+        report = run_plugin_once(
             plugin=plugin,
             brief=str(query or ""),
             keyword_sets=sets,
             languages=list(lang or []),
-            timeout_s=timeout_s,
+            timeout_s=clamp_timeout(
+                timeout_s,
+                DEFAULT_PLUGIN_TIMEOUT_S,
+                MAX_PLUGIN_TOOL_TIMEOUT_S,
+            ),
+            include_disabled=False,
         )
     except Exception as exc:  # pragma: no cover - test_plugin ne lève pas
         return _error_result(
@@ -352,29 +340,28 @@ async def call_plugin_tool_async(
     budget = clamp_timeout(
         timeout_s, DEFAULT_PLUGIN_TOOL_TIMEOUT_S, MAX_PLUGIN_TOOL_TIMEOUT_S
     )
-    async with _gate():
-        try:
-            return await asyncio.wait_for(
-                asyncio.to_thread(
-                    call_plugin_tool,
-                    plugin_name,
-                    query,
-                    keyword_sets=keyword_sets,
-                    lang=lang,
-                    root=root,
-                    services=services,
-                    timeout_s=budget,
-                ),
-                timeout=budget + 2.0,
-            )
-        except asyncio.TimeoutError:
-            return _error_result(
-                plugin_name, [f"délai dépassé ({budget:g} s)"], started
-            )
-        except Exception as exc:  # pragma: no cover - filet ultime
-            return _error_result(
-                plugin_name, [f"appel impossible ({type(exc).__name__})"], started
-            )
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(
+                call_plugin_tool,
+                plugin_name,
+                query,
+                keyword_sets=keyword_sets,
+                lang=lang,
+                root=root,
+                services=services,
+                timeout_s=budget,
+            ),
+            timeout=budget + 2.0,
+        )
+    except asyncio.TimeoutError:
+        return _error_result(
+            plugin_name, [f"délai dépassé ({budget:g} s)"], started
+        )
+    except Exception as exc:  # pragma: no cover - filet ultime
+        return _error_result(
+            plugin_name, [f"appel impossible ({type(exc).__name__})"], started
+        )
 
 
 def run_direct_plugin(
@@ -402,7 +389,8 @@ def run_direct_plugin(
     recherche Web n'est lancée, et le retour ne contient ni configuration ni
     secret : ``{"ok", "plugin", "target", "output", "errors", "duration_ms"}``.
 
-    ``languages`` est l'alias de ``lang`` (nom du champ côté MCP).
+    ``languages`` est l'alias de ``lang`` (nom du champ côté MCP). Un timeout
+    abandonne l'attente, sans tuer le thread Python sous-jacent.
     """
     return call_plugin_tool(
         name,

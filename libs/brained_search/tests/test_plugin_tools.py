@@ -293,7 +293,7 @@ class ListingTests(PluginToolsTestCase):
         self.assertEqual([spec["tool"] for spec in specs], ["plugin_actif"])
         self.assertTrue(errors)
 
-        specs, _ = tools.list_plugin_tools(specs="pkg.module:Plugin")
+        specs, _ = tools.list_plugin_tools(specs="pkg_module_plugin")
         self.assertEqual(specs, [])
 
     def test_input_schema_is_documented(self):

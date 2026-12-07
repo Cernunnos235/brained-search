@@ -11,6 +11,12 @@ argument, and returns a ``SearchProvider``. Providers declare ``categories`` to
 indicate their defaults (usually ``("general",)``). An administrator can route
 them to specific application categories in Resources > Categories.
 
+A provider is **not** a pipeline plugin (``brained_search.search_plugins``): a
+provider answers with Web results in place of SearXNG, while a pipeline plugin
+is a versioned folder that runs one step of the pipeline. The two mechanisms
+have different lifecycles (installed package vs. versioned directory) and are
+deliberately kept apart.
+
 Loading Python plugins executes third-party code: install only trusted packages.
 No remote search result is treated as a provider registration or instruction.
 """
