@@ -691,7 +691,10 @@ class PluginRuntime:
         le scraping, ``html_to_passages``) : un plugin ne décide pas de la
         granularité finale. Les identifiants ``x…`` viennent d'un compteur
         global à la recherche : un plugin ne peut donc pas écraser les
-        passages d'un autre, ni les ``p…``/``w…`` du pipeline.
+        passages d'un autre, ni les ``p…``/``w…`` du pipeline. La ``date``
+        d'un passage fourni (publication de la source) est conservée : c'est
+        un indice de fraîcheur pour sum_LLM, omis quand le plugin ne la connaît
+        pas.
         """
         passages: list[Passage] = []
         for name, output, _weight in batch.with_target("llm1"):
@@ -706,6 +709,7 @@ class PluginRuntime:
                         source=item.source,
                         url=item.url,
                         title=item.title,
+                        date=item.date,
                         score=0.0,
                         metadata={"plugin": name},
                     )

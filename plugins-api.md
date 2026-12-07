@@ -299,6 +299,40 @@ dictionnaire borné `{url, title, text, date, passages: [{text, url, title, date
 temps restant de la recherche. Le plugin attend la fin et ne reçoit jamais
 d'objet non sérialisable.
 
+### Le service `parallel_search` (`brained_search.parallel_service`)
+
+```python
+await services.parallel_search(objective, keyword_sets, timeout_s=None, max_results=None)
+# -> [{url, title, date, text}, ...]   lève ParallelSearchError(code, message)
+# codes : rate_limited | timeout | mcp_error | bad_response
+```
+
+Seconde et dernière voie réseau des plugins : **un** appel `web_search` au
+serveur MCP public de Parallel (`https://mcp.parallel.ai/mcp`, sans clé ni
+inscription), l'endpoint étant figé côté serveur — un plugin ne choisit ni
+l'hôte ni l'outil (`web_search` seul, pas de `web_fetch`). Les ensembles de
+mots-clés deviennent des requêtes de 3 à 6 mots (≤ 6 requêtes, dédoublonnées) ;
+une liste vide d'ensembles ne déclenche **aucun appel** et rend `[]`. La
+réponse est validée champ par champ : URL http(s) obligatoire (sinon l'entrée
+est écartée), ≤ 3 extraits par résultat, `max_results` entrées (défaut 10,
+plafond 50), extrait ≤ 4 000 caractères, réponse brute ≤ 500 000 caractères ;
+déduplication interne par (URL, extrait). Les dates `publish_date` sont
+normalisées en `YYYY-MM-DD` — absentes ou invalides, elles valent `None`,
+jamais inventées. Sur 429, délai, erreur MCP ou réponse mal formée :
+`ParallelSearchError` borne et codée, **une seule tentative** (aucune relance,
+aucun traitement de `Retry-After`) ; le runtime la rapporte dans
+`partial_errors` (stage `plugin:<nom>`) et la recherche continue. Délai :
+`timeout_s` (défaut 10 s, plafond 30 s), en pratique `ctx.timeout_s`.
+
+Deux plugins livrés dans `examples/brained_plugins` l'utilisent, à profils
+disjoints pour qu'une recherche n'appelle Parallel qu'une fois :
+`parallel_search` (cible `llm1`, profil `balanced` — extraits versés au corpus
+de sum_LLM, fusionnés et dédoublonnés avec le Web) et `parallel_fast` (cible
+`output`, profil `fast` — bloc `plugin_results["parallel_fast"]` ajouté **à
+côté** de la réponse de `fast_search`, hors plafond de passages et hors
+reranking). Tous deux sont livrés désactivés : copie dans la racine des
+plugins puis `enabled = true` dans `config.toml` et allowlist.
+
 ## 8. Outils MCP dynamiques : un outil par plugin `output`
 
 ```python
@@ -497,7 +531,9 @@ Socle : `libs/brained_search/tests/test_search_plugins.py`,
 `test_plugin_management.py`, `test_plugin_runtime.py`, `test_plugin_tools.py`,
 `test_plugin_settings.py` (fichier `pipeline_plugins.json` : chemin,
 précédence, écritures concurrentes, lecture par le serveur autonome),
-`test_orchestrator_plugins.py`, `test_pipeline_plugins_e2e.py` et
+`test_orchestrator_plugins.py`, `test_pipeline_plugins_e2e.py`,
+`test_parallel.py` (service Parallel, plugins livrés, routage fast/balanced,
+date dans le bloc sum_LLM) et
 `test_shared_searxng.py`. Application :
 `libs/ktem/ktem_tests/test_brained_plugin_settings.py`,
 `test_mcp_plugin_selection.py`, `test_resources_plugins_zone.py`,

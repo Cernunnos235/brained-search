@@ -1,0 +1,7 @@
+# Plugin livré DÉSACTIVÉ : copiez ce dossier dans ./brained_plugins puis
+# passez enabled à true pour l'utiliser.
+enabled = false
+max_results = 10
+# Délai du plugin (secondes) : le runtime le borne aussi par le temps restant
+# de la recherche. 15 s couvrent le handshake MCP et un web_search lent.
+timeout_s = 15.0

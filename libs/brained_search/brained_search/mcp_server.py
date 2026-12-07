@@ -1168,7 +1168,8 @@ def create_server(
             max_urls: max scraped pages (default 8).
             deadline_s: optional total deadline in seconds.
 
-        Returns: search_id, raw answer, passages, partial_errors, trace.
+        Returns: search_id, raw answer, passages, partial_errors, trace,
+        plugin_results (separate output-plugin blocks, never merged).
         """
         arguments = locals()
         # pas de variantes de requêtes dans cet outil (paramètre retiré, comme
