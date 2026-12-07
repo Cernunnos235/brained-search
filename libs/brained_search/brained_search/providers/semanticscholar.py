@@ -208,9 +208,9 @@ class SemanticScholarProvider(SearchProvider):
         self._cooldown_s = (
             float(cooldown_s) if cooldown_s is not None else float(DEFAULT_COOLDOWN_S)
         )
-        self._clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = (
-            weakref.WeakKeyDictionary()
-        )
+        self._clients: (
+            "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]"
+        ) = weakref.WeakKeyDictionary()
 
     def _client(self) -> httpx.AsyncClient:
         loop = asyncio.get_running_loop()
@@ -285,7 +285,8 @@ class SemanticScholarProvider(SearchProvider):
                 if resp.status_code >= 400:
                     # 400/401/403 : rejouer la même requête ne changerait rien
                     raise RuntimeError(
-                        f"Semantic Scholar HTTP {resp.status_code}: {_error_detail(resp)}"
+                        f"Semantic Scholar HTTP {resp.status_code}: "
+                        f"{_error_detail(resp)}"
                     )
                 return resp.json() if resp.content else {}
             except (httpx.TransportError, httpx.HTTPStatusError) as e:

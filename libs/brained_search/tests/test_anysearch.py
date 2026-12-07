@@ -207,7 +207,10 @@ class AnySearchSearchTests(unittest.IsolatedAsyncioTestCase):
             _envelope(
                 [],
                 code=-1,
-                message="Missing required params for tag 'cybersecurity.threat_intel': target.",
+                message=(
+                    "Missing required params for tag "
+                    "'cybersecurity.threat_intel': target."
+                ),
                 error_code="MISSING_REQUIRED_PARAMS",
             ),
             _envelope([_result()]),

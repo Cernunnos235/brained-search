@@ -1,4 +1,7 @@
-"""Tests des tableaux de Resources : colonne ``provider`` (LLM, embeddings, rerankings)."""
+"""Tests des tableaux de Resources : colonne ``provider``.
+
+Couvre les LLM, les embeddings et les rerankings.
+"""
 
 import gradio as gr
 from ktem.embeddings import ui as embedding_ui

@@ -62,7 +62,8 @@ from brained_search.providers.base import SearchHit  # noqa: E402
 from brained_search.providers.searxng import (  # noqa: E402
     MAX_LANGUAGES as searxng_max_languages,
 )
-from brained_search.providers.searxng import STANDARD_CATEGORIES, SearXNGProvider
+from brained_search.providers.searxng import STANDARD_CATEGORIES  # noqa: E402
+from brained_search.providers.searxng import SearXNGProvider  # noqa: E402
 
 
 def _request(**options) -> SearchRequest:
@@ -500,7 +501,10 @@ class FusionTests(unittest.TestCase):
         self.assertEqual(ranking_key("https://a.example/a"), "https://a.example/a")
 
     def test_near_duplicates_are_dropped(self):
-        base = "le rag hybride combine bm25 et recherche vectorielle pour classer les passages"
+        base = (
+            "le rag hybride combine bm25 et recherche vectorielle "
+            "pour classer les passages"
+        )
         items = [
             Passage(id="w1", kind="web", text=base, source="https://a"),
             Passage(id="w2", kind="web", text=base + " copie", source="https://b"),
@@ -576,7 +580,10 @@ class FusionTests(unittest.TestCase):
 
 class LLM2Tests(unittest.TestCase):
     def test_parse_accepts_markdown_fences(self):
-        raw = '```json\n{"selected": [{"url": "https://a/1", "reason": "ok"}], "rejected": []}\n```'
+        raw = (
+            '```json\n{"selected": [{"url": "https://a/1", "reason": "ok"}], '
+            '"rejected": []}\n```'
+        )
         sel = parse_llm2_json(raw, 3)
         self.assertIsNotNone(sel)
         self.assertEqual(sel.selected[0]["url"], "https://a/1")
@@ -805,7 +812,9 @@ class SearXNGTests(unittest.TestCase):
         self.assertEqual(self.provider._fetch.await_count, 1)
 
     def test_empty_results_are_cached_briefly(self):
-        self.provider._fetch = mock.AsyncMock(return_value=([], []))  # type: ignore[method-assign]
+        self.provider._fetch = mock.AsyncMock(  # type: ignore[method-assign]
+            return_value=([], [])
+        )
         asyncio.run(self.provider.search("sujet pointu", lang=["fr"]))
         asyncio.run(self.provider.search("sujet pointu", lang=["fr"]))
         self.assertEqual(self.provider._fetch.await_count, 1)
@@ -957,7 +966,9 @@ class SearXNGTests(unittest.TestCase):
 
     def test_unreadable_config_keeps_the_requested_engines(self):
         """/config injoignable : sans liste de référence, on transmet tel quel."""
-        self.provider.fetch_engines = mock.AsyncMock(return_value={})  # type: ignore[method-assign]
+        self.provider.fetch_engines = mock.AsyncMock(  # type: ignore[method-assign]
+            return_value={}
+        )
         asyncio.run(
             self.provider.search("rag", lang=["fr"], engines=["bing"], use_cache=False)
         )
@@ -1282,7 +1293,7 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(orchestrator.last_trace, result.trace)
 
     async def test_failed_pages_are_replaced_by_reserve_urls(self):
-        """Régression : deux pages en échec rendaient 2 pages au lieu des 4 demandées."""
+        """Régression : deux pages en échec rendaient 2 pages au lieu de 4."""
         urls = [f"https://site{i}.example/page" for i in range(1, 10)]
 
         class _ManyProvider:
@@ -1508,7 +1519,7 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("hybrid retrieval", provider.calls)
 
     async def test_second_pass_does_not_replay_query_variants(self):
-        """Le second tour met ``query_variants=0`` : il ne doit plus générer de variantes.
+        """Le second tour met ``query_variants=0`` : plus aucune variante.
 
         Les réglages effectifs étaient calculés une seule fois, pour la requête
         d'origine ; ``_run_web`` relisait donc l'ancien ``query_variants`` et
@@ -1696,18 +1707,24 @@ class StrictModeTests(unittest.IsolatedAsyncioTestCase):
                 return list(hits)
 
         passage_text = "le RAG hybride combine BM25 et une recherche dense"
-        llm1 = lambda p: json.dumps(
-            {
-                "answer": (
-                    "Le RAG hybride combine BM25 et une recherche dense [w1]. "
-                    "Une affirmation inventée sans source."
-                ),
-                "claims": [
-                    {"text": "le RAG hybride combine BM25", "evidence": ["w1"]},
-                    {"text": "affirmation inventée sans source", "evidence": ["w1"]},
-                ],
-            }
-        )
+
+        def llm1(p):
+            return json.dumps(
+                {
+                    "answer": (
+                        "Le RAG hybride combine BM25 et une recherche dense [w1]. "
+                        "Une affirmation inventée sans source."
+                    ),
+                    "claims": [
+                        {"text": "le RAG hybride combine BM25", "evidence": ["w1"]},
+                        {
+                            "text": "affirmation inventée sans source",
+                            "evidence": ["w1"],
+                        },
+                    ],
+                }
+            )
+
         config = bs_config.BrainedSearchConfig(
             search_provider=_SingleHitProvider(), llm1=llm1
         )
@@ -1759,18 +1776,20 @@ class StrictModeTests(unittest.IsolatedAsyncioTestCase):
             async def search(self, query, *, max_results=20, **kwargs):
                 return list(hits)
 
-        llm1 = lambda p: json.dumps(
-            {
-                "answer": "réponse",
-                "claims": [
-                    {
-                        "text": "le RAG hybride combine BM25",
-                        # w2 ne contient pas l'affirmation : il ne doit pas être cité
-                        "evidence": ["w1", "w2"],
-                    }
-                ],
-            }
-        )
+        def llm1(p):
+            return json.dumps(
+                {
+                    "answer": "réponse",
+                    "claims": [
+                        {
+                            "text": "le RAG hybride combine BM25",
+                            # w2 ne contient pas l'affirmation : non citable
+                            "evidence": ["w1", "w2"],
+                        }
+                    ],
+                }
+            )
+
         config = bs_config.BrainedSearchConfig(
             search_provider=_TwoHitProvider(), llm1=llm1
         )
@@ -1903,7 +1922,9 @@ class ClaimVerificationTests(unittest.IsolatedAsyncioTestCase):
             async def search(self, query, *, max_results=20, **kwargs):
                 return list(hits)
 
-        llm1 = lambda p: json.dumps({"answer": "réponse", "claims": claims})
+        def llm1(p):
+            return json.dumps({"answer": "réponse", "claims": claims})
+
         config = bs_config.BrainedSearchConfig(
             search_provider=_Provider(), llm1=llm1, claim_verifier=verifier
         )

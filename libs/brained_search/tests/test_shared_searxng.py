@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from brained_search import mcp_server
+from brained_search import mcp_server  # noqa: E402
 from brained_search import orchestrator as orchestrator_module  # noqa: E402
 from brained_search.config import BrainedSearchConfig  # noqa: E402
 from brained_search.orchestrator import UnifiedSearchOrchestrator  # noqa: E402

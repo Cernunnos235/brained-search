@@ -745,7 +745,8 @@ if MISTRAL_API_KEY:
 
 # Reranker par défaut quand une clé OpenRouter est fournie : Nemotron via
 # l'API rerank compatible Cohere d'OpenRouter (https://openrouter.ai/api/v1/rerank).
-# | `nemotron` | Nemotron Rerank | `nvidia/nemotron-3.5-rerank-8b:free` (gratuit OpenRouter)
+# | `nemotron` | Nemotron Rerank | `nvidia/nemotron-3.5-rerank-8b:free`
+# | (gratuit OpenRouter)
 if OPENROUTER_API_KEY:
     KH_RERANKINGS[_OPENROUTER_RERANK_MODEL] = {
         "spec": {

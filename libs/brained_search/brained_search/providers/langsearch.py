@@ -118,9 +118,9 @@ class LangSearchProvider(SearchProvider):
         self._cache_ttl_s = cache_ttl_s
         # 0 = extraits (snippet) ; > 0 = texte des pages (contents.text)
         self._text_max_chars = max(0, int(text_max_chars))
-        self._clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = (
-            weakref.WeakKeyDictionary()
-        )
+        self._clients: (
+            "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]"
+        ) = weakref.WeakKeyDictionary()
 
     def _client(self) -> httpx.AsyncClient:
         loop = asyncio.get_running_loop()

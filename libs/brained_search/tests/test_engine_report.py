@@ -16,7 +16,6 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from brained_search import config as bs_config  # noqa: E402
 from brained_search import orchestrator as bs_orch  # noqa: E402
 from brained_search.models import Trace  # noqa: E402
 from brained_search.providers.base import EngineReport, SearchHit  # noqa: E402

@@ -1463,7 +1463,9 @@ class UrlPluginScoringTests(UrlPluginTests):
                         "url": "https://example.org/a",
                     },
                     {
-                        "text": "Le RAG hybride combine recherche lexicale et vecteurs.",
+                        "text": (
+                            "Le RAG hybride combine recherche lexicale " "et vecteurs."
+                        ),
                         "url": "https://example.org/b",
                     },
                     {

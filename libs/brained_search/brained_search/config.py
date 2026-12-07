@@ -181,7 +181,8 @@ DEFAULT_LLM_ATTEMPT_TIMEOUT_S = 45.0
 # 0,7 s de backoff tient dans 9,5 s).
 #
 # ``stage_share`` fait le même travail en **parts de la deadline**
-# (``balanced`` et ``extended``), pour une raison mesurée : sans plafond, l'étape ``web`` d'une
+# (``balanced`` et ``extended``), pour une raison mesurée : sans plafond,
+# l'étape ``web`` d'une
 # recherche ``balanced`` a pris 56,8 s sur 75 s, la synthèse sum_LLM n'a reçu que
 # les 18 s restantes et a été coupée avant de répondre (22 passages, zéro
 # synthèse — 4.md §4.28/§4.29). Une part fixe garde le temps de sum_LLM quelle que
@@ -431,7 +432,8 @@ DEFAULT_UNPAYWALL_URL = "https://api.unpaywall.org/v2"
 # parsé pour ce moteur.
 DEFAULT_BRIGHTDATA_URL = "https://api.brightdata.com/request"
 
-# API « search » de Decodo (https://help.decodo.com/docs/web-data-api-search-parameters) :
+# API « search » de Decodo
+# (https://help.decodo.com/docs/web-data-api-search-parameters) :
 # le SERP Google du créneau payant, à la place du SERP Google de Bright Data.
 # ``gl``/``locale`` valent **US/en** par défaut ; la langue du groupe de
 # mots-clés les remplace à l'appel (BCP 47 : ``fr`` → Google France en

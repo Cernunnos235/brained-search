@@ -11,7 +11,8 @@ choisi par le champ ``tag``.
 Deux endpoints, et un piège de vocabulaire :
 
 - ``GET /v1/sub-domains?domain=…`` **découvre** les capacités : il prend un
-  paramètre ``domain`` (17 valeurs, :data:`brained_search.categories.ANYSEARCH_DOMAINS`) ;
+  paramètre ``domain`` (17 valeurs,
+  :data:`brained_search.categories.ANYSEARCH_DOMAINS`) ;
 - ``POST /v1/search`` **recherche** : il ne prend pas ``domain`` mais un ``tag``
   de la forme ``{domain}.{sub_domain}`` (43 tags connus,
   :data:`brained_search.categories.ANYSEARCH_TAGS`). C'est la seule façon de
@@ -152,9 +153,9 @@ class AnySearchProvider(SearchProvider):
         self._zone = (zone or "").strip()
         # 0 = nombre de résultats de la requête (results_per_query)
         self._max_results = max(0, int(max_results))
-        self._clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = (
-            weakref.WeakKeyDictionary()
-        )
+        self._clients: (
+            "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]"
+        ) = weakref.WeakKeyDictionary()
 
     def _client(self) -> httpx.AsyncClient:
         loop = asyncio.get_running_loop()

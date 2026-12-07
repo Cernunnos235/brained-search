@@ -37,9 +37,17 @@ from .user import UserManagement
 # Libellés des outils du serveur MCP brained_search (onglet « Outils MCP »).
 # Les noms doivent rester alignés sur brained_search.mcp_server.ALL_TOOLS.
 MCP_TOOL_LABELS = {
-    "brained_search": "Balanced Web + optional RAG: one brief, 1-3 keyword groups, sourced synthesis",
-    "deep_brained_search": "Deep Web + optional RAG: one brief, 1-5 keyword groups, sourced synthesis",
-    "fast_search": "Fast Web + optional RAG: one brief, 1-3 keyword groups, no sum_LLM synthesis",
+    "brained_search": (
+        "Balanced Web + optional RAG: one brief, 1-3 keyword groups, "
+        "sourced synthesis"
+    ),
+    "deep_brained_search": (
+        "Deep Web + optional RAG: one brief, 1-5 keyword groups, " "sourced synthesis"
+    ),
+    "fast_search": (
+        "Fast Web + optional RAG: one brief, 1-3 keyword groups, "
+        "no sum_LLM synthesis"
+    ),
     "rag_search": "Document search only (internal indices, no web)",
     "list_collections": "Document collections available to the user",
     "settings": (
@@ -310,7 +318,9 @@ class ResourcesTab(BasePage):
                 )
                 self.url_plugin_url = gr.Textbox(
                     label="URL",
-                    placeholder="https://exemple.org/page ou https://exemple.org/?q={query}",
+                    placeholder=(
+                        "https://exemple.org/page ou " "https://exemple.org/?q={query}"
+                    ),
                 )
                 self.url_plugin_title = gr.Textbox(
                     label="Titre (facultatif)",
@@ -351,7 +361,10 @@ class ResourcesTab(BasePage):
                 )
             with gr.Row():
                 self.plugin_profiles = gr.Textbox(
-                    label="profils (séparés par des virgules : fast, balanced, extended)",
+                    label=(
+                        "profils (séparés par des virgules : fast, balanced, "
+                        "extended)"
+                    ),
                     value=", ".join(
                         first_plugin.get("profiles") or plugins_api.PIPELINE_PROFILES
                     ),
@@ -418,8 +431,14 @@ class ResourcesTab(BasePage):
                 lines=2,
             )
             self.plugin_test_keywords = gr.Textbox(
-                label="Ensembles de mots-clés (un par ligne, termes séparés par des virgules)",
-                value="notes de version python 3.14\njournal des modifications python 3.14",
+                label=(
+                    "Ensembles de mots-clés (un par ligne, termes séparés "
+                    "par des virgules)"
+                ),
+                value=(
+                    "notes de version python 3.14\n"
+                    "journal des modifications python 3.14"
+                ),
                 lines=2,
             )
             self.plugin_test_languages = gr.Textbox(
@@ -903,7 +922,10 @@ class ResourcesTab(BasePage):
         if not name:
             return "Sélectionnez d'abord un plugin."
         if not version:
-            return "Choisissez d'abord une version (ou « Revenir aux fichiers de travail »)."
+            return (
+                "Choisissez d'abord une version "
+                "(ou « Revenir aux fichiers de travail »)."
+            )
         if not confirmed:
             return (
                 "⚠️ Cochez d'abord la confirmation : le chargeur exécutera la "

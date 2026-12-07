@@ -88,7 +88,10 @@ class StageCapsTests(unittest.TestCase):
         self.assertLessEqual(fast["deadline_s"], 29.0)
 
     def test_balanced_and_deep_reserve_the_synthesis_time(self):
-        """§4.29 : sans plafond, l'étape Web prenait 56,8 s sur 75 et sum_LLM était coupé."""
+        """§4.29 : sans plafond, l'étape Web prenait 56,8 s sur 75.
+
+        ``sum_LLM`` était alors coupé avant de répondre.
+        """
         for name in ("balanced", "extended"):
             profile = bs_config.PROFILES[name]
             self.assertEqual(

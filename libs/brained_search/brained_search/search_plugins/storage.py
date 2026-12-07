@@ -1712,8 +1712,10 @@ URL_TEMPLATE_MARKER = "{query}"
 #: Code du plugin généré : petit, sans réseau direct (tout passe par
 #: ``services.fetch_url``, le scraper gardé du pipeline). ``__NAME__`` est
 #: remplacé à la création ; aucun autre formatage n'est appliqué.
-URL_PLUGIN_TEMPLATE = '''"""Plugin « __NAME__ » (cible output) : page lue via services.fetch_url.
-
+URL_PLUGIN_TEMPLATE = (
+    '"""Plugin « __NAME__ » (cible output) : page lue via '
+    "services.fetch_url.\n"
+    '''
 Généré par l'interface : aucun réseau direct, aucun import externe. La page
 est lue par le scraper du pipeline (anti-SSRF, robots.txt, plafond d'octets,
 délai, repli Jina) ; le résultat est **la page consultée**, pas une SERP
@@ -1840,6 +1842,7 @@ class Plugin:
             }
         )
 '''
+)
 
 
 def validate_page_url(url: Any) -> tuple[str, str]:

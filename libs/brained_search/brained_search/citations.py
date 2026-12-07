@@ -237,20 +237,21 @@ def verify_claim(claim: str, sources: list[str], threshold: float = 0.6) -> bool
     )
 
 
-VERIFIER_PROMPT = """Tu es un juge NLI (implication textuelle). On te donne une AFFIRMATION
-produite par un moteur de synthèse et un PASSAGE source.
-
-Décide si le passage SUPPORTE logiquement l'affirmation (peut être une
-paraphrase), la RÉFUTE, ou si c'est INDÉTERMINÉ.
-
-Affirmation :
-{claim}
-
-Passage source :
-{passage}
-
-Réponds UNIQUEMENT par un seul mot : SUPPORTED, REFUTED ou UNKNOWN.
-"""
+VERIFIER_PROMPT = (
+    "Tu es un juge NLI (implication textuelle). On te donne une AFFIRMATION\n"
+    "produite par un moteur de synthèse et un PASSAGE source.\n"
+    "\n"
+    "Décide si le passage SUPPORTE logiquement l'affirmation (peut être une\n"
+    "paraphrase), la RÉFUTE, ou si c'est INDÉTERMINÉ.\n"
+    "\n"
+    "Affirmation :\n"
+    "{claim}\n"
+    "\n"
+    "Passage source :\n"
+    "{passage}\n"
+    "\n"
+    "Réponds UNIQUEMENT par un seul mot : SUPPORTED, REFUTED ou UNKNOWN.\n"
+)
 
 
 def build_verifier_prompt(claim: str, passage: str) -> str:

@@ -108,7 +108,7 @@ class LLMCascade:
     async def __call__(
         self, prompt: str, attempt_timeout_s: Optional[float] = None
     ) -> str:
-        """Essaie chaque modèle dans l'ordre ; lève la dernière erreur si aucun ne répond.
+        """Essaie chaque modèle dans l'ordre ; lève la dernière erreur.
 
         ``attempt_timeout_s`` remplace le plafond par défaut pour cet appel :
         le plan de recherche, par exemple, laisse son budget entier à chaque

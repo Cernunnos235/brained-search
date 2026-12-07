@@ -35,7 +35,11 @@ class Plugin:
 
     async def search(self, ctx):
         return PluginOutput(
-            data={{"brief": ctx.brief, "langs": list(ctx.languages), "sets": ctx.keyword_sets}}
+            data={{
+                "brief": ctx.brief,
+                "langs": list(ctx.languages),
+                "sets": ctx.keyword_sets,
+            }}
         )
 """
 

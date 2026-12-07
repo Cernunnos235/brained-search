@@ -335,9 +335,10 @@ class _PinnedBackend(httpcore.AsyncNetworkBackend):
 # Les pools sont bornés (LRU) et fermés explicitement : sur un serveur qui
 # tourne longtemps, un pool par IP visitée finissait par s'accumuler.
 _MAX_POOLS_PER_LOOP = max(1, _env_int("HTTP_POOLS", 16))
-_pools: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, OrderedDict[str, httpcore.AsyncConnectionPool]]" = (
-    weakref.WeakKeyDictionary()
-)
+_pools: (
+    "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, "
+    "OrderedDict[str, httpcore.AsyncConnectionPool]]"
+) = weakref.WeakKeyDictionary()
 
 
 def _pinned_pool(ip: str) -> "httpcore.AsyncConnectionPool":

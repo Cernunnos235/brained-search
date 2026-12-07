@@ -459,7 +459,7 @@ class UnifiedSearchOrchestrator:
     def resolve_llm2(
         self, name: Optional[str] = None, fallbacks: Optional[list] = None
     ) -> Optional[Callable[[str], str]]:
-        """sel_LLM effectif d'une requête : nom demandé, sinon celui de la configuration.
+        """sel_LLM effectif d'une requête : nom demandé, sinon la configuration.
 
         Public parce que l'interface l'utilise aussi **hors** du pipeline, pour
         le plan de recherche déduit du brief (``planner.plan_research``) : le
@@ -1639,7 +1639,10 @@ class UnifiedSearchOrchestrator:
                 PartialError(
                     stage="web_search",
                     target=f"{query} [{failed_name}]",
-                    error=f"{str(failure) or failure.__class__.__name__} ; relais {name}",
+                    error=(
+                        f"{str(failure) or failure.__class__.__name__}"
+                        f" ; relais {name}"
+                    ),
                 )
             )
             return hits, name
@@ -2636,7 +2639,8 @@ class UnifiedSearchOrchestrator:
                 if "langsearch" not in trace.providers:
                     trace.providers.append("langsearch")
                 trace.queries.append(
-                    f"web last resort: {queries[0] if queries else request.brief} [langsearch]"
+                    "web last resort: "
+                    f"{queries[0] if queries else request.brief} [langsearch]"
                 )
         if not ranked_lists and not plugin_scraper_hits:
             # même règle qu'en voie groupée : un vide doit être nommé, sans

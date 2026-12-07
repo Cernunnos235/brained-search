@@ -45,7 +45,10 @@ DECODO_BODY = {
             "rank": 2,
             "title": "Redirected result",
             "link": "https://www.google.com/goto?url=CAEShgEBxCJF1",
-            "original_link": "https://stanford-cs242.github.io/f18/lectures/05-1-rust-memory-safety.html",
+            "original_link": (
+                "https://stanford-cs242.github.io/f18/lectures/"
+                "05-1-rust-memory-safety.html"
+            ),
             "description": "Lecture notes.",
         },
         {
@@ -62,7 +65,9 @@ DECODO_BODY = {
         {
             "rank": 6,
             "title": "Reddit discussion",
-            "link": "https://www.reddit.com/r/rust/comments/1f59yz3/what_does_memorysafe",  # slash final retiré
+            "link": (
+                "https://www.reddit.com/r/rust/comments/1f59yz3/" "what_does_memorysafe"
+            ),  # slash final retiré
             "description": "",
         },
     ],
@@ -136,7 +141,8 @@ def test_organic_results_prefer_original_link_and_are_deduplicated():
     assert [h.url for h in hits] == [
         "https://doc.rust-lang.org/nomicon/meet-safe-and-unsafe.html",
         "https://stanford-cs242.github.io/f18/lectures/05-1-rust-memory-safety.html",
-        "https://www.reddit.com/r/rust/comments/1f59yz3/what_does_memorysafe",  # slash final retiré
+        "https://www.reddit.com/r/rust/comments/1f59yz3/"
+        "what_does_memorysafe",  # slash final retiré
     ]
     # rebond sans ``original_link``, doublon, URL sans hôte
     assert dropped == 3

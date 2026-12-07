@@ -245,7 +245,7 @@ def _split_expressions(line: str) -> list[str]:
 
 
 def parse_keyword_sets(raw: str) -> tuple[list[list[str]], list[str]]:
-    """Parse le champ mots-clés : un ensemble par ligne, termes séparés par des virgules.
+    """Parse le champ mots-clés : un ensemble par ligne.
 
     Retourne (ensembles, avertissements). Une expression de plusieurs mots
     reste un seul terme (elle sera citée pour SearXNG) : « RAG hybride » ne
@@ -1140,7 +1140,10 @@ class BrainedSearchPage(BasePage):
                         ),
                     )
                     self.plugins_allowlist = gr.Textbox(
-                        label="Liste d'autorisation des plugins (ordonnée, séparée par des virgules)",
+                        label=(
+                            "Liste d'autorisation des plugins (ordonnée, "
+                            "séparée par des virgules)"
+                        ),
                         value=", ".join(plugin_state["allowlist"]),
                         placeholder="brave_news, mon_plugin",
                         info=(
@@ -1150,7 +1153,10 @@ class BrainedSearchPage(BasePage):
                         ),
                     )
                     self.plugins_page_url = gr.Textbox(
-                        label="URL de la page de téléchargement des plugins (facultative)",
+                        label=(
+                            "URL de la page de téléchargement des plugins "
+                            "(facultative)"
+                        ),
                         value=plugins_api.download_page_url(),
                         placeholder="https://exemple.org/plugins",
                         info=(

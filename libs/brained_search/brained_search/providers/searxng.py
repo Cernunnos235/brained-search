@@ -109,9 +109,9 @@ def _get_search_cache(ttl_s: Optional[int] = None) -> TTLCache:
 # mais les requêtes SearXNG (une par variante de requête et par utilisateur)
 # ne l'étaient pas — une rafale pouvait saturer l'instance et déclencher les
 # captchas des moteurs.
-_semaphores: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[int, asyncio.Semaphore]]" = (
-    weakref.WeakKeyDictionary()
-)
+_semaphores: (
+    "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[int, asyncio.Semaphore]]"
+) = weakref.WeakKeyDictionary()
 
 
 def _get_semaphore(limit: int) -> asyncio.Semaphore:
@@ -219,9 +219,9 @@ class SearXNGProvider(SearchProvider):
         # un AsyncClient par boucle d'événements : réutilisé entre requêtes
         # (pool de connexions), mais jamais partagé entre boucles. Timeout
         # client effectif : une requête ne peut pas pendre indéfiniment.
-        self._clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = (
-            weakref.WeakKeyDictionary()
-        )
+        self._clients: (
+            "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]"
+        ) = weakref.WeakKeyDictionary()
         # moteurs suspendus -> instant (time.monotonic) de fin de cooldown
         self._suspended_until: dict[str, float] = {}
         # état des moteurs de la dernière recherche (``EngineReport``)
@@ -376,7 +376,8 @@ class SearXNGProvider(SearchProvider):
             for engine, _reason in engines:
                 self._suspended_until[engine] = now + self._engine_cooldown_s
                 logger.info(
-                    "SearXNG: moteur %r suspendu pour %.0fs (signalé en échec par l'instance)",
+                    "SearXNG: moteur %r suspendu pour %.0fs "
+                    "(signalé en échec par l'instance)",
                     engine,
                     self._engine_cooldown_s,
                 )
@@ -540,7 +541,7 @@ class SearXNGProvider(SearchProvider):
             params["disabled_engines"] = disabled
         # une seule langue valide par requête SearXNG ; plusieurs langues =
         # une requête chacune, fusionnées et dédupliquées
-        langs = [l for l in (lang or []) if l][:MAX_LANGUAGES] or ["en"]
+        langs = [code for code in (lang or []) if code][:MAX_LANGUAGES] or ["en"]
         # **Routage par langue** (``routing.py``) : un moteur anglophone
         # (``github``, ``arxiv``) interrogé pour un ensemble français rend une
         # page hors sujet, et ``gmx`` ne sert que l'allemand. Chaque langue
@@ -612,15 +613,17 @@ class SearXNGProvider(SearchProvider):
             )
             raise
         errors = [
-            (l, r)
-            for l, r in zip(langs, results_per_lang)
-            if isinstance(r, BaseException)
+            (code, result)
+            for code, result in zip(langs, results_per_lang)
+            if isinstance(result, BaseException)
         ]
         if len(errors) == len(langs):
             logger.warning("SearXNG search failed for %r: %s", query, errors[0][1])
             raise errors[0][1]
-        for l, e in errors:
-            logger.warning("SearXNG search failed for %r (lang=%s): %s", query, l, e)
+        for code, error in errors:
+            logger.warning(
+                "SearXNG search failed for %r (lang=%s): %s", query, code, error
+            )
 
         unresponsive: list[tuple[str, str]] = []
         for results in results_per_lang:

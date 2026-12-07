@@ -42,13 +42,13 @@ from brained_search.categories import (  # noqa: E402
     relay_engine,
 )
 from brained_search.models import SearchOptions, SearchRequest  # noqa: E402
+from brained_search.providers.arxiv import ArxivProvider  # noqa: E402
 from brained_search.providers.arxiv import search_query  # noqa: E402
-from brained_search.providers.arxiv import ArxivProvider
 from brained_search.providers.arxiv import parse_hits as arxiv_hits  # noqa: E402
 from brained_search.providers.base import SearchHit  # noqa: E402
-from brained_search.providers.crossref import CrossrefProvider
+from brained_search.providers.crossref import CrossrefProvider  # noqa: E402
+from brained_search.providers.crossref import strip_markup  # noqa: E402
 from brained_search.providers.crossref import parse_hits as crossref_hits  # noqa: E402
-from brained_search.providers.crossref import strip_markup
 from brained_search.providers.dblp import DblpProvider  # noqa: E402
 from brained_search.providers.dblp import parse_hits as dblp_hits  # noqa: E402
 from brained_search.providers.hal import HalProvider  # noqa: E402
