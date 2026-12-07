@@ -1246,7 +1246,7 @@ def create_server(
     @_maybe_tool("scrape_urls", annotations=read_only_web)
     async def scrape_urls(
         urls: list[str] = Field(min_length=1, max_length=10),
-        max_chars_per_url: int = 6000,
+        max_chars_per_url: int = 8000,
         respect_robots: bool = True,
         use_jina_fallback: Optional[bool] = None,
         use_cache: bool = True,
