@@ -541,11 +541,16 @@ def test_the_optimizer_agent_exposes_the_run_tools(saves_directory):
     tools = {tool.spec.name: tool for tool in pipeline._local_tools()}
 
     assert set(tools) == {
-        # lecture de l'état réel et des mesures (aucune écriture)
+        # lecture de l'état réel et des mesures
         "effective_config",
         "settings_reference",
         "recent_searches",
         "search_metrics",
+        # écriture contrôlée (proposition, application, sauvegardes, rollback)
+        "propose_config_change",
+        "apply_config_change",
+        "list_config_backups",
+        "rollback_config_change",
         # runs enregistrés
         "save_run",
         "list_runs",
@@ -582,6 +587,10 @@ def test_the_optimizer_prompt_documents_the_run_tools():
         "settings_reference",
         "recent_searches",
         "search_metrics",
+        "propose_config_change",
+        "apply_config_change",
+        "list_config_backups",
+        "rollback_config_change",
     ):
         assert name in prompt
     assert "overwrite" in prompt, "la règle anti-écrasement est écrite noir sur blanc"
@@ -612,8 +621,15 @@ def test_effective_config_shows_provenance_and_never_a_secret(
     assert providers["anysearch"]["configured"] is False
 
     balanced = payload["profiles"]["balanced"]
+    # la surcharge du fichier est appliquée **et** annoncée comme telle : une
+    # valeur venue de profiles.json ne se présente jamais comme celle du profil
+    # le fichier a été écrit mais **pas relu** : la valeur effective reste celle
+    # du code, et la valeur en attente est nommée plutôt que présentée comme
+    # appliquée
     assert balanced["values"]["max_urls"]["value"] == 8
-    assert balanced["values"]["max_urls"]["source"] == "profil"
+    assert balanced["values"]["max_urls"]["source"] == "surcharge non appliquée"
+    assert balanced["values"]["max_urls"]["pending"] == 12
+    assert payload["overrides_applied"] == ["balanced"]
     assert balanced["code_only"]["stage_share"]["search"] == 0.16
     assert balanced["values"]["max_urls"]["editable"] is True
 

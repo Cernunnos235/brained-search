@@ -65,8 +65,16 @@ def test_effective_profile_reports_provenance_and_rejects_unknown_keys():
         "scrape": 0.30,
     }
 
-    overridden = ref.effective_profile("balanced", {"balanced": {"max_urls": 12}})
-    assert overridden["values"]["max_urls"]["source"] == "surcharge"
+    # une surcharge identique à la valeur appliquée : provenance « surcharge »
+    same = ref.effective_profile(
+        "balanced", {"balanced": {"max_urls": PROFILES["balanced"]["max_urls"]}}
+    )
+    assert same["values"]["max_urls"]["source"] == "surcharge"
+
+    # un fichier écrit mais pas encore relu ne se présente pas comme appliqué
+    pending = ref.effective_profile("balanced", {"balanced": {"max_urls": 12}})
+    assert pending["values"]["max_urls"]["source"] == "surcharge non appliquée"
+    assert pending["values"]["max_urls"]["pending"] == 12
 
 
 def test_the_committed_reference_matches_the_code():

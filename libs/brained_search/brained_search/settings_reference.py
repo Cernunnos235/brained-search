@@ -454,7 +454,6 @@ def effective_profile(
     ``rejected`` au lieu d'être présentée comme appliquée.
     """
     key = resolve_profile(profile)
-    PROFILES.get(key) or PROFILES["balanced"]
     applied = {}
     if isinstance(overrides, dict):
         candidate = overrides.get(key) or overrides.get(profile) or {}
@@ -463,20 +462,24 @@ def effective_profile(
     values: dict[str, Any] = {}
     rejected: list[str] = []
     for name, row in ((item["name"], item) for item in profile_settings_catalog(key)):
-        if name in applied:
-            values[name] = {
-                "value": row["value"],
-                "source": "surcharge",
-                "editable": row["editable"],
-                "bounds": row["bounds"],
-            }
+        values[name] = {
+            "value": row["value"],
+            "source": "profil",
+            "editable": row["editable"],
+            "bounds": row["bounds"],
+        }
+        if name not in applied:
+            continue
+        # une valeur du fichier n'est pas forcément **appliquée** : le fichier
+        # est relu au démarrage et après chaque enregistrement. Si les deux
+        # diffèrent, le dire vaut mieux que présenter la valeur du code comme
+        # une surcharge, ou l'inverse.
+        pending = applied[name]
+        if pending == row["value"]:
+            values[name]["source"] = "surcharge"
         else:
-            values[name] = {
-                "value": row["value"],
-                "source": "profil",
-                "editable": row["editable"],
-                "bounds": row["bounds"],
-            }
+            values[name]["source"] = "surcharge non appliquée"
+            values[name]["pending"] = pending
     for name in applied:
         if name not in values:
             rejected.append(name)

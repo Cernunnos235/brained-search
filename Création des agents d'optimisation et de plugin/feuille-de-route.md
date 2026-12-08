@@ -4,7 +4,7 @@ Suivi de l'application des conseils de `agent 1 propositions.md` et
 `agent 2 réponse.md`. Ce fichier est mis à jour à chaque lot de travail : il dit
 ce qui est **fait et vérifié**, ce qui **reste**, et ce qui attend une décision.
 
-Dernière mise à jour : lot 1 (voir §1).
+Dernière mise à jour : lot 2 (voir §1.7) — décision « écriture autonome » appliquée.
 
 ## 0. Convention de statut
 
@@ -18,7 +18,7 @@ Dernière mise à jour : lot 1 (voir §1).
 
 ---
 
-## 1. Lot 1 — terminé
+## 1. Lots terminés
 
 Ordre suivi : celui d'`agent 2 réponse.md` (« 1 à 3, puis 7 et 8 — sans mesure
 l'agent d'optimisation travaille à l'aveugle —, puis la sécurité des plugins »).
@@ -142,7 +142,41 @@ documents._
   `ktem_tests/test_resources_plugins_zone.py` (seule l'interface délivre le
   jeton).
 
-### 1.7 Changements de comportement à connaître
+### 1.7 Cycle d'écriture contrôlée des réglages (lot 2, option C) ✅
+
+_Décision : « écriture autonome » — l'agent applique lui-même un changement de
+profil, sans jeton par modification, mais chaque garde-fou de la feuille de
+route est conservé._
+
+- `libs/ktem/ktem/optimizer_kit.py` : `propose_config_change` (diff chiffré,
+  bornes, avertissements, `change_id` lié à l'empreinte de configuration,
+  **aucune écriture**), `apply_config_change` (application par
+  `bridge.save_profile_settings`, donc bornes et types revalidés par
+  `config.apply_profile_overrides`), `list_config_backups`,
+  `rollback_config_change`.
+- **Garde-fous** : seules les clés de `PROFILE_OVERRIDE_KEYS` passent
+  (`stage_caps`/`stage_share`/`locks` refusés) ; booléen strict (`"false"` n'est
+  plus vrai) ; `change_id` périmé refusé (quelqu'un a changé les réglages
+  entre-temps) ; hausse d'appels fournisseurs refusée quand un fournisseur
+  facturé est configuré, sauf `accept_cost_increase` explicite ; sauvegarde
+  versionnée dans `saves/optimization/config_history/` **avant** écriture ;
+  relecture de la valeur obtenue (`reread.matched`) ; retour arrière refusé si
+  le fichier de réglages a changé depuis la dernière action connue (`force`
+  seulement sur demande explicite de l'utilisateur).
+- Ce qui **reste** hors de son pouvoir, volontairement : activer un fournisseur
+  payant, écrire `.env`, modifier un plugin, toucher `stage_caps`/`locks`.
+- `effective_config` distingue désormais une surcharge **appliquée**
+  (`source: surcharge`) d'une valeur écrite dans le fichier mais pas encore
+  relue (`source: surcharge non appliquée`, avec `pending`) : l'agent ne peut
+  plus présenter une valeur en attente comme effective.
+- Prompt : section « Changer un réglage (écriture contrôlée) » — `save_run`
+  avant, un levier par application, `reread` lu, verdict, `rollback` en cas de
+  régression.
+- Tests : `libs/ktem/ktem_tests/test_optimizer_config_writes.py` (bornes,
+  verrous, booléen, application relue, sauvegarde, `change_id` périmé, coût,
+  rollback, refus d'écraser une modification concurrente).
+
+### 1.8 Changements de comportement à connaître
 
 - **Rupture** : `test_plugin` n'accepte plus `confirmed`. Un client qui
   l'envoyait reçoit un refus explicite (`authorization` requis). Les tests
@@ -154,11 +188,11 @@ documents._
 
 ---
 
-## 2. Lot 2 — reste à faire, dans l'ordre conseillé
+## 2. Lot 3 — reste à faire, dans l'ordre conseillé
 
 | #    | Élément                                                                                                                                                                                                                                                                                                                                                | Source                      | Statut |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------- | ------ |
-| 2.1  | **Cycle d'application sûr des réglages** : lecture → diff chiffré → confirmation → écriture par les fonctions validées (`save_profile_settings`, `apply_profile_overrides`, `set_plugin_config`) → relecture → retour arrière versionné, avec protection contre une modification concurrente                                                           | agent 2 §13, agent 1 §9     | ⬜     |
+| 2.1  | **Cycle d'application sûr des réglages** — _fait au lot 2, option « écriture autonome »_ : diff chiffré → application validée → sauvegarde versionnée → relecture → rollback, `change_id` périmé refusé, hausse de coût soumise à accord explicite (voir §1.7)                                                                                         | agent 2 §13, agent 1 §9     | ✅     |
 | 2.2  | **Banc d'essai de requêtes** : 15–30 briefs issus de l'usage réel, par catégorie, mis à jour ; 3 répétitions ; conclusion « non concluant » quand la variance domine                                                                                                                                                                                   | agent 1 §3, agent 2 §11–§12 | ⬜     |
 | 2.3  | **Signal utilisateur** 👍/👎 et sources ouvertes, enregistrés dans le journal (le taux d'affirmations vérifiées ne mesure que la cohérence avec les sources, pas la pertinence)                                                                                                                                                                        | agent 2 §10, agent 1 §4     | ⬜     |
 | 2.4  | **Validation statique renforcée** de `validate_plugin` : `search` asynchrone, cohérence `target`/`uses`/gabarit/familles de sortie, imports non déclarés ou manifestement indisponibles, refus de `eval`/`exec`/`subprocess`. ⚠️ Ne prétend jamais prouver la disponibilité d'un import : c'est la limite de la proposition de l'agent 1 (agent 2 §19) | agent 1 §3, agent 2 §19     | ⬜     |
@@ -173,10 +207,13 @@ documents._
 
 ## 3. Décisions qui t'attendent
 
-1. **L'agent d'optimisation reste en lecture seule** tant que le cycle
-   diff → confirmation → application → retour arrière (2.1) n'existe pas.
-   C'est le choix fait dans ce lot : il lit et mesure, il n'écrit pas. Le
-   garder ainsi est-il ce que tu veux, ou veux-tu 2.1 en priorité ?
+1. ~~L'agent d'optimisation en lecture seule ou cycle d'écriture ?~~ **Tranché :
+   écriture autonome** (lot 2, §1.7). L'agent applique lui-même un changement de
+   profil, avec diff, sauvegarde, relecture et rollback ; activer un fournisseur
+   payant, `.env` et les plugins restent des gestes de l'utilisateur. La
+   contrepartie assumée : sans banc d'essai (2.2), il optimise sur des proxys
+   (latence, échecs, appels fournisseurs, taux d'affirmations vérifiées), pas sur
+   la pertinence — d'où 2.2 en tête du lot suivant.
 2. **Jeton de test collé dans la conversation** (implémenté) ou **bouton
    « Autoriser et tester »** qui exécute le test dans l'interface et ne transmet
    que le verdict ? Le second est plus court pour l'utilisateur, le premier
@@ -194,22 +231,27 @@ documents._
 ```bash
 # depuis la racine du dépôt
 .venv/bin/python -m pytest libs/brained_search/tests -q      # 1086 tests
-.venv/bin/python -m pytest libs/ktem/ktem_tests -q           # 376 tests
+.venv/bin/python -m pytest libs/ktem/ktem_tests -q           # 385 tests
 .venv/bin/python scripts/generate_settings_reference.py --check
 .venv/bin/pre-commit run --files <fichiers modifiés>
 ```
 
 Les deux suites ensemble : `pytest libs/brained_search/tests libs/ktem/ktem_tests -q`
-→ 1462 tests au vert lors du lot 1.
+→ 1471 tests au vert après le lot 2.
 
 Ce qui est **vérifié** par ces commandes : référence des réglages synchrone avec
 le code, absence de secret dans la configuration effective et le journal,
 écriture réelle du journal par une recherche (compteurs de fournisseurs
 compris, deux tours séparés), bornage et robustesse du journal, autorisation de
 test (inconnue, fabriquée, expirée, réutilisée, paramètres différents, fichiers
-modifiés), refus du kit sans jeton, et interface qui délivre le jeton.
+modifiés), refus du kit sans jeton, interface qui délivre le jeton, et cycle
+d'écriture (clés verrouillées et hors bornes refusées, `change_id` périmé,
+accord de coût, valeur relue, sauvegarde, rollback, refus d'écraser une
+modification concurrente).
 
 Ce qui **n'est pas** vérifié ici : les gains de recherche eux-mêmes (aucun banc
 d'essai n'existe encore, cf. 2.2), le coût en crédits des fournisseurs facturés
 (les compteurs comptent les appels, pas les crédits), et l'isolation des tests
-de plugin (2.8, non implémentée).
+de plugin (2.8, non implémentée). Comme l'agent peut désormais écrire, cette
+limite devient la principale : une application réussie prouve que le réglage est
+**appliqué**, pas qu'il est **meilleur**.
