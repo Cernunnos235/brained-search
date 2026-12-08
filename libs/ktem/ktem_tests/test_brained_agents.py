@@ -551,6 +551,12 @@ def test_the_optimizer_agent_exposes_the_run_tools(saves_directory):
         "apply_config_change",
         "list_config_backups",
         "rollback_config_change",
+        # banc d'essai (cas de référence, exécution bornée, verdict)
+        "benchmark_cases",
+        "add_benchmark_case",
+        "run_benchmark",
+        "list_benchmarks",
+        "compare_benchmarks",
         # runs enregistrés
         "save_run",
         "list_runs",
@@ -591,6 +597,10 @@ def test_the_optimizer_prompt_documents_the_run_tools():
         "apply_config_change",
         "list_config_backups",
         "rollback_config_change",
+        "benchmark_cases",
+        "add_benchmark_case",
+        "run_benchmark",
+        "compare_benchmarks",
     ):
         assert name in prompt
     assert "overwrite" in prompt, "la règle anti-écrasement est écrite noir sur blanc"

@@ -65,7 +65,8 @@ imposé par les outils :
    validé, sauvegarde l'ancienne configuration dans `saves/optimization/config_history/`,
    puis **relit** la valeur réellement obtenue. Lis `reread` : chaque valeur doit être
    `matched`.
-4. `search_metrics` / `recent_searches` sur des recherches comparables, même empreinte.
+4. `run_benchmark` sur les mêmes cas (et `search_metrics` en complément), puis
+   `compare_benchmarks` entre l'exécution d'avant et celle d'après.
 5. Verdict. En cas de régression : `rollback_config_change(version)` avec la version
    rendue par l'application (ou par `list_config_backups`).
 
@@ -83,6 +84,27 @@ Règles d'écriture, sans exception :
 - un `change_id` périmé n'est pas une panne : relis `effective_config` et repropose ;
 - une valeur marquée `source: surcharge non appliquée` (avec `pending`) est dans le
   fichier mais pas encore relue par l'application : ne la présente pas comme effective.
+
+## Banc d'essai (la preuve, pas la proxy)
+
+Les métriques du journal disent la latence, la robustesse et le coût ; elles ne
+disent pas si la réponse est **meilleure**. Pour cela, il y a le banc :
+
+1. `benchmark_cases()` : les cas de référence (livrés + les tiens). Ajoute les
+   requêtes réelles de l'utilisateur avec `add_benchmark_case` : le banc vaut ce
+   que valent ses cas.
+2. `run_benchmark(profile, label, cases, repetitions, max_seconds, start_index)` :
+   exécute les cas **avant** le changement (`label: "ligne-de-base"`), puis
+   **après** (`label: "max_urls-10"`). Borné (≤ 20 cas, ≤ 3 répétitions, ≤ 600 s) ;
+   une exécution partielle est enregistrée et se reprend avec `start_index`.
+3. `compare_benchmarks(before, after)` : verdict `gain`, `regression` ou
+   `non concluant`. Refusé si les cas diffèrent ; une métrique ne compte que si
+   l'écart dépasse son minimum utile **et** deux fois la dispersion observée ;
+   une seule régression interdit d'annoncer un gain global.
+
+Règles : mêmes cas des deux côtés, au moins deux répétitions, et **jamais** de
+« c'est meilleur » sans `compare_benchmarks`. « Non concluant » est une réponse
+valable : relance avec plus de répétitions avant de trancher.
 
 ## Mesurer avant de recommander
 

@@ -39,9 +39,9 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
-from brained_search import settings_reference, trace_journal
+from brained_search import benchmark, settings_reference, trace_journal
 from brained_search.config import (
     PROFILE_OVERRIDE_KEYS,
     PROFILE_TOOLS,
@@ -741,6 +741,247 @@ def rollback_config_change(version: str, force: bool = False) -> dict[str, Any]:
     }
 
 
+# ---------------------------------------------------------------------------
+# Banc d'essai (cas de référence, exécution bornée, verdict)
+# ---------------------------------------------------------------------------
+#: Application et utilisateur courants, posés par l'agent au moment où il
+#: construit ses outils : le banc exécute de vraies recherches, donc il lui faut
+#: l'orchestrateur du déploiement (documents internes compris).
+_APP: dict[str, Any] = {"app": None, "user_id": None}
+
+#: Bornes d'un banc lancé **depuis la conversation** : une conversation ne
+#: bloque jamais vingt minutes, et un banc long se reprend avec `start_index`.
+MAX_BENCH_CASES = 20
+MAX_BENCH_REPETITIONS = 3
+MAX_BENCH_SECONDS = 600.0
+DEFAULT_BENCH_CASES = 5
+DEFAULT_BENCH_SECONDS = 120.0
+
+
+def use_app(app: Any, user_id: Any = None) -> None:
+    """Retient l'application et l'utilisateur pour les recherches du banc."""
+    _APP["app"] = app
+    _APP["user_id"] = user_id
+
+
+def benchmark_cases_path() -> Path:
+    """Fichier des cas de référence (``saves/optimization/``)."""
+    return saves.kind_dir("optimization") / benchmark.CASES_FILE_NAME
+
+
+def benchmarks_dir() -> Path:
+    """Dossier des résultats de banc."""
+    return saves.kind_dir("optimization") / benchmark.RESULTS_DIRNAME
+
+
+def _benchmark_orchestrator() -> Any:
+    """Orchestrateur réel du déploiement (RAG + Web), pour le banc."""
+    app = _APP.get("app")
+    if app is None:
+        raise RuntimeError(
+            "Banc indisponible : l'agent n'a pas encore reçu l'application. "
+            "Ouvre d'abord l'onglet du chat, puis relance."
+        )
+    return bridge.get_orchestrator(app, _APP.get("user_id") or "benchmark")
+
+
+def benchmark_cases() -> dict[str, Any]:
+    """Cas de référence : le jeu livré complété par les tiens."""
+    cases = benchmark.load_cases(benchmark_cases_path())
+    return {
+        "count": len(cases),
+        "path": str(benchmark_cases_path()),
+        "categories": sorted({case["category"] for case in cases}),
+        "cases": cases,
+        "hint": (
+            "Ajoute tes propres requêtes avec `add_benchmark_case` : le banc vaut "
+            "ce que valent ses cas."
+        ),
+    }
+
+
+def add_benchmark_case(case: dict[str, Any]) -> dict[str, Any]:
+    """Ajoute un cas de référence (brief réel, catégorie, mots-clés éventuels)."""
+    if not isinstance(case, dict):
+        raise ValueError("`case` doit être un objet {brief, category}.")
+    benchmark.CASES_FILE_NAME
+    if not str(case.get("brief") or "").strip():
+        raise ValueError("`brief` est requis : la question telle qu'elle est posée.")
+    target = benchmark.save_cases(benchmark_cases_path(), [case])
+    return {
+        "saved": str(target),
+        "case": case,
+        "count": len(benchmark.load_cases(benchmark_cases_path())),
+        "path": str(benchmark_cases_path()),
+    }
+
+
+def _benchmark_id(label: str) -> str:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    slug = "".join(
+        char if char.isalnum() or char in "-_" else "-"
+        for char in str(label or "").strip().lower()
+    ).strip("-")
+    return f"{stamp}-{slug}" if slug else stamp
+
+
+def run_benchmark(
+    *,
+    profile: str = "balanced",
+    label: str = "",
+    cases: Optional[list[str]] = None,
+    repetitions: int = benchmark.DEFAULT_REPETITIONS,
+    max_seconds: float = DEFAULT_BENCH_SECONDS,
+    start_index: int = 0,
+) -> dict[str, Any]:
+    """Exécute des cas de référence et enregistre le résultat.
+
+    Borné : au plus :data:`MAX_BENCH_CASES` cas, :data:`MAX_BENCH_REPETITIONS`
+    répétitions et :data:`MAX_BENCH_SECONDS` secondes. Quand le budget de temps
+    coupe l'exécution, le résultat est **partiel mais enregistré**, et
+    ``start_index`` permet de reprendre — c'est ce qui rend le banc utilisable
+    depuis une conversation.
+    """
+    reps = int(repetitions or benchmark.DEFAULT_REPETITIONS)
+    if reps < 1 or reps > MAX_BENCH_REPETITIONS:
+        return {
+            "refused": [
+                f"repetitions hors bornes (1 – {MAX_BENCH_REPETITIONS}) : "
+                f"{repetitions}"
+            ]
+        }
+    seconds = float(max_seconds or DEFAULT_BENCH_SECONDS)
+    if seconds <= 0 or seconds > MAX_BENCH_SECONDS:
+        return {"refused": [f"max_seconds hors bornes (1 – {int(MAX_BENCH_SECONDS)})"]}
+    all_cases = benchmark.load_cases(benchmark_cases_path())
+    if cases:
+        wanted = [str(item) for item in cases]
+        selected = [case for case in all_cases if case["id"] in wanted]
+        missing = [item for item in wanted if item not in {c["id"] for c in selected}]
+        if missing:
+            return {"refused": [f"cas inconnus : {', '.join(missing)}"]}
+    else:
+        selected = all_cases[:DEFAULT_BENCH_CASES]
+    if not selected:
+        return {"refused": ["aucun cas à exécuter"]}
+    if len(selected) > MAX_BENCH_CASES:
+        return {"refused": [f"au plus {MAX_BENCH_CASES} cas par exécution"]}
+
+    orchestrator = _benchmark_orchestrator()
+    outcome = benchmark.run(
+        orchestrator,
+        selected,
+        profile=profile,
+        repetitions=reps,
+        max_seconds=seconds,
+        start_index=int(start_index or 0),
+        config_fingerprint=bridge.configuration_fingerprint(),
+    )
+    record = {
+        "id": _benchmark_id(label),
+        "at": _now(),
+        "label": str(label or ""),
+        "profile": profile,
+        "repetitions": reps,
+        "settings_fingerprint": settings_reference.settings_fingerprint(),
+        "config_fingerprint": bridge.configuration_fingerprint(),
+        **outcome,
+    }
+    record["summary"] = benchmark.summarize(outcome)
+    directory = benchmarks_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{record['id']}.json"
+    path.write_text(
+        json.dumps(record, ensure_ascii=False, indent=2, default=str),
+        encoding="utf-8",
+    )
+    return {
+        "benchmark": record["id"],
+        "path": str(path),
+        "profile": profile,
+        "completed": outcome["completed"],
+        "total": outcome["total"],
+        "partial": outcome["partial"],
+        "elapsed_s": outcome["elapsed_s"],
+        "summary": record["summary"],
+        "next": (
+            f"Exécution partielle : reprends avec start_index={outcome['completed']}."
+            if outcome["partial"]
+            else "Compare deux bancs avec `compare_benchmarks` avant de conclure."
+        ),
+    }
+
+
+def _benchmark_files() -> list[Path]:
+    directory = benchmarks_dir()
+    if not directory.is_dir():
+        return []
+    return sorted(directory.glob("*.json"), reverse=True)
+
+
+def list_benchmarks() -> dict[str, Any]:
+    """Bancs enregistrés (le plus récent d'abord), sans leurs lignes détaillées."""
+    items: list[dict[str, Any]] = []
+    for path in _benchmark_files()[:50]:
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        items.append(
+            {
+                "id": record.get("id") or path.stem,
+                "at": record.get("at"),
+                "label": record.get("label"),
+                "profile": record.get("profile"),
+                "repetitions": record.get("repetitions"),
+                "cases": record.get("cases"),
+                "partial": record.get("partial"),
+                "settings_fingerprint": record.get("settings_fingerprint"),
+                "config_fingerprint": record.get("config_fingerprint"),
+                "summary": record.get("summary"),
+            }
+        )
+    return {
+        "count": len(items),
+        "directory": str(benchmarks_dir()),
+        "benchmarks": items,
+    }
+
+
+def compare_benchmarks(before_id: str, after_id: str) -> dict[str, Any]:
+    """Verdict entre deux bancs : gain, régression ou **non concluant**.
+
+    Les deux bancs doivent porter les mêmes cas ; l'écart doit dépasser à la
+    fois le minimum utile de la métrique et le double de la dispersion observée.
+    """
+    wanted = {
+        str(before_id or "").strip(): "before",
+        str(after_id or "").strip(): "after",
+    }
+    loaded: dict[str, Any] = {}
+    for path in _benchmark_files():
+        record_id = path.stem
+        if record_id in wanted and record_id not in loaded:
+            try:
+                loaded[record_id] = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+    missing = [item for item in wanted if item not in loaded]
+    if missing:
+        return {
+            "refused": [f"banc introuvable : {', '.join(missing)}"],
+            "available": [path.stem for path in _benchmark_files()[:20]],
+        }
+    verdict = benchmark.compare(
+        loaded[str(before_id).strip()], loaded[str(after_id).strip()]
+    )
+    verdict["before"] = str(before_id).strip()
+    verdict["after"] = str(after_id).strip()
+    return verdict
+
+
 def recent_searches(limit: int = DEFAULT_TRACE_LIMIT) -> dict[str, Any]:
     """Dernières recherches journalisées (métadonnées seulement)."""
     bounded = max(1, min(int(limit or DEFAULT_TRACE_LIMIT), 50))
@@ -831,6 +1072,40 @@ def optimizer_local_tools() -> tuple[LocalTool, ...]:
             rollback_config_change(
                 str(arguments.get("version") or ""),
                 force=bool(arguments.get("force")),
+            )
+        )
+
+    def cases(arguments: dict) -> str:
+        return _json(benchmark_cases())
+
+    def add_case(arguments: dict) -> str:
+        return _json(add_benchmark_case(arguments.get("case") or {}))
+
+    def run_bench(arguments: dict) -> str:
+        selected = arguments.get("cases")
+        return _json(
+            run_benchmark(
+                profile=str(arguments.get("profile") or "balanced"),
+                label=str(arguments.get("label") or ""),
+                cases=[str(item) for item in selected] if selected else None,
+                repetitions=int(
+                    arguments.get("repetitions") or benchmark.DEFAULT_REPETITIONS
+                ),
+                max_seconds=float(
+                    arguments.get("max_seconds") or DEFAULT_BENCH_SECONDS
+                ),
+                start_index=int(arguments.get("start_index") or 0),
+            )
+        )
+
+    def benchmarks(arguments: dict) -> str:
+        return _json(list_benchmarks())
+
+    def compare_benches(arguments: dict) -> str:
+        return _json(
+            compare_benchmarks(
+                str(arguments.get("before") or ""),
+                str(arguments.get("after") or ""),
             )
         )
 
@@ -1004,11 +1279,121 @@ def optimizer_local_tools() -> tuple[LocalTool, ...]:
             },
             rollback,
         ),
+        spec(
+            "benchmark_cases",
+            "Reference query set of the benchmark: shipped cases (it, news, legal, "
+            "academic, internal documents, mixed, ambiguous, multilingual) plus "
+            "your own. Each case has an id, a category, a brief and optional "
+            "keywords/sources/profile.",
+            {"type": "object", "properties": {}, "required": []},
+            cases,
+        ),
+        spec(
+            "add_benchmark_case",
+            "Add a real query of the user's own usage to the benchmark "
+            "(`{brief, category, keywords?, sources?, profile?}`). The benchmark "
+            "is only worth its cases.",
+            {
+                "type": "object",
+                "properties": {
+                    "case": {
+                        "type": "object",
+                        "description": (
+                            "`brief` (required), `category`, optional `keywords` "
+                            "(list of term lists), `sources` (web, rag, ragweb), "
+                            "`profile`."
+                        ),
+                    }
+                },
+                "required": ["case"],
+            },
+            add_case,
+        ),
+        spec(
+            "run_benchmark",
+            "Run reference cases through the real deployment and save the result. "
+            "Bounded: at most 20 cases, 3 repetitions and 600 s; when the time "
+            "budget cuts it, the run is saved as partial and `start_index` resumes "
+            "it. Use it **before and after** a change, on the same cases.",
+            {
+                "type": "object",
+                "properties": {
+                    "profile": {
+                        "type": "string",
+                        "description": "`fast`, `balanced` or `extended`.",
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "Short label, e.g. `baseline` or `max_urls-10`.",
+                    },
+                    "cases": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            f"Case ids (default: first {DEFAULT_BENCH_CASES})."
+                        ),
+                    },
+                    "repetitions": {
+                        "type": "integer",
+                        "description": f"1–{MAX_BENCH_REPETITIONS} (default 2).",
+                    },
+                    "max_seconds": {
+                        "type": "number",
+                        "description": (
+                            f"Time budget, ≤ {int(MAX_BENCH_SECONDS)} s "
+                            f"(default {int(DEFAULT_BENCH_SECONDS)})."
+                        ),
+                    },
+                    "start_index": {
+                        "type": "integer",
+                        "description": "Resume a partial run at this index.",
+                    },
+                },
+                "required": [],
+            },
+            run_bench,
+        ),
+        spec(
+            "list_benchmarks",
+            "Saved benchmark runs (newest first) with their summary and "
+            "fingerprints. Use two of them with `compare_benchmarks`.",
+            {"type": "object", "properties": {}, "required": []},
+            benchmarks,
+        ),
+        spec(
+            "compare_benchmarks",
+            "Verdict between two runs: `gain`, `regression` or `non concluant`. "
+            "Refused when the case sets differ; a metric counts only if the gap "
+            "exceeds its minimum useful delta **and** twice the observed "
+            "dispersion; one regression forbids an overall gain.",
+            {
+                "type": "object",
+                "properties": {
+                    "before": {"type": "string", "description": "Baseline run id."},
+                    "after": {"type": "string", "description": "Compared run id."},
+                },
+                "required": ["before", "after"],
+            },
+            compare_benches,
+        ),
     )
 
 
 __all__ = [
     "CONFIG_HISTORY_DIRNAME",
+    "DEFAULT_BENCH_CASES",
+    "DEFAULT_BENCH_SECONDS",
+    "MAX_BENCH_CASES",
+    "MAX_BENCH_REPETITIONS",
+    "MAX_BENCH_SECONDS",
+    "add_benchmark_case",
+    "benchmark_cases",
+    "benchmark_cases_path",
+    "benchmarks_dir",
+    "compare_benchmarks",
+    "list_benchmarks",
+    "run_benchmark",
+    "use_app",
     "CONFIG_HISTORY_MAX",
     "COST_KEYS",
     "DEFAULT_TRACE_LIMIT",

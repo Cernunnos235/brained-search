@@ -4,7 +4,7 @@ Suivi de l'application des conseils de `agent 1 propositions.md` et
 `agent 2 réponse.md`. Ce fichier est mis à jour à chaque lot de travail : il dit
 ce qui est **fait et vérifié**, ce qui **reste**, et ce qui attend une décision.
 
-Dernière mise à jour : lot 2 (voir §1.7) — décision « écriture autonome » appliquée.
+Dernière mise à jour : lot 3 (voir §1.9) — banc d'essai livré, verdict « non concluant » inclus.
 
 ## 0. Convention de statut
 
@@ -176,6 +176,37 @@ route est conservé._
   verrous, booléen, application relue, sauvegarde, `change_id` périmé, coût,
   rollback, refus d'écraser une modification concurrente).
 
+### 1.9 Banc d'essai de la recherche (lot 3, item 2.2) ✅
+
+_Conseil : agent 1 §3 (banc avant tout réglage), agent 2 §11–§12 (jeu de
+requêtes par catégorie, un changement à la fois, plusieurs passages, seuil fixé
+à l'avance)._
+
+- `libs/brained_search/brained_search/benchmark.py` : 16 cas livrés (it,
+  actualité, juridique, académique, documents internes, mixte, ambigu,
+  multilingue, factuel, analyse), complétés par
+  `saves/optimization/benchmark_cases.json` ; un cas du fichier **remplace**
+  celui du jeu livré de même identifiant, il ne le supprime pas.
+- `run()` : cas × répétitions sur l'orchestrateur **réel**, budget de temps
+  vérifié **entre** les recherches, exécution partielle enregistrée et
+  **reprenable** (`start_index`) ; un cas en erreur n'arrête pas le banc ;
+  compteurs de fournisseurs relevés autour de chaque cas (coût attribuable).
+- `summarize()` / `compare()` : médiane, p90 et dispersion (MAD) ; une métrique
+  ne conclut que si l'écart dépasse son **minimum utile** (2 s, 1 URL, 0,05 de
+  taux vérifié…) **et** deux fois la dispersion observée ; une seule régression
+  interdit un gain global ; deux bancs aux cas différents sont déclarés non
+  comparables ; « **non concluant** » est un verdict de première classe.
+- Outils de l'agent : `benchmark_cases`, `add_benchmark_case`, `run_benchmark`
+  (≤ 20 cas, ≤ 3 répétitions, ≤ 600 s), `list_benchmarks`, `compare_benchmarks`.
+  Le banc a besoin de l'application : elle est posée au moment où l'agent
+  construit ses outils (`optimizer_kit.use_app`).
+- Prompt : section « Banc d'essai (la preuve, pas la proxy) » — mêmes cas avant
+  et après, au moins deux répétitions, jamais de « c'est meilleur » sans
+  `compare_benchmarks`.
+- Tests : `libs/brained_search/tests/test_benchmark.py` (unicité des cas,
+  fichier utilisateur, exécution bornée et reprise, cas en erreur, agrégats,
+  gain, non concluant, régression, refus de comparaison, bornes des outils).
+
 ### 1.8 Changements de comportement à connaître
 
 - **Rupture** : `test_plugin` n'accepte plus `confirmed`. Un client qui
@@ -188,12 +219,12 @@ route est conservé._
 
 ---
 
-## 2. Lot 3 — reste à faire, dans l'ordre conseillé
+## 2. Lot 4 — reste à faire, dans l'ordre conseillé
 
 | #    | Élément                                                                                                                                                                                                                                                                                                                                                | Source                      | Statut |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------- | ------ |
 | 2.1  | **Cycle d'application sûr des réglages** — _fait au lot 2, option « écriture autonome »_ : diff chiffré → application validée → sauvegarde versionnée → relecture → rollback, `change_id` périmé refusé, hausse de coût soumise à accord explicite (voir §1.7)                                                                                         | agent 2 §13, agent 1 §9     | ✅     |
-| 2.2  | **Banc d'essai de requêtes** : 15–30 briefs issus de l'usage réel, par catégorie, mis à jour ; 3 répétitions ; conclusion « non concluant » quand la variance domine                                                                                                                                                                                   | agent 1 §3, agent 2 §11–§12 | ⬜     |
+| 2.2  | **Banc d'essai de requêtes** — _fait au lot 3_ : 16 cas livrés complétés par les tiens, exécution bornée et reprenable, agrégats médiane/p90/MAD, verdict gain / régression / **non concluant** (voir §1.9)                                                                                                                                            | agent 1 §3, agent 2 §11–§12 | ✅     |
 | 2.3  | **Signal utilisateur** 👍/👎 et sources ouvertes, enregistrés dans le journal (le taux d'affirmations vérifiées ne mesure que la cohérence avec les sources, pas la pertinence)                                                                                                                                                                        | agent 2 §10, agent 1 §4     | ⬜     |
 | 2.4  | **Validation statique renforcée** de `validate_plugin` : `search` asynchrone, cohérence `target`/`uses`/gabarit/familles de sortie, imports non déclarés ou manifestement indisponibles, refus de `eval`/`exec`/`subprocess`. ⚠️ Ne prétend jamais prouver la disponibilité d'un import : c'est la limite de la proposition de l'agent 1 (agent 2 §19) | agent 1 §3, agent 2 §19     | ⬜     |
 | 2.5  | **Trace de test indexée par racine + nom + empreinte** : deux racines contenant un plugin de même nom partagent aujourd'hui la même entrée (`plugin_test_record(name)`), et un test lancé hors du pont ktem n'est pas tracé                                                                                                                            | agent 1 §6, agent 2 §6      | ⬜     |
@@ -232,12 +263,13 @@ route est conservé._
 # depuis la racine du dépôt
 .venv/bin/python -m pytest libs/brained_search/tests -q      # 1086 tests
 .venv/bin/python -m pytest libs/ktem/ktem_tests -q           # 385 tests
+.venv/bin/python -m pytest libs/brained_search/tests/test_benchmark.py -q  # 13 tests
 .venv/bin/python scripts/generate_settings_reference.py --check
 .venv/bin/pre-commit run --files <fichiers modifiés>
 ```
 
 Les deux suites ensemble : `pytest libs/brained_search/tests libs/ktem/ktem_tests -q`
-→ 1471 tests au vert après le lot 2.
+→ 1484 tests au vert après le lot 3.
 
 Ce qui est **vérifié** par ces commandes : référence des réglages synchrone avec
 le code, absence de secret dans la configuration effective et le journal,
@@ -247,11 +279,14 @@ test (inconnue, fabriquée, expirée, réutilisée, paramètres différents, fic
 modifiés), refus du kit sans jeton, interface qui délivre le jeton, et cycle
 d'écriture (clés verrouillées et hors bornes refusées, `change_id` périmé,
 accord de coût, valeur relue, sauvegarde, rollback, refus d'écraser une
-modification concurrente).
+modification concurrente), et banc d'essai (cas uniques, fichier utilisateur,
+exécution bornée et reprise, agrégats, gain / non concluant / régression, refus
+de comparer deux jeux de cas différents).
 
-Ce qui **n'est pas** vérifié ici : les gains de recherche eux-mêmes (aucun banc
-d'essai n'existe encore, cf. 2.2), le coût en crédits des fournisseurs facturés
-(les compteurs comptent les appels, pas les crédits), et l'isolation des tests
-de plugin (2.8, non implémentée). Comme l'agent peut désormais écrire, cette
-limite devient la principale : une application réussie prouve que le réglage est
-**appliqué**, pas qu'il est **meilleur**.
+Ce qui **n'est pas** vérifié ici : **aucun banc n'a encore été exécuté sur un
+déploiement réel** — la mécanique (cas, bornes, agrégats, verdict) est testée,
+les chiffres restent à produire par toi ; le coût en crédits des fournisseurs
+facturés (les compteurs comptent les appels, pas les crédits) ; et l'isolation
+des tests de plugin (2.8, non implémentée). Autrement dit : un réglage appliqué
+est prouvé **appliqué**, pas encore **meilleur** — il manque une première paire
+de bancs sur tes propres requêtes.

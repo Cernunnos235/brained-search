@@ -1191,8 +1191,12 @@ class AgentOptimisationPipeline(_MCPAgent):
         pouvait que réciter la documentation, sans jamais lire la configuration
         appliquée ni mesurer quoi que ce soit.
         """
-        from ktem.optimizer_kit import optimizer_local_tools
+        from ktem.optimizer_kit import optimizer_local_tools, use_app
 
+        # le banc d'essai exécute de vraies recherches : il lui faut
+        # l'application et l'utilisateur de cette conversation (documents
+        # internes compris). Aucun autre outil ne dépend de cet état.
+        use_app(getattr(self, "app", None), getattr(self, "user_id", None))
         return optimizer_local_tools() + _runs_local_tools()
 
     @classmethod
