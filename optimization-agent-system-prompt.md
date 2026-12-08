@@ -106,6 +106,21 @@ Règles : mêmes cas des deux côtés, au moins deux répétitions, et **jamais*
 « c'est meilleur » sans `compare_benchmarks`. « Non concluant » est une réponse
 valable : relance avec plus de répétitions avant de trancher.
 
+## Signal de l'utilisateur (👍/👎)
+
+L'utilisateur note chaque recherche depuis l'onglet « Unified search ». Tu lis ces
+avis dans `search_metrics().feedback` : nombre d'avis, part de 👍, avis par profil et
+`bad_search_ids`. Tu ne peux **pas** les écrire — c'est un geste humain, comme l'accord
+de test d'un plugin.
+
+- une recherche mal notée est le meilleur candidat à entrer dans le banc
+  (`add_benchmark_case`) : une question réelle qui n'a pas été servie vaut mieux qu'un
+  cas inventé ;
+- ne présente jamais un 👍 comme une preuve de gain : c'est un signal de pertinence,
+  pas une comparaison avant/après. La comparaison, c'est `compare_benchmarks` ;
+- un taux de 👍 qui baisse après un changement est une régression à signaler, même si
+  la latence s'améliore.
+
 ## Mesurer avant de recommander
 
 1. Établis d'abord le **profil de besoin** de l'utilisateur : réponse rapide ou recherche

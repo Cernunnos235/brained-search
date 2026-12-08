@@ -4,7 +4,7 @@ Suivi de l'application des conseils de `agent 1 propositions.md` et
 `agent 2 réponse.md`. Ce fichier est mis à jour à chaque lot de travail : il dit
 ce qui est **fait et vérifié**, ce qui **reste**, et ce qui attend une décision.
 
-Dernière mise à jour : lot 3 (voir §1.9) — banc d'essai livré, verdict « non concluant » inclus.
+Dernière mise à jour : lot 4 (voir §1.10) — signal utilisateur 👍/👎 livré.
 
 ## 0. Convention de statut
 
@@ -207,6 +207,34 @@ requêtes par catégorie, un changement à la fois, plusieurs passages, seuil fi
   fichier utilisateur, exécution bornée et reprise, cas en erreur, agrégats,
   gain, non concluant, régression, refus de comparaison, bornes des outils).
 
+### 1.10 Signal de l'utilisateur 👍/👎 (lot 4, item 2.3) ✅
+
+_Conseil : agent 2 §10 (le taux de citations vérifiées ne mesure pas la
+pertinence ; il faut un signal utilisateur), agent 1 §4._
+
+- `libs/brained_search/brained_search/feedback.py` : journal borné
+  `saves/optimization/search_feedback.jsonl`, une entrée par avis
+  (`search_id`, `verdict`, sources ouvertes, commentaire court, profil),
+  rotation, lecture tolérante aux lignes corrompues, `summary()` (compteurs,
+  taux, par profil, `bad_search_ids`) et `join()` qui rapproche les avis des
+  recherches journalisées par `search_id`.
+- **Geste humain** : deux boutons « 👍 Utile » / « 👎 Pas utile » sous la
+  réponse de l'onglet « Unified search », plus un commentaire facultatif. Le
+  `search_id` de la dernière recherche est porté par un `gr.State` (19e
+  sortie de « Run search »), donc l'avis se rattache sans recopie. **Aucun outil
+  de l'agent n'écrit un avis** — même raison qui interdit `confirmed=True` pour
+  un test de plugin : un modèle ne s'attribue pas un 👍.
+- `optimizer_kit.search_metrics()` porte désormais un bloc `feedback` (avis,
+  part de 👍, par profil, recherches mal notées) : l'agent lit le signal sans
+  pouvoir le produire.
+- Prompt : section « Signal de l'utilisateur (👍/👎) » — une recherche mal notée
+  est le meilleur candidat au banc, un 👍 n'est pas une preuve de gain, et une
+  baisse du taux de 👍 est une régression même si la latence s'améliore.
+- Tests : `libs/brained_search/tests/test_feedback.py` (rattachement, refus,
+  rotation, agrégats, jointure) et
+  `ktem_tests/test_brained_search_feedback.py` (boutons de l'onglet,
+  rattachement au `search_id`, métriques, absence d'outil d'écriture).
+
 ### 1.8 Changements de comportement à connaître
 
 - **Rupture** : `test_plugin` n'accepte plus `confirmed`. Un client qui
@@ -219,13 +247,13 @@ requêtes par catégorie, un changement à la fois, plusieurs passages, seuil fi
 
 ---
 
-## 2. Lot 4 — reste à faire, dans l'ordre conseillé
+## 2. Lot 5 — reste à faire, dans l'ordre conseillé
 
 | #    | Élément                                                                                                                                                                                                                                                                                                                                                | Source                      | Statut |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------- | ------ |
 | 2.1  | **Cycle d'application sûr des réglages** — _fait au lot 2, option « écriture autonome »_ : diff chiffré → application validée → sauvegarde versionnée → relecture → rollback, `change_id` périmé refusé, hausse de coût soumise à accord explicite (voir §1.7)                                                                                         | agent 2 §13, agent 1 §9     | ✅     |
 | 2.2  | **Banc d'essai de requêtes** — _fait au lot 3_ : 16 cas livrés complétés par les tiens, exécution bornée et reprenable, agrégats médiane/p90/MAD, verdict gain / régression / **non concluant** (voir §1.9)                                                                                                                                            | agent 1 §3, agent 2 §11–§12 | ✅     |
-| 2.3  | **Signal utilisateur** 👍/👎 et sources ouvertes, enregistrés dans le journal (le taux d'affirmations vérifiées ne mesure que la cohérence avec les sources, pas la pertinence)                                                                                                                                                                        | agent 2 §10, agent 1 §4     | ⬜     |
+| 2.3  | **Signal utilisateur** — _fait au lot 4_ : boutons 👍/👎 dans l'onglet, journal borné, jointure par `search_id`, bloc `feedback` dans `search_metrics`, aucun outil d'écriture pour l'agent (voir §1.10)                                                                                                                                               | agent 2 §10, agent 1 §4     | ✅     |
 | 2.4  | **Validation statique renforcée** de `validate_plugin` : `search` asynchrone, cohérence `target`/`uses`/gabarit/familles de sortie, imports non déclarés ou manifestement indisponibles, refus de `eval`/`exec`/`subprocess`. ⚠️ Ne prétend jamais prouver la disponibilité d'un import : c'est la limite de la proposition de l'agent 1 (agent 2 §19) | agent 1 §3, agent 2 §19     | ⬜     |
 | 2.5  | **Trace de test indexée par racine + nom + empreinte** : deux racines contenant un plugin de même nom partagent aujourd'hui la même entrée (`plugin_test_record(name)`), et un test lancé hors du pont ktem n'est pas tracé                                                                                                                            | agent 1 §6, agent 2 §6      | ⬜     |
 | 2.6  | **Brouillons orphelins** : choisir entre un chemin contrôlé brouillon → création désactivée → validation, ou retirer la fonctionnalité ; séparer dossiers de plugins et fichiers de brouillons dans la racine                                                                                                                                          | agent 1 §7                  | ❓     |
@@ -264,12 +292,13 @@ requêtes par catégorie, un changement à la fois, plusieurs passages, seuil fi
 .venv/bin/python -m pytest libs/brained_search/tests -q      # 1086 tests
 .venv/bin/python -m pytest libs/ktem/ktem_tests -q           # 385 tests
 .venv/bin/python -m pytest libs/brained_search/tests/test_benchmark.py -q  # 13 tests
+.venv/bin/python -m pytest libs/brained_search/tests/test_feedback.py -q   # 7 tests
 .venv/bin/python scripts/generate_settings_reference.py --check
 .venv/bin/pre-commit run --files <fichiers modifiés>
 ```
 
 Les deux suites ensemble : `pytest libs/brained_search/tests libs/ktem/ktem_tests -q`
-→ 1484 tests au vert après le lot 3.
+→ 1496 tests au vert après le lot 4.
 
 Ce qui est **vérifié** par ces commandes : référence des réglages synchrone avec
 le code, absence de secret dans la configuration effective et le journal,
@@ -281,7 +310,9 @@ d'écriture (clés verrouillées et hors bornes refusées, `change_id` périmé,
 accord de coût, valeur relue, sauvegarde, rollback, refus d'écraser une
 modification concurrente), et banc d'essai (cas uniques, fichier utilisateur,
 exécution bornée et reprise, agrégats, gain / non concluant / régression, refus
-de comparer deux jeux de cas différents).
+de comparer deux jeux de cas différents), et signal utilisateur (rattachement
+par `search_id`, refus d'un avis non rattachable, rotation, agrégats, jointure,
+boutons de l'onglet, absence d'outil d'écriture côté agent).
 
 Ce qui **n'est pas** vérifié ici : **aucun banc n'a encore été exécuté sur un
 déploiement réel** — la mécanique (cas, bornes, agrégats, verdict) est testée,

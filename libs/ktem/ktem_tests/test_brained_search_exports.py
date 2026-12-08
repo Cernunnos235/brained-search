@@ -178,8 +178,9 @@ def test_error_paths_clear_the_answer_and_the_plugin_block(failing_orchestrator)
     failed = asyncio.run(page.BrainedSearchPage._run(page_obj, **_run_kwargs()))
 
     for outputs in (short, failed):
-        # une sortie de plus que de champs affichés : le bloc plugin est dernier
-        assert len(outputs) == 18
+        # 19 sorties : champs affichés, bloc plugin, puis le `search_id` de la
+        # recherche (rattachement de l'avis 👍/👎)
+        assert len(outputs) == 19
         # l'answer est un texte vide, pas une liste : Gradio applique
         # ``expandtabs`` à la valeur d'un gr.Markdown et une liste lève
         # AttributeError, donc la mise à jour (et la purge) n'arrivait jamais
@@ -225,11 +226,12 @@ def test_run_appends_the_plugin_block(monkeypatch, tmp_path):
     outputs = asyncio.run(page.BrainedSearchPage._run(page_obj, **_run_kwargs()))
 
     # une sortie de plus par recherche : les index des champs du plan ne bougent
-    assert len(outputs) == 18
+    assert len(outputs) == 19
     assert outputs[0].startswith("✅")
     assert outputs[1] == "ok"
-    assert "Résultats du plugin demo_echo" in outputs[-1]
-    assert "piste" in outputs[-1]
+    assert "Résultats du plugin demo_echo" in outputs[-2]
+    assert "piste" in outputs[-2]
+    assert outputs[-1] == "plugin1", "le search_id de la recherche est la dernière"
     # rien dans le statut ni dans la réponse : trace et erreurs restent à part
     assert "demo_echo" not in outputs[0]
     assert "demo_echo" not in outputs[1]

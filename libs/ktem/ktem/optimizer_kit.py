@@ -41,7 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from brained_search import benchmark, settings_reference, trace_journal
+from brained_search import benchmark, feedback, settings_reference, trace_journal
 from brained_search.config import (
     PROFILE_OVERRIDE_KEYS,
     PROFILE_TOOLS,
@@ -91,6 +91,39 @@ def journal_path() -> Path:
 def journal() -> trace_journal.TraceJournal:
     """Journal borné de l'application (lecture des métriques)."""
     return trace_journal.TraceJournal(journal_path(), trace_journal.DEFAULT_MAX_RECORDS)
+
+
+def feedback_path() -> Path:
+    """Journal des avis 👍/👎 de l'utilisateur (``saves/optimization/``).
+
+    Écrit par l'interface seule (les boutons de l'onglet « Unified search ») :
+    un modèle ne peut pas s'attribuer un avis. L'agent le lit.
+    """
+    return saves.kind_dir("optimization") / feedback.FEEDBACK_FILE_NAME
+
+
+def record_search_feedback(
+    search_id: str,
+    verdict: str,
+    *,
+    opened_sources: Optional[list[str]] = None,
+    comment: str = "",
+    profile: str = "",
+) -> dict[str, Any]:
+    """Enregistre un avis **humain** sur une recherche (geste de l'interface)."""
+    return feedback.record(
+        feedback_path(),
+        search_id,
+        verdict,
+        opened_sources=opened_sources,
+        comment=comment,
+        profile=profile,
+    )
+
+
+def search_feedback_summary(limit: int = 500) -> dict[str, Any]:
+    """Compteurs et taux d'avis, avec les recherches mal notées."""
+    return feedback.summary(feedback_path(), limit)
 
 
 def _json(value: Any) -> str:
@@ -1007,6 +1040,9 @@ def search_metrics(limit: int = 200) -> dict[str, Any]:
     """
     bounded = max(1, min(int(limit or 200), trace_journal.DEFAULT_MAX_RECORDS))
     summary = journal().summary(bounded)
+    # le signal humain se joint aux recherches par `search_id` : sans lui, le
+    # taux d'affirmations vérifiées ne dit rien de la pertinence
+    summary["feedback"] = feedback.summary(feedback_path(), max(bounded, 100))
     summary["settings_fingerprint"] = settings_reference.settings_fingerprint()
     summary["config_fingerprint"] = bridge.configuration_fingerprint()
     summary["hint"] = (

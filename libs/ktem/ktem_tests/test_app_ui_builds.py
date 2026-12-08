@@ -107,10 +107,11 @@ def test_the_full_ui_builds():
         "brained_search",
         "deep_brained_search",
     )
-    # les 18 sorties de « Run search » n'ont pas changé
+    # 19 sorties de « Run search » : les 18 précédentes plus le `search_id` de
+    # la recherche, qui rattache l'avis 👍/👎 à sa ligne de journal
     run_outputs = [
         len(block_function.outputs or [])
         for block_function in demo.fns.values()
         if getattr(block_function.fn, "__name__", "") == "_run"
     ]
-    assert run_outputs == [18]
+    assert run_outputs == [19]

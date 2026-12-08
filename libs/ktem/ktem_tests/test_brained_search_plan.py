@@ -205,6 +205,13 @@ def test_plan_fills_empty_fields(page):
     assert "Plan (sel_LLM)" in outputs[0]
 
 
+def test_the_last_output_carries_the_search_id_for_feedback(page):
+    """L'avis 👍/👎 se rattache à la recherche sans que l'utilisateur la copie."""
+    outputs = run(page, FakeOrchestrator(FakeLLM2()))
+
+    assert outputs[-1] == "abc123"
+
+
 def test_explicit_values_win(page):
     orchestrator = FakeOrchestrator(FakeLLM2())
     outputs = run(

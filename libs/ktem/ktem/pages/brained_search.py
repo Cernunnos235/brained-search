@@ -59,6 +59,7 @@ from brained_search.models import (
 )
 from brained_search.planner import ResearchPlan, plan_research
 from brained_search.providers.searxng import STANDARD_CATEGORIES
+from ktem import optimizer_kit
 from ktem.app import BasePage
 from ktem.brained_search_bridge import FALLBACK_PROVIDERS as LLM_FALLBACK_PROVIDERS
 from ktem.brained_search_bridge import (
@@ -1429,6 +1430,20 @@ class BrainedSearchPage(BasePage):
                 self.status = gr.Markdown("")
             with gr.Column(scale=2):
                 self.answer = gr.Markdown(label="Answer")
+                # Signal de l'utilisateur : le seul juge de la pertinence. Le
+                # ``search_id`` de la dernière recherche est porté par un
+                # ``State`` pour que l'avis soit rattachable sans le recopier.
+                self.last_search_id = gr.State("")
+                with gr.Row():
+                    self.btn_feedback_good = gr.Button("👍 Utile", size="sm")
+                    self.btn_feedback_bad = gr.Button("👎 Pas utile", size="sm")
+                    self.feedback_comment = gr.Textbox(
+                        label="Commentaire (facultatif)",
+                        placeholder="ce qui manquait, ce qui était hors sujet…",
+                        scale=3,
+                        container=False,
+                    )
+                self.feedback_status = gr.Markdown("")
                 # résultats des plugins de cible « output » : à part de la
                 # synthèse, un bloc replié par plugin
                 self.plugin_results = gr.HTML("", elem_id="plugin-results")
@@ -2347,7 +2362,20 @@ class BrainedSearchPage(BasePage):
                 self.freshness,
                 self.categories,
                 self.plugin_results,
+                self.last_search_id,
             ],
+        )
+        self.btn_feedback_good.click(
+            self._feedback_good,
+            inputs=[self.last_search_id, self.feedback_comment],
+            outputs=[self.feedback_status],
+            show_progress="hidden",
+        )
+        self.btn_feedback_bad.click(
+            self._feedback_bad,
+            inputs=[self.last_search_id, self.feedback_comment],
+            outputs=[self.feedback_status],
+            show_progress="hidden",
         )
         self.btn_settings_save.click(
             self._save_settings_preset,
@@ -2692,6 +2720,36 @@ class BrainedSearchPage(BasePage):
             return (gr.update(), gr.update(), gr.update(), gr.update(), "")
         return (*self._plan_outputs(plan), f"**Plan (sel_LLM)** — {plan.summary()}")
 
+    def _record_feedback(self, verdict, search_id, comment="") -> str:
+        """Enregistre l'avis 👍/👎 de l'utilisateur sur la dernière recherche.
+
+        C'est un geste **humain** : l'agent d'optimisation lit ces avis mais ne
+        peut pas les écrire (sinon il s'attribuerait un 👍). L'avis est rattaché
+        au ``search_id``, donc à la ligne de journal correspondante.
+        """
+        target = str(search_id or "").strip()
+        if not target:
+            return (
+                "Lancez d'abord une recherche : l'avis se rattache à son identifiant."
+            )
+        try:
+            entry = optimizer_kit.record_search_feedback(
+                target, verdict, comment=comment
+            )
+        except Exception as exc:  # noqa: BLE001 - l'interface affiche, elle ne lève pas
+            return f"❌ Avis non enregistré : {type(exc).__name__}: {exc}"
+        label = "👍 utile" if entry.get("verdict") == "good" else "👎 pas utile"
+        return (
+            f"Avis enregistré pour `{target}` : **{label}**. "
+            "Il est lu par l'agent d'optimisation, jamais écrit par lui."
+        )
+
+    def _feedback_good(self, search_id, comment) -> str:
+        return self._record_feedback("good", search_id, comment)
+
+    def _feedback_bad(self, search_id, comment) -> str:
+        return self._record_feedback("bad", search_id, comment)
+
     async def _run(
         self,
         brief,
@@ -2792,6 +2850,7 @@ class BrainedSearchPage(BasePage):
             gr.update(),
             gr.update(),
             gr.update(),
+            "",
             "",
         )
 
@@ -3134,4 +3193,5 @@ class BrainedSearchPage(BasePage):
             export_json,
             *plan_updates,
             plugin_block,
+            result.search_id,
         )
