@@ -106,8 +106,9 @@ describe_plugins(root=None) -> list[dict]       # racine absente ou invalide => 
 describe_plugin(root, name) -> dict | None      # None si nom invalide/absent/hors racine
 ```
 
-Chaque entrée décrite porte : `name`, `path`, `entry_point`, `target`, `uses`,
-`max_results`, `version`, `active_version`, `versions` (noms `vNNNN` triés),
+Chaque entrée décrite porte : `name`, `api_version`, `path`, `entry_point`,
+`target`, `uses`, `max_results`, `version`, `active_version`, `versions` (noms
+`vNNNN` triés),
 `versions_detail` (`[{name, active, path, has_plugin_py}]`), `has_config`,
 `has_plugin_py`, `has_working_plugin_py`, `enabled` (bool), `source`
 (`"working"` ou `"version"`), `effective_path` (dossier réellement chargé),
@@ -155,15 +156,93 @@ remove_plugin(root, name, confirm=False) -> {"removed", "path"}
   manifeste déclare un autre `name` est refusé.
 - `delete_snapshot` refuse le snapshot actif : revenir d'abord aux fichiers de
   travail, pour qu'un manifeste ne pointe jamais une version absente.
-- `create_plugin` crée `manifest.json`, `plugin.py` (gabarit sans réseau) et
-  `config.toml` avec `enabled = false` ; la racine est créée si elle manque
-  (action d'administration explicite). Nom `^[a-z0-9_]+$` non réservé, dossier
-  inexistant, cible/`uses`/gabarit valides. `README.md` n'est pas écrit (il
-  reste facultatif et s'ajoute par `write_plugin_file`).
+- `create_plugin` crée `manifest.json`, `plugin.py` (gabarit), `config.toml`
+  avec `enabled = false` et un `README.md` qui décrit le cycle
+  valider/tester/activer ; la racine est créée si elle manque (action
+  d'administration explicite). Nom `^[a-z0-9_]+$` non réservé, dossier
+  inexistant, cible/`uses`/gabarit valides. Le manifeste écrit porte
+  `api_version` (voir §3 bis).
 - `remove_plugin` exige `confirm=True` (suppression irréversible).
 
 `RESERVED_NAMES` interdit les noms de cibles (`llm1`, `llm2`, `scraper`,
 `output`) et ceux des fournisseurs (`searxng`, `langsearch`, `brightdata`…).
+
+## 3 bis. Version de contrat, gabarits, validation sans exécution
+
+```python
+API_VERSION = 1                       # version de contrat acceptée par ce socle
+TEMPLATES = ("echo", "data", "fetch", "hits", "passages")
+TEMPLATE_TARGETS = {"echo": ("llm2", "scraper", "llm1", "output"),
+                    "data": ("output",), "fetch": ("scraper",),
+                    "hits": ("llm2", "scraper"), "passages": ("llm1",)}
+render_plugin_template(target, uses="both", template="echo",
+                       name="mon_plugin") -> dict   # {"plugin_py", "manifest", …}
+validate_plugin_folder(root, name) -> dict           # {"ok", "errors", "warnings", …}
+```
+
+**`api_version`** est un entier du manifeste, absent des manifestes antérieurs
+(il vaut alors `API_VERSION`). Une valeur supérieure à celle du socle est
+refusée **au chargement**, avec le message `api_version N non prise en charge (contrat 1 attendu)` : le plugin n'est pas chargé, aucun code n'est exécuté, et
+les autres plugins continuent de fonctionner. Une valeur non entière est
+refusée de la même façon. C'est la seule façon propre de refuser un plugin
+incompatible : un échec à l'exécution serait plus tardif et moins lisible.
+
+**Gabarits** : `echo` (défaut) accepte les quatre cibles et ne fait aucun appel
+réseau ; `data` (`output`), `fetch` (`scraper`), `hits` (`llm2`/`scraper`) et
+`passages` (`llm1`) montrent la forme attendue et lisent leur entrée dans les
+**clés libres** de `config.toml` (`source`, `url`, `urls`, `text`). Sans cette
+configuration, ils rendent une sortie vide : un gabarit créé reste donc inerte,
+et son test ne déclenche aucun accès réseau imprévu. Un couple
+cible/gabarit incohérent lève `ValueError` en nommant le gabarit et sa cible.
+
+**`validate_plugin_folder`** est la validation **sans exécution** :
+
+- manifeste et `config.toml` : mêmes règles de normalisation que le chargeur,
+  donc mêmes messages (`describe_plugin` est réutilisé) ;
+- `plugin.py` du dossier **effectif** (snapshot actif s'il y en a un) : lecture
+  bornée puis `compile()`, jamais d'import ;
+- `entry_point` : `plugin:<attribut>`, l'attribut devant être défini au niveau
+  du module ; une fabrique `create_plugin` est signalée (elle est prioritaire au
+  chargement) ;
+- avertissements : `description` absente, `config.toml` absent, version active
+  différente des fichiers de travail.
+
+Retour : `{ok, name, target, uses, entry_point, api_version, effective_path, errors, warnings}`. Ne lève pas pour un plugin absent (l'erreur est dans
+`errors`). Ce que la validation **ne peut pas** voir : le contrat structurel
+d'une instance (cibles, familles de sortie, `search` asynchrone), qui n'est
+vérifié qu'à l'exécution par `test_plugin`.
+
+### Trace du dernier test
+
+```python
+FINGERPRINT_FILES = ("plugin.py", "manifest.json", "config.toml")
+TESTS_FILE_NAME = "plugin_tests.json"        # sous saves/
+record_plugin_test(root, name, result) -> dict
+plugin_test_record(name) -> dict | None
+plugin_fingerprint(root, name) -> str        # SHA-256 des fichiers effectifs
+plugin_test_state(root, name) -> str         # never | tested | failed | stale
+```
+
+Le pont d'interface (`ktem.utils.plugins`) enregistre le verdict de chaque
+`test_plugin`, avec l'empreinte SHA-256 des fichiers **effectivement chargés**.
+`stale` signifie que `plugin.py`, `manifest.json` ou `config.toml` a changé
+depuis le test : le code n'est donc plus celui qui a été testé, et l'interface
+comme l'assistant doivent le dire ainsi. La trace est une donnée d'affichage :
+elle n'entre ni dans le manifeste, ni dans une archive exportée.
+
+### Assistant « Créateur de plugins » (`ktem.plugin_agent_kit`)
+
+L'agent du chat dispose d'outils **locaux** (ils n'entrent pas dans la surface
+MCP publique) : `list_plugins`, `plugin_template`, `create_plugin`,
+`create_url_plugin`, `read_plugin_file`, `write_plugin_file`,
+`validate_plugin`, `test_plugin`, `snapshot_plugin`, `list_plugin_versions`.
+
+Il n'a **aucun** outil pour activer, désactiver, supprimer, importer une archive
+ou modifier l'allowlist : ces gestes restent ceux de l'utilisateur dans
+« Resources → Plugins ». `test_plugin` exige `confirmed: true`, qui n'est posé
+qu'après un accord explicite dans la conversation, parce que le test importe et
+exécute le code. Le prompt système (`plugin-agent-system-prompt.md`) porte le
+contrat, la boucle valider/tester/corriger et les règles de sécurité.
 
 ## 4. Plugins créés depuis une URL (page fixe ou modèle `{query}`)
 

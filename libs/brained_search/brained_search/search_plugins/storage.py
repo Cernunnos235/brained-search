@@ -8,6 +8,7 @@ plugins et gère les snapshots de version. Le chargement lui-même est dans
 
 from __future__ import annotations
 
+import ast
 import io
 import json
 import math
@@ -24,6 +25,7 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 from ..config import _env_str
 from .contract import (
     _NAME_RE,
+    API_VERSION,
     DEFAULT_PLUGIN_LOCAL,
     DEFAULT_PLUGIN_RESULTS,
     MAX_DESCRIPTION_CHARS,
@@ -74,6 +76,19 @@ PLUGIN_FILES: tuple[str, ...] = (
 )
 #: Taille maximale d'un fichier de plugin lu ou écrit (octets).
 MAX_PLUGIN_FILE_BYTES = 200_000
+#: Gabarits de ``plugin.py`` proposés à la création. ``echo`` (défaut) accepte
+#: les quatre cibles et ne lit rien hors du contexte ; les autres montrent la
+#: forme attendue par une cible, sans réseau tant que ``config.toml`` ne
+#: déclare pas d'URL ou de texte (un gabarit créé reste donc inerte).
+TEMPLATES: tuple[str, ...] = ("echo", "data", "fetch", "hits", "passages")
+#: Cibles acceptées par chaque gabarit.
+TEMPLATE_TARGETS: dict[str, tuple[str, ...]] = {
+    "echo": TARGETS,
+    "data": ("output",),
+    "fetch": ("scraper",),
+    "hits": ("llm2", "scraper"),
+    "passages": ("llm1",),
+}
 #: Taille maximale d'une archive zip importée (octets, compressée).
 MAX_ARCHIVE_BYTES = 2_000_000
 #: Taille maximale du contenu décompressé d'une archive importée (octets).
@@ -548,6 +563,21 @@ def _manifest_metadata(
             f"manifest.json : name {declared!r} différent du dossier {name!r}"
         )
 
+    # ``api_version`` est absent des manifestes antérieurs : il vaut alors la
+    # version courante. Une version supérieure à celle du socle est refusée ici,
+    # donc au chargement (:func:`loader.load_plugin` s'arrête sur une erreur de
+    # manifeste), avec un message lisible plutôt qu'un échec à l'exécution.
+    api_version = manifest.get("api_version", API_VERSION)
+    if isinstance(api_version, bool) or not isinstance(api_version, int):
+        errors.append("manifest.json : api_version doit être un entier")
+    elif not 1 <= api_version <= API_VERSION:
+        errors.append(
+            f"manifest.json : api_version {api_version} non prise en charge "
+            f"(contrat {API_VERSION} attendu)"
+        )
+    else:
+        meta["api_version"] = api_version
+
     active = manifest.get("active_version")
     if active in (None, ""):
         meta["active_version"] = None
@@ -870,6 +900,7 @@ def _describe_dir(root: Path, child: Path) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "name": child.name,
         "path": str(child),
+        "api_version": None,
         "entry_point": None,
         "target": None,
         "uses": None,
@@ -914,6 +945,7 @@ def _describe_dir(root: Path, child: Path) -> dict[str, Any]:
     meta, manifest_errors = _manifest_metadata(manifest, child.name)
     entry["errors"].extend(manifest_errors)
     for key in (
+        "api_version",
         "entry_point",
         "target",
         "uses",
@@ -1067,6 +1099,119 @@ def _write_text_atomic(path: Path, text: str) -> None:
 def _state_after(root: Path, name: str) -> dict[str, Any]:
     """État décrit d'un plugin (``{}`` s'il n'est plus décrivible)."""
     return describe_plugin(root, name) or {}
+
+
+def _module_names(tree: "ast.Module") -> set[str]:
+    """Noms définis au niveau du module (classes, fonctions, affectations)."""
+    names: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    names.add(target.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                names.add(alias.asname or alias.name.split(".")[0])
+    return names
+
+
+def validate_plugin_folder(
+    root: str | Path | None,
+    name: str,
+) -> dict[str, Any]:
+    """Valide un plugin sur disque **sans importer ni exécuter son code**.
+
+    Trois contrôles, dans l'ordre du chargeur : manifeste et ``config.toml``
+    (mêmes règles de normalisation), syntaxe du ``plugin.py`` effectif
+    (``compile()``, qui ne l'exécute pas), puis forme de ``entry_point`` —
+    ``plugin:<attribut>``, l'attribut devant être défini au niveau du module,
+    ou une fabrique ``create_plugin`` (prioritaire, comme dans
+    :func:`loader.load_plugin`).
+
+    C'est la différence avec :func:`brained_search.search_plugins.test_plugin` :
+    la validation ne charge aucun code, donc elle ne peut rien déclencher. Le
+    contrat **structurel** d'une instance (cibles, familles de sortie) n'est
+    vérifié qu'à l'exécution : un plugin validé peut encore échouer au test.
+
+    Ne lève pas pour un dossier absent : l'erreur est dans ``errors``, pour que
+    l'appelant (interface ou assistant) l'affiche telle quelle.
+    """
+    root_path = plugins_root(root)
+    entry = describe_plugin(root_path, name)
+    result: dict[str, Any] = {
+        "ok": False,
+        "name": str(name),
+        "target": None,
+        "uses": None,
+        "entry_point": None,
+        "api_version": None,
+        "effective_path": None,
+        "errors": [],
+        "warnings": [],
+    }
+    if entry is None:
+        result["errors"].append(f"plugin « {name} » : dossier introuvable")
+        return result
+    errors: list[str] = list(result["errors"])
+    for key in ("target", "uses", "entry_point", "api_version"):
+        result[key] = entry.get(key)
+    errors.extend(str(item) for item in entry.get("errors") or [])
+    effective = Path(str(entry.get("effective_path") or entry.get("path")))
+    result["effective_path"] = str(effective)
+    if entry.get("source") == "version":
+        result["warnings"].append(
+            f"les fichiers de travail diffèrent peut-être : la version active "
+            f"{entry.get('active_version')} est celle qui sera chargée"
+        )
+    if not entry.get("description"):
+        result["warnings"].append(
+            "manifest.json : pas de `description` (description vide dans "
+            "l'interface et dans l'outil MCP)"
+        )
+    if not entry.get("has_config"):
+        result["warnings"].append("config.toml absent : `enabled` vaut true par défaut")
+
+    plugin_path = effective / "plugin.py"
+    source = ""
+    if not plugin_path.is_file():
+        errors.append("plugin.py absent")
+    else:
+        try:
+            source = _read_text_limited(plugin_path, "plugin.py")
+        except (ValueError, FileNotFoundError) as exc:
+            errors.append(_exc_text(exc))
+    tree: Optional[ast.Module] = None
+    if source:
+        try:
+            tree = ast.parse(source, filename="plugin.py")
+        except SyntaxError as exc:
+            errors.append(
+                f"plugin.py : syntaxe invalide (ligne {exc.lineno}) — la "
+                "validation ne peut pas aller plus loin"
+            )
+    if tree is not None:
+        names = _module_names(tree)
+        declared = str(entry.get("entry_point") or "plugin:Plugin")
+        module_part, _, attribute = declared.partition(":")
+        if module_part.strip() not in ("plugin", "plugin.py"):
+            errors.append("entry_point doit référencer plugin:<attribut>")
+        elif "create_plugin" in names:
+            result["warnings"].append(
+                "plugin.py définit `create_plugin` : la fabrique est utilisée à "
+                "la place de l'`entry_point`"
+            )
+        elif not attribute.strip().isidentifier():
+            errors.append("entry_point invalide : attribut Python attendu")
+        elif attribute.strip() not in names:
+            errors.append(f"attribut « {attribute.strip()} » absent de plugin.py")
+
+    result["errors"] = errors
+    result["ok"] = not errors
+    return result
 
 
 def _validate_config_updates(values: Any) -> dict[str, Any]:
@@ -1246,36 +1391,214 @@ def _new_plugin_dir(root: Path, name: str) -> Path:
     return base
 
 
-def _plugin_skeleton(name: str, target: str, uses: str) -> str:
-    """Code de ``plugin.py`` d'un plugin créé depuis l'interface (sans réseau)."""
+def _template_body(template: str, target: str) -> str:
+    """Corps de ``search()`` pour un gabarit donné (aucun réseau implicite)."""
+    if template == "data":
+        return (
+            "        # Gabarit « data » : une sortie structurée, sans réseau.\n"
+            "        # Les clés libres de config.toml arrivent dans services.config.\n"
+            '        config = getattr(self.services, "config", None) or {}\n'
+            "        first_terms = [terms[0] for terms in ctx.keyword_sets if terms]\n"
+            "        return PluginOutput(\n"
+            "            data={\n"
+            '                "brief": (ctx.brief or "")[:200],\n'
+            '                "keywords": first_terms[:5],\n'
+            '                "source": str(config.get("source") or "gabarit data"),\n'
+            "            }\n"
+            "        )\n"
+        )
+    if template == "fetch":
+        return (
+            "        # Gabarit « fetch » : lit la page déclarée dans config.toml\n"
+            '        # (`url = "https://…"`), par le service gardé du pipeline\n'
+            "        # (schémas http(s), robots.txt, anti-SSRF, plafond d'octets).\n"
+            '        config = getattr(self.services, "config", None) or {}\n'
+            '        url = str(config.get("url") or "").strip()\n'
+            "        if not url:\n"
+            "            return PluginOutput()\n"
+            "        page = await self.services.fetch_url(\n"
+            "            url, timeout=ctx.timeout_s\n"
+            "        )\n"
+            "        return PluginOutput(\n"
+            "            hits=[\n"
+            "                PluginHit(\n"
+            '                    url=page["url"],\n'
+            '                    title=page.get("title") or url,\n'
+            '                    snippet=(page.get("text") or "")[:400],\n'
+            "                )\n"
+            "            ]\n"
+            "        )\n"
+        )
+    if template == "hits":
+        return (
+            "        # Gabarit « hits » : rend les URL déclarées dans config.toml\n"
+            '        # (`urls = ["https://…"]`), sans réseau. Remplacez cette liste\n'
+            "        # par votre propre source de résultats.\n"
+            '        config = getattr(self.services, "config", None) or {}\n'
+            '        urls = [str(url) for url in config.get("urls") or []]\n'
+            "        hits = [PluginHit(url=url) for url in urls][:10]\n"
+            "        return PluginOutput(hits=hits)\n"
+        )
+    if template == "passages":
+        return (
+            "        # Gabarit « passages » : rend le texte déclaré dans config.toml\n"
+            '        # (`text = "…"`, `source = "…"`). Le découpage en passages\n'
+            "        # reste fait par l'orchestrateur.\n"
+            '        config = getattr(self.services, "config", None) or {}\n'
+            '        text = str(config.get("text") or "").strip()\n'
+            "        if not text:\n"
+            "            return PluginOutput()\n"
+            "        return PluginOutput(\n"
+            "            passages=[\n"
+            "                PluginPassage(\n"
+            "                    text=text,\n"
+            '                    source=str(config.get("source") or "config.toml"),\n'
+            "                )\n"
+            "            ]\n"
+            "        )\n"
+        )
     if target == "output":
-        body = (
+        return (
             "        # Gabarit « echo » : renvoie le brief reçu, sans réseau.\n"
             '        return PluginOutput(data={"echo": (ctx.brief or "")[:200]})\n'
         )
-    else:
-        body = (
-            "        # À compléter : le gabarit ne fait aucun appel réseau.\n"
-            "        return PluginOutput()\n"
-        )
     return (
-        f'"""Plugin de pipeline « {name} » (cible {target}).\n'
+        "        # À compléter : le gabarit ne fait aucun appel réseau.\n"
+        "        return PluginOutput()\n"
+    )
+
+
+def _template_imports(template: str) -> str:
+    """Noms du contrat importés par un gabarit (aucun import inutile)."""
+    names = ["PluginOutput"]
+    if template in ("fetch", "hits"):
+        names.insert(0, "PluginHit")
+    if template == "passages":
+        names.insert(0, "PluginPassage")
+    return ", ".join(names)
+
+
+def _plugin_skeleton(name: str, target: str, uses: str, template: str = "echo") -> str:
+    """Code de ``plugin.py`` d'un plugin créé depuis l'interface (sans réseau)."""
+    needs_config = template in ("data", "fetch", "hits", "passages")
+    constructor = (
+        "\n    def __init__(self, services=None):\n"
+        "        # Les clés libres de config.toml arrivent dans services.config.\n"
+        "        self.services = services\n"
+        if needs_config
+        else ""
+    )
+    return (
+        f'"""Plugin de pipeline « {name} » (cible {target}, gabarit {template}).\n'
         "\n"
-        "Créé depuis l'interface Brained Search : c'est du code de confiance,\n"
-        "exécuté sans bac à sable. Complétez le corps de search() puis\n"
-        "activez le plugin.\n"
+        "Créé depuis Brained Search : c'est du code de confiance, exécuté sans\n"
+        "bac à sable. Complétez le corps de search() puis activez le plugin.\n"
         '"""\n'
         "\n"
-        "from brained_search.search_plugins import PluginOutput\n"
+        "from __future__ import annotations\n"
+        "\n"
+        f"from brained_search.search_plugins import {_template_imports(template)}\n"
         "\n"
         "\n"
         "class Plugin:\n"
+        "    # Le manifeste et config.toml font foi ; ces attributs ne sont que des\n"
+        "    # valeurs de repli quand un champ y est absent.\n"
         f'    name = "{name}"\n'
         f'    target = "{target}"\n'
         f'    uses = "{uses}"\n'
+        f"{constructor}"
         "\n"
         "    async def search(self, ctx):\n"
-        f"{body}"
+        f"{_template_body(template, target)}"
+    )
+
+
+def render_plugin_template(
+    target: str,
+    uses: str = "both",
+    template: str = "echo",
+    name: str = "mon_plugin",
+) -> dict[str, Any]:
+    """Code et manifeste d'un gabarit, **sans rien écrire sur le disque**.
+
+    Sert à montrer exactement ce que ``create_plugin`` créerait : un assistant
+    ou une interface peut ainsi présenter le squelette avant de le créer.
+    """
+    template, target, uses, name = _check_template(name, target, uses, template)
+    return {
+        "name": name,
+        "target": target,
+        "uses": uses,
+        "template": template,
+        "plugin_py": _plugin_skeleton(name, target, uses, template),
+        "manifest": _manifest_for(name, target, uses),
+    }
+
+
+def _check_template(
+    name: str, target: str, uses: str, template: str
+) -> tuple[str, str, str, str]:
+    """Valide nom, cible, usages et gabarit ; retourne les valeurs normalisées."""
+    name = _validate_new_plugin_name(name)
+    if target not in TARGETS:
+        raise ValueError("cible invalide : llm2, scraper, llm1 ou output attendu")
+    if uses not in USES:
+        raise ValueError("usage invalide : brief, keywords ou both attendu")
+    template = str(template or "echo").strip().lower()
+    if template not in TEMPLATES:
+        raise ValueError(
+            f"gabarit inconnu : {template!r} ({', '.join(TEMPLATES)} attendu)"
+        )
+    allowed = TEMPLATE_TARGETS[template]
+    if target not in allowed:
+        raise ValueError(
+            f"gabarit {template!r} pour la cible {' ou '.join(allowed)} "
+            f"uniquement (cible {target!r} reçue) ; « echo » accepte les quatre"
+        )
+    return template, target, uses, name
+
+
+def _manifest_for(name: str, target: str, uses: str) -> dict[str, Any]:
+    """Manifeste par défaut d'un plugin créé depuis l'interface."""
+    return {
+        "name": name,
+        "api_version": API_VERSION,
+        "entry_point": "plugin:Plugin",
+        "target": target,
+        "uses": uses,
+        "max_results": DEFAULT_PLUGIN_RESULTS,
+        "profiles": list(PIPELINE_PROFILES),
+        "local": DEFAULT_PLUGIN_LOCAL,
+        "active_version": None,
+        "version": 0,
+    }
+
+
+def _plugin_readme(name: str, target: str, uses: str, template: str) -> str:
+    """``README.md`` d'un plugin créé : ce qu'il fait et comment le tester."""
+    return (
+        f"# {name}\n"
+        "\n"
+        f"Plugin de pipeline, cible `{target}`, usages `{uses}`, "
+        f"gabarit `{template}`.\n"
+        "\n"
+        "## Ce qu'il fait\n"
+        "\n"
+        "Le gabarit ne fait aucun appel réseau tant que `config.toml` ne déclare\n"
+        "rien. Complétez `search()` dans `plugin.py`, puis :\n"
+        "\n"
+        "1. **Valider** : structure et manifeste, sans exécuter le code ;\n"
+        "2. **Tester** : exécute le plugin une fois (le code est importé) ;\n"
+        "3. **Activer** : `enabled = true` et ajout à la liste d'autorisation.\n"
+        "\n"
+        "## Limites\n"
+        "\n"
+        "- Une sortie ne mélange pas les familles : `hits` pour `llm2`/`scraper`,\n"
+        "  `passages`/`documents` pour `llm1`, `data` pour `output`.\n"
+        "- Pas d'accès réseau direct : la lecture d'une page passe par\n"
+        "  `services.fetch_url` (scraper gardé).\n"
+        "- Aucun secret dans les fichiers du plugin : les clés se déclarent dans\n"
+        "  les réglages de l'application, jamais dans `config.toml`.\n"
     )
 
 
@@ -1288,43 +1611,31 @@ def create_plugin(
 ) -> dict[str, Any]:
     """Crée l'arborescence d'un plugin **désactivé**, sans réseau.
 
-    Écrit ``manifest.json`` (cible, ``uses``, profils, ``entry_point``),
-    ``plugin.py`` (gabarit minimal, voir ``_plugin_skeleton``) et
-    ``config.toml`` avec ``enabled = false`` : un plugin créé ne se charge
-    donc jamais tant qu'il n'est pas explicitement activé. La racine est créée
-    si elle manque (action explicite d'administration). Refuse un nom invalide
-    ou réservé, un dossier déjà existant, une cible/``uses`` inconnus et un
-    gabarit inconnu. Retourne l'état décrit du plugin.
+    Écrit ``manifest.json`` (cible, ``uses``, ``api_version``, profils,
+    ``entry_point``), ``plugin.py`` (gabarit, voir :func:`render_plugin_template`),
+    ``config.toml`` avec ``enabled = false`` et un ``README.md`` décrivant le
+    cycle valider/tester/activer : un plugin créé ne se charge donc jamais tant
+    qu'il n'est pas explicitement activé. La racine est créée si elle manque
+    (action explicite d'administration). Refuse un nom invalide ou réservé, un
+    dossier déjà existant, une cible/``uses`` inconnus, et un gabarit inconnu ou
+    incompatible avec la cible. Retourne l'état décrit du plugin.
     """
-    name = _validate_new_plugin_name(name)
-    if target not in TARGETS:
-        raise ValueError("cible invalide : llm2, scraper, llm1 ou output attendu")
-    if uses not in USES:
-        raise ValueError("usage invalide : brief, keywords ou both attendu")
-    template = str(template or "echo").strip().lower()
-    if template != "echo":
-        raise ValueError(f"gabarit inconnu : {template!r} (echo attendu)")
+    template, target, uses, name = _check_template(name, target, uses, template)
     root_path = plugins_root(root)
     root_path.mkdir(parents=True, exist_ok=True)
     base = root_path / name
     if base.exists() or base.is_symlink():
         raise ValueError(f"plugin « {name} » : un dossier de ce nom existe déjà")
-    manifest = {
-        "name": name,
-        "entry_point": "plugin:Plugin",
-        "target": target,
-        "uses": uses,
-        "max_results": DEFAULT_PLUGIN_RESULTS,
-        "profiles": list(PIPELINE_PROFILES),
-        "local": DEFAULT_PLUGIN_LOCAL,
-        "active_version": None,
-        "version": 0,
-    }
     base.mkdir(parents=False)
     try:
-        _write_text_atomic(base / "plugin.py", _plugin_skeleton(name, target, uses))
-        _write_json(base / "manifest.json", manifest)
+        _write_text_atomic(
+            base / "plugin.py", _plugin_skeleton(name, target, uses, template)
+        )
+        _write_json(base / "manifest.json", _manifest_for(name, target, uses))
         _write_text_atomic(base / "config.toml", _toml_dumps({"enabled": False}))
+        _write_text_atomic(
+            base / "README.md", _plugin_readme(name, target, uses, template)
+        )
     except BaseException:
         shutil.rmtree(base, ignore_errors=True)
         raise

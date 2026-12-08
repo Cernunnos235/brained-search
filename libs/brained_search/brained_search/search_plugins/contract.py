@@ -27,6 +27,11 @@ from pydantic import (
 
 from ..provider_plugins import _RESERVED_NAMES as _PROVIDER_RESERVED_NAMES
 
+#: Version du contrat qu'un manifeste peut déclarer (``api_version``).
+#: Un manifeste qui annonce une version supérieure est refusé au chargement,
+#: avec un message explicite, plutôt que d'échouer plus tard à l'exécution.
+API_VERSION = 1
+
 #: Cibles du pipeline qu'un plugin peut déclarer.
 Target = Literal["llm2", "scraper", "llm1", "output"]
 #: Entrées du contexte qu'un plugin consomme.

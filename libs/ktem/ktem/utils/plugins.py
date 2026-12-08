@@ -23,7 +23,11 @@ Noms convenus :
 ``test_plugin``          exécuter le plugin une fois, **sans l'activer**
 ``create_snapshot``      figer les fichiers de travail dans ``versions/vNNNN``
 ``activate_version``     charger un snapshot, ou les fichiers de travail
-``create_plugin``        créer le squelette d'un plugin
+``create_plugin``        créer le squelette d'un plugin (gabarit par cible)
+``validate_plugin_folder`` valider sans exécuter (manifeste, syntaxe, entry point)
+``plugin_template``      montrer un gabarit sans rien créer
+``record_plugin_test``   enregistrer un verdict de test (empreinte SHA-256)
+``plugin_test_state``    ``never``/``tested``/``failed``/``stale`` pour un plugin
 ``export_plugin_archive``  écrire une archive ZIP
 ``import_plugin_archive``  importer une archive ZIP
 ``apply_plugin_settings``  rendre les réglages de l'onglet effectifs (socle)
@@ -38,7 +42,10 @@ Les signatures exposées par **ce module** ; le pont adapte celles du socle
     write_plugin_file(root, name, filename, content)
     test_plugin(root, name, brief, keyword_sets, languages)
     activate_version(root, name, version)   # version None = fichiers de travail
-    create_plugin(root, name, target, uses)
+    create_plugin(root, name, target, uses, template="echo")
+    validate_plugin_folder(root, name)
+    plugin_template(target, uses="both", template="echo", name="mon_plugin")
+    plugin_test_state(root, name) / plugin_test_record(name)
     export_plugin_archive(root, name)        # -> chemin d'un ZIP téléchargeable
     import_plugin_archive(root, archive, overwrite=False)
     apply_plugin_settings(payload)
@@ -54,9 +61,11 @@ des métadonnées de ``describe_plugins``.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
 from urllib.parse import parse_qsl, urlsplit
@@ -89,6 +98,8 @@ try:
         PIPELINE_PROFILES,
         RESERVED_NAMES,
         TARGETS,
+        TEMPLATE_TARGETS,
+        TEMPLATES,
         USES,
     )
     from brained_search.search_plugins import activate_version as _activate_version
@@ -105,12 +116,18 @@ try:
     from brained_search.search_plugins import parse_plugin_specs
     from brained_search.search_plugins import plugins_root as _plugins_root
     from brained_search.search_plugins import read_plugin_file as _read_plugin_file
+    from brained_search.search_plugins import (
+        render_plugin_template as _render_plugin_template,
+    )
     from brained_search.search_plugins import run_direct_plugin as _run_direct_plugin
     from brained_search.search_plugins import set_plugin_config as _set_plugin_config
     from brained_search.search_plugins import set_plugin_enabled as _set_plugin_enabled
     from brained_search.search_plugins import test_plugin as _test_plugin
     from brained_search.search_plugins import (
         url_plugin_definition as _url_plugin_definition,
+    )
+    from brained_search.search_plugins import (
+        validate_plugin_folder as _validate_plugin_folder,
     )
     from brained_search.search_plugins import write_plugin_file as _write_plugin_file
     from ktem.brained_search_bridge import (
@@ -141,6 +158,19 @@ PLUGIN_FILES = ("plugin.py", "manifest.json", "config.toml", "README.md")
 
 #: Taille maximale d'un rendu de sortie de test dans l'UI (caractères).
 MAX_OUTPUT_CHARS = 4000
+
+#: Fichiers qui composent l'empreinte d'une version testée : ceux que le
+#: chargeur lit réellement (le ``README.md`` n'influe pas sur l'exécution).
+FINGERPRINT_FILES = ("plugin.py", "manifest.json", "config.toml")
+#: Trace des tests, sous ``saves/`` : une entrée par plugin.
+TESTS_FILE_NAME = "plugin_tests.json"
+#: États de test affichés par l'interface et l'assistant.
+TEST_STATE_LABELS = {
+    "never": "jamais testé",
+    "tested": "testé",
+    "failed": "test en échec",
+    "stale": "modifié depuis le test",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -189,7 +219,7 @@ def _dashboard_state(state: Any, root: str | Path | None) -> dict[str, Any]:
             ],
             "invalid": list(state.get("invalid") or []),
             "plugins": [
-                dict(entry)
+                _with_test_state(entry)
                 for entry in state.get("plugins") or []
                 if isinstance(entry, dict)
             ],
@@ -277,6 +307,7 @@ def table_rows(state: dict[str, Any]) -> list[list[Any]]:
                 str(active),
                 ", ".join(str(item) for item in versions) or "—",
                 " | ".join(str(item) for item in errors) or "—",
+                _test_cell(plugin),
             ]
         )
     return rows
@@ -295,6 +326,7 @@ TABLE_HEADERS = [
     "version active",
     "versions",
     "erreurs",
+    "dernier test",
 ]
 
 
@@ -479,9 +511,15 @@ def test_plugin(
     """Exécute le plugin une fois, **désactivé compris**, sans l'activer.
 
     Seul écart avec le chemin de production : ``include_disabled=True``, pour
-    qu'un plugin créé (donc désactivé) reste testable depuis l'interface.
+    qu'un plugin créé (donc désactivé) reste testable depuis l'interface. Le
+    code du plugin est **importé et exécuté** : c'est ce qui distingue un test
+    d'une validation (:func:`validate_plugin_folder`).
+
+    Le verdict est enregistré (:func:`record_plugin_test`) avec l'empreinte des
+    fichiers testés, ce qui permet ensuite de signaler « modifié depuis le
+    test » au lieu de présenter un code modifié comme vérifié.
     """
-    return _test_plugin(
+    report = _test_plugin(
         name=name,
         root=root,
         brief=brief,
@@ -490,6 +528,178 @@ def test_plugin(
         services=services,
         include_disabled=True,
     )
+    if isinstance(report, dict):
+        record_plugin_test(root, name, report)
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Validation et gabarits
+# ---------------------------------------------------------------------------
+def validate_plugin_folder(root: str | Path | None, name: str) -> dict[str, Any]:
+    """Valide un plugin **sans importer son code**.
+
+    Contrôle le manifeste et ``config.toml`` (règles du chargeur), la syntaxe de
+    ``plugin.py`` et la forme de ``entry_point``. Aucun code n'est exécuté :
+    c'est l'étape à faire avant un test, et la seule qui soit sûre pour un
+    plugin dont on ne veut pas encore lancer le code.
+    """
+    return _validate_plugin_folder(root, name)
+
+
+def plugin_template(
+    target: str,
+    uses: str = "both",
+    template: str = "echo",
+    name: str = "mon_plugin",
+) -> dict[str, Any]:
+    """Code et manifeste d'un gabarit, **sans rien créer sur le disque**."""
+    return _render_plugin_template(target, uses=uses, template=template, name=name)
+
+
+# ---------------------------------------------------------------------------
+# Trace des tests : « ce code est-il celui qui a été testé ? »
+# ---------------------------------------------------------------------------
+def _tests_path() -> Path:
+    """Fichier des traces de test, sous ``saves/``."""
+    return saves.saves_dir() / TESTS_FILE_NAME
+
+
+def _read_tests() -> dict[str, Any]:
+    """Traces lisibles ; un fichier absent ou corrompu vaut un dictionnaire vide."""
+    try:
+        data = json.loads(_tests_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _describe_entry(root: str | Path | None, name: str) -> Optional[dict[str, Any]]:
+    """Entrée décrite d'un plugin nommé, ou ``None``."""
+    wanted = str(name or "").strip()
+    if not wanted:
+        return None
+    for entry in describe_plugins(root):
+        if str(entry.get("name")) == wanted:
+            return entry
+    return None
+
+
+def _entry_fingerprint(entry: dict[str, Any]) -> str:
+    """SHA-256 des fichiers que le chargeur lit pour ce plugin.
+
+    Le dossier **effectif** est utilisé : quand un snapshot est actif, c'est son
+    code qui s'exécute, pas celui des fichiers de travail.
+    """
+    base = Path(str(entry.get("effective_path") or entry.get("path") or ""))
+    digest = hashlib.sha256()
+    for filename in FINGERPRINT_FILES:
+        try:
+            payload = (base / filename).read_bytes()
+        except OSError:
+            payload = b""
+        digest.update(filename.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(payload)
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def plugin_fingerprint(root: str | Path | None, name: str) -> str:
+    """Empreinte des fichiers effectivement chargés (``""`` si absent)."""
+    entry = _describe_entry(root, name)
+    return _entry_fingerprint(entry) if entry else ""
+
+
+def plugin_test_record(name: str) -> Optional[dict[str, Any]]:
+    """Dernier test enregistré pour un plugin, ou ``None``."""
+    record = _read_tests().get(str(name or "").strip())
+    return record if isinstance(record, dict) else None
+
+
+def record_plugin_test(
+    root: str | Path | None, name: str, result: dict[str, Any]
+) -> dict[str, Any]:
+    """Enregistre le verdict d'un test, avec l'empreinte des fichiers testés.
+
+    N'échoue jamais : un test réussi reste un résultat utile même si la trace
+    ne peut pas être écrite (disque plein, dossier en lecture seule).
+    """
+    duration = result.get("duration_ms") if isinstance(result, dict) else None
+    record: dict[str, Any] = {
+        "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "fingerprint": plugin_fingerprint(root, name),
+        "root": str(plugins_root(root)),
+        "ok": bool(result.get("ok")) if isinstance(result, dict) else False,
+        "duration_ms": duration if isinstance(duration, (int, float)) else None,
+        "errors": [
+            bounded_text(item, 300)
+            for item in (result.get("errors") or [])[:5]
+            if str(item).strip()
+        ]
+        if isinstance(result, dict)
+        else [],
+    }
+    data = _read_tests()
+    data[str(name).strip()] = record
+    try:
+        path = _tests_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+    return record
+
+
+def _test_state(entry: dict[str, Any], record: Optional[dict[str, Any]]) -> str:
+    """État de test d'une entrée : ``never``, ``tested``, ``failed`` ou ``stale``."""
+    if not isinstance(record, dict):
+        return "never"
+    tested = str(record.get("fingerprint") or "")
+    current = _entry_fingerprint(entry)
+    if tested and current != tested:
+        return "stale"
+    return "tested" if record.get("ok") else "failed"
+
+
+def plugin_test_state(root: str | Path | None, name: str) -> str:
+    """État de test d'un plugin (voir :data:`TEST_STATE_LABELS`)."""
+    entry = _describe_entry(root, name)
+    if entry is None:
+        return "never"
+    return _test_state(entry, plugin_test_record(name))
+
+
+def _with_test_state(entry: dict[str, Any]) -> dict[str, Any]:
+    """Entrée décrite + trace de test, sans jamais empêcher l'affichage."""
+    item = dict(entry)
+    try:
+        record = plugin_test_record(str(item.get("name") or ""))
+        item["last_test"] = record
+        item["test_state"] = _test_state(item, record)
+    except Exception:  # noqa: BLE001 - le tableau doit rester constructible
+        item["last_test"] = None
+        item["test_state"] = "never"
+    return item
+
+
+def _test_cell(plugin: dict[str, Any]) -> str:
+    """Cellule « dernier test » du tableau : état, date et durée."""
+    state = str(plugin.get("test_state") or "never")
+    label = TEST_STATE_LABELS.get(state, state)
+    record = (
+        plugin.get("last_test") if isinstance(plugin.get("last_test"), dict) else {}
+    )
+    if not record:
+        return label
+    when = str(record.get("at") or "").replace("+00:00", "Z")
+    duration = record.get("duration_ms")
+    if isinstance(duration, (int, float)):
+        return f"{label} ({when} · {duration:g} ms)"
+    return f"{label} ({when})"
 
 
 def create_snapshot(root: str | Path, name: str) -> Path:
@@ -502,9 +712,15 @@ def activate_version(root: str | Path, name: str, version: Optional[str] = None)
     return _activate_version(root, name, version)
 
 
-def create_plugin(root: str | Path, name: str, target: str, uses: str):
-    """Crée le squelette d'un plugin, **désactivé**."""
-    return _create_plugin(root, name, target, uses)
+def create_plugin(
+    root: str | Path,
+    name: str,
+    target: str,
+    uses: str,
+    template: str = "echo",
+):
+    """Crée le squelette d'un plugin, **désactivé** (gabarit par cible)."""
+    return _create_plugin(root, name, target, uses, template=template)
 
 
 def export_plugin_archive(root: str | Path, name: str) -> Path:
@@ -870,8 +1086,13 @@ def compare_plugin_drafts(
 
 __all__ = [
     "DRAFTS_KIND",
+    "FINGERPRINT_FILES",
     "MAX_OUTPUT_CHARS",
     "PLUGIN_FILES",
+    "TEMPLATES",
+    "TEMPLATE_TARGETS",
+    "TEST_STATE_LABELS",
+    "TESTS_FILE_NAME",
     "PluginApiUnavailable",
     "TABLE_HEADERS",
     "TARGETS",
@@ -897,13 +1118,18 @@ __all__ = [
     "page_link_html",
     "parse_csv",
     "plugin_services",
+    "plugin_test_record",
+    "plugin_test_state",
     "parse_key_values",
     "plugin_dashboard_state",
     "plugin_draft_definition",
     "plugin_names",
+    "plugin_template",
+    "plugin_fingerprint",
     "plugins_root",
     "reserved_plugin_names",
     "read_plugin_file",
+    "record_plugin_test",
     "run_direct_plugin",
     "safe_dashboard_state",
     "save_download_page_url",
@@ -915,5 +1141,6 @@ __all__ = [
     "table_rows",
     "test_plugin",
     "url_security_warning",
+    "validate_plugin_folder",
     "write_plugin_file",
 ]

@@ -473,11 +473,13 @@ class ResourcesTab(BasePage):
                 )
             self.plugin_files_status = gr.Markdown()
 
-        with gr.Accordion("Test (l'état d'activation est inchangé)", open=False):
+        with gr.Accordion("Valider et tester (l'activation est inchangée)", open=False):
             gr.Markdown(
-                "Exécute le plugin une fois avec un brief artificiel. "
-                "**L'état d'activation est inchangé** et la liste "
-                "d'autorisation n'est pas modifiée."
+                "**Valider** lit le manifeste, `config.toml` et la syntaxe de "
+                "`plugin.py` : aucun code n'est exécuté. **Tester** importe et "
+                "exécute `plugin.py` une fois, sans bac à sable, avec un brief "
+                "artificiel. Dans les deux cas, **l'état d'activation est "
+                "inchangé** et la liste d'autorisation n'est pas modifiée."
             )
             self.plugin_test_brief = gr.Textbox(
                 label="Brief",
@@ -501,7 +503,12 @@ class ResourcesTab(BasePage):
             self.plugin_test_languages = gr.Textbox(
                 label="Langues (séparées par des virgules)", value="fr"
             )
-            self.btn_plugin_test = gr.Button("Tester le plugin", size="sm")
+            with gr.Row():
+                self.btn_plugin_validate = gr.Button(
+                    "Valider (sans exécuter)", size="sm"
+                )
+                self.btn_plugin_test = gr.Button("Tester le plugin", size="sm")
+            self.plugin_validate_output = gr.Markdown()
             self.plugin_test_output = gr.Markdown()
 
         with gr.Accordion("Versions", open=False):
@@ -575,6 +582,15 @@ class ResourcesTab(BasePage):
                     choices=list(plugins_api.USES),
                     value="brief",
                 )
+                self.new_plugin_template = gr.Dropdown(
+                    label="Gabarit",
+                    choices=list(plugins_api.TEMPLATES),
+                    value="echo",
+                    info=(
+                        "echo : aucun réseau, toutes cibles ; data : output ; "
+                        "fetch : scraper ; hits : llm2/scraper ; passages : llm1"
+                    ),
+                )
             self.btn_plugin_create = gr.Button("Créer", size="sm", variant="primary")
             self.plugin_create_status = gr.Markdown()
 
@@ -642,7 +658,10 @@ class ResourcesTab(BasePage):
         installed = "installé"
         in_list = "dans la liste" if plugin.get("allowed") else "hors de la liste"
         enabled = "enabled=true" if plugin.get("enabled") else "enabled=false"
-        return f"{installed}, {in_list}, {enabled}"
+        tested = plugins_api.TEST_STATE_LABELS.get(
+            str(plugin.get("test_state") or "never"), "jamais testé"
+        )
+        return f"{installed}, {in_list}, {enabled}, {tested}"
 
     def _restart_hosted_mcp(self) -> str:
         """Reconstruit l'endpoint MCP hébergé (statut en français)."""
@@ -910,6 +929,38 @@ class ResourcesTab(BasePage):
             "des fichiers de travail si vous devrez revenir à cet état."
         )
 
+    def validate_plugin(self, name):
+        """Valide la structure **sans exécuter** le code du plugin.
+
+        C'est l'étape sûre : manifeste, ``config.toml``, syntaxe de
+        ``plugin.py`` et forme de ``entry_point``. Le contrat d'exécution
+        (familles de sortie, cibles) n'est vérifié qu'au test.
+        """
+        if not name:
+            return "Sélectionnez d'abord un plugin."
+        try:
+            report = plugins_api.validate_plugin_folder(self._plugin_root_value(), name)
+        except Exception as exc:  # noqa: BLE001 - l'onglet doit rester utilisable
+            return f"❌ Validation de `{name}` impossible : {exc}"
+        errors = [str(item) for item in report.get("errors") or []]
+        warnings = [str(item) for item in report.get("warnings") or []]
+        lines: list[str] = []
+        if errors:
+            lines.append(f"❌ `{name}` : {len(errors)} erreur(s), aucun code exécuté.")
+            lines.extend(f"- {item}" for item in errors[:10])
+        else:
+            lines.append(f"✅ `{name}` : structure valide, aucun code exécuté.")
+        if warnings:
+            lines.append("")
+            lines.append("*Avertissements*")
+            lines.extend(f"- {item}" for item in warnings[:6])
+        tested = plugins_api.TEST_STATE_LABELS.get(
+            plugins_api.plugin_test_state(self._plugin_root_value(), name),
+            "jamais testé",
+        )
+        lines.extend(["", f"État du test : **{tested}**."])
+        return "\n".join(lines)
+
     def test_plugin(self, name, brief, keyword_sets, languages):
         """Exécute le plugin une fois — sans modifier son activation."""
         if not name:
@@ -951,9 +1002,14 @@ class ResourcesTab(BasePage):
             )
         elapsed = time.monotonic() - started
         output = plugins_api.bounded_text(result)
+        tested = plugins_api.TEST_STATE_LABELS.get(
+            plugins_api.plugin_test_state(self._plugin_root_value(), name),
+            "testé",
+        )
         return (
-            f"**{name}** — testé en {elapsed:.2f} s. L'état d'activation est "
-            "inchangé.\n\n```text\n"
+            f"**{name}** — testé en {elapsed:.2f} s (`plugin.py` a été importé "
+            "et exécuté, sans bac à sable). L'état d'activation est inchangé ; "
+            f"état du test : **{tested}**.\n\n```text\n"
             f"{output}\n```"
         )
 
@@ -1045,17 +1101,20 @@ class ResourcesTab(BasePage):
             "explicitement."
         )
 
-    def create_plugin(self, name, target, uses):
+    def create_plugin(self, name, target, uses, template="echo"):
         if not name:
             return "Saisissez d'abord un nom de plugin."
         try:
-            plugins_api.create_plugin(self._plugin_root_value(), name, target, uses)
+            plugins_api.create_plugin(
+                self._plugin_root_value(), name, target, uses, template=template
+            )
         except Exception as exc:  # noqa: BLE001
             return f"❌ Plugin `{name}` non créé : {exc}"
         return (
-            f"✅ Plugin `{name}` créé (cible `{target}`, usages `{uses}`). "
-            "Modifiez ses fichiers, testez-le, puis activez-le si vous faites "
-            "confiance au code."
+            f"✅ Plugin `{name}` créé (cible `{target}`, usages `{uses}`, "
+            f"gabarit `{template}`), **désactivé**. Validez-le (aucun code "
+            "exécuté), testez-le, puis activez-le si vous faites confiance au "
+            "code."
         )
 
     def create_url_plugin(self, name, url, title):
@@ -1501,6 +1560,12 @@ class ResourcesTab(BasePage):
             outputs=refresh_outputs,
             show_progress="hidden",
         )
+        self.btn_plugin_validate.click(
+            self.validate_plugin,
+            inputs=[self.plugin_select],
+            outputs=[self.plugin_validate_output],
+            show_progress="hidden",
+        )
         self.btn_plugin_test.click(
             self.test_plugin,
             inputs=[
@@ -1576,6 +1641,7 @@ class ResourcesTab(BasePage):
                 self.new_plugin_name,
                 self.new_plugin_target,
                 self.new_plugin_uses,
+                self.new_plugin_template,
             ],
             outputs=[self.plugin_create_status],
             show_progress="hidden",

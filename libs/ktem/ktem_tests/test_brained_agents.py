@@ -570,9 +570,10 @@ def test_the_optimizer_prompt_documents_the_run_tools():
     assert "overwrite" in prompt, "la règle anti-écrasement est écrite noir sur blanc"
 
 
-def test_the_plugin_agent_exposes_draft_tools_and_never_installs(
+def test_the_plugin_agent_exposes_the_creation_kit_and_never_activates(
     monkeypatch, tmp_path, saves_directory
 ):
+    """Le kit crée et valide ; il n'active, ne supprime et n'importe jamais."""
     root = tmp_path / "brained_plugins"
     root.mkdir()
     monkeypatch.setenv("BRAINED_PIPELINE_PLUGINS_DIR", str(root))
@@ -581,41 +582,91 @@ def test_the_plugin_agent_exposes_draft_tools_and_never_installs(
 
     tools = {tool.spec.name: tool for tool in pipeline._local_tools()}
     assert set(tools) == {
-        "save_plugin_draft",
-        "list_plugin_drafts",
-        "load_plugin_draft",
-        "compare_plugin_drafts",
-        "delete_plugin_draft",
+        "list_plugins",
+        "plugin_template",
+        "create_plugin",
+        "create_url_plugin",
+        "read_plugin_file",
+        "write_plugin_file",
+        "validate_plugin",
+        "test_plugin",
+        "snapshot_plugin",
+        "list_plugin_versions",
     }
+    for forbidden in ("activate", "delete", "import", "allowlist", "enable"):
+        assert not any(forbidden in name for name in tools), forbidden
 
-    saved = json.loads(
-        tools["save_plugin_draft"].handler(
+    created = json.loads(
+        tools["create_plugin"].handler(
             {
-                "name": "page_exemple",
-                "definition": {"url": "https://exemple.org/page", "title": "Exemple"},
+                "name": "mon_plugin",
+                "target": "output",
+                "uses": "both",
+                "template": "data",
             }
         )
     )
-    assert saved["installed"] is False
-    assert not (root / "page_exemple").exists(), "un brouillon n'installe rien"
-    assert [
-        row["name"]
-        for row in json.loads(tools["list_plugin_drafts"].handler({}))["drafts"]
-    ] == ["page_exemple"]
+    assert created["created"]["enabled"] is False
+    assert created["created"]["test_state"] == "never"
+    assert (root / "mon_plugin" / "config.toml").read_text() == "enabled = false\n"
 
-    loaded = json.loads(tools["load_plugin_draft"].handler({"name": "page_exemple"}))
-    assert loaded["payload"]["url"] == "https://exemple.org/page"
-    assert loaded["payload"]["manifest"]["target"] == "output"
+    validation = json.loads(tools["validate_plugin"].handler({"name": "mon_plugin"}))
+    assert validation["ok"] is True, validation["errors"]
+
+    read = json.loads(
+        tools["read_plugin_file"].handler(
+            {"name": "mon_plugin", "filename": "manifest.json"}
+        )
+    )
+    assert json.loads(read["content"])["api_version"] == 1
+
+    # une syntaxe invalide est refusée avant écriture : le fichier reste intact
+    with pytest.raises(Exception):
+        tools["write_plugin_file"].handler(
+            {
+                "name": "mon_plugin",
+                "filename": "plugin.py",
+                "content": "class Plugin(:\n",
+            }
+        )
+    assert "class Plugin(:" not in (root / "mon_plugin" / "plugin.py").read_text()
+
+    # le test exige un accord explicite : sans `confirmed`, rien n'est exécuté
+    with pytest.raises(Exception):
+        tools["test_plugin"].handler({"name": "mon_plugin", "brief": "un brief"})
+    report = json.loads(
+        tools["test_plugin"].handler(
+            {
+                "name": "mon_plugin",
+                "brief": "un brief suffisant pour le contrat",
+                "confirmed": True,
+            }
+        )
+    )
+    assert report["ok"] is True, report["errors"]
+    assert report["test_state"] == "tested"
+    assert (saves_directory / "plugin_tests.json").is_file()
+
+    # aucune activation n'a eu lieu
+    state = json.loads(tools["list_plugins"].handler({}))
+    entry = next(item for item in state["plugins"] if item["name"] == "mon_plugin")
+    assert entry["enabled"] is False and entry["active"] is False
 
 
-def test_the_plugin_prompt_documents_the_draft_tools():
+def test_the_plugin_prompt_documents_the_creation_kit():
     prompt = ba.plugin_agent_system_prompt()
 
     for name in (
-        "save_plugin_draft",
-        "list_plugin_drafts",
-        "load_plugin_draft",
-        "compare_plugin_drafts",
-        "delete_plugin_draft",
+        "list_plugins",
+        "plugin_template",
+        "create_plugin",
+        "create_url_plugin",
+        "read_plugin_file",
+        "write_plugin_file",
+        "validate_plugin",
+        "test_plugin",
+        "snapshot_plugin",
     ):
         assert name in prompt
+    assert "confirmed" in prompt, "le test exige un accord explicite"
+    assert "Resources → Plugins" in prompt, "l'activation reste un geste utilisateur"

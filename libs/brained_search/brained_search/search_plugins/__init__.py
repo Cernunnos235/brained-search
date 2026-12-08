@@ -175,6 +175,7 @@ from typing import Any
 
 from . import contract as _contract
 from .contract import (
+    API_VERSION,
     DEFAULT_PLUGIN_LOCAL,
     DEFAULT_PLUGIN_WEIGHT,
     MAX_PASSAGE_CHARS,
@@ -237,6 +238,8 @@ from .storage import (
     MAX_PLUGIN_FILE_BYTES,
     PLUGIN_FILES,
     PLUGINS_DIR_ENV,
+    TEMPLATE_TARGETS,
+    TEMPLATES,
     URL_PLUGIN_TEMPLATE,
     URL_TEMPLATE_MARKER,
     activate_version,
@@ -253,10 +256,12 @@ from .storage import (
     plugins_root,
     read_plugin_file,
     remove_plugin,
+    render_plugin_template,
     set_plugin_config,
     set_plugin_enabled,
     url_plugin_definition,
     validate_page_url,
+    validate_plugin_folder,
     write_plugin_file,
 )
 
@@ -300,6 +305,7 @@ def run_direct_plugin(
 
 __all__ = [
     "ALLOWLIST_ENV",
+    "API_VERSION",
     "CONFIG_ENV",
     "DEFAULT_APP_DATA_DIR",
     "DEFAULT_PLUGIN_LOCAL",
@@ -324,6 +330,8 @@ __all__ = [
     "ROOT_ENV",
     "SETTINGS_FILE_NAME",
     "TARGETS",
+    "TEMPLATES",
+    "TEMPLATE_TARGETS",
     "USES",
     "PluginContext",
     "PluginDocument",
@@ -360,6 +368,7 @@ __all__ = [
     "plugins_root",
     "read_plugin_file",
     "remove_plugin",
+    "render_plugin_template",
     "save_settings",
     "saves_dir",
     "set_environment_value",
@@ -372,6 +381,7 @@ __all__ = [
     "run_plugin_once",
     "url_plugin_definition",
     "validate_page_url",
+    "validate_plugin_folder",
     "validate_plugin_specs",
     "write_plugin_file",
     "validate_output_for_target",

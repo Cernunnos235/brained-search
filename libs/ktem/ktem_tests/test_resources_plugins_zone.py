@@ -437,19 +437,52 @@ def test_export_and_import_archives(tab, monkeypatch, tmp_path):
     assert imported == {"path": str(archive), "overwrite": True}
 
 
+def test_validation_runs_without_importing_the_plugin(tab):
+    """Valider lit la structure ; le ``plugin.py`` du fixture lève à l'import."""
+    message = tab.validate_plugin("demo")
+
+    # la structure est jugée sans exécuter le module : l'attribut `Plugin`
+    # manque dans ce fixture, mais l'erreur d'import du code n'apparaît pas
+    assert "attribut « Plugin » absent de plugin.py" in message
+    assert "plugin code imported at render" not in message
+    assert "aucun code exécuté" in message
+    assert "jamais testé" in message
+
+
+def test_validation_reports_the_manifest_errors(tab, plugins_root):
+    base = plugins_root / "demo"
+    (base / "plugin.py").write_text("class Plugin(:\n", encoding="utf-8")
+
+    message = tab.validate_plugin("demo")
+
+    assert "erreur" in message
+    assert "syntaxe invalide" in message
+    assert "aucun code exécuté" in message
+
+
+def test_validation_needs_a_selection(tab):
+    assert "Sélectionnez" in tab.validate_plugin("")
+
+
 def test_create_skeleton_calls_the_agreed_api(tab, monkeypatch):
     created: dict = {}
 
-    def _create_plugin(root, name, target, uses):
-        created.update(name=name, target=target, uses=uses)
+    def _create_plugin(root, name, target, uses, template="echo"):
+        created.update(name=name, target=target, uses=uses, template=template)
         return {"name": name}
 
     monkeypatch.setattr(plugin_api, "create_plugin", _create_plugin)
 
-    message = tab.create_plugin("demo2", "scraper", "both")
+    message = tab.create_plugin("demo2", "scraper", "both", "hits")
 
     assert "créé" in message
-    assert created == {"name": "demo2", "target": "scraper", "uses": "both"}
+    assert "désactivé" in message
+    assert created == {
+        "name": "demo2",
+        "target": "scraper",
+        "uses": "both",
+        "template": "hits",
+    }
 
 
 def test_create_url_plugin_and_its_test_activate_actions(tab, monkeypatch):
