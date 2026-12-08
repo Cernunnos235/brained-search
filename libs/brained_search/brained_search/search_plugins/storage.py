@@ -38,12 +38,18 @@ from .contract import (
     _exc_text,
 )
 
-#: Variable d'environnement de la racine (défaut ``./brained_plugins``).
+#: Variable d'environnement de la racine (défaut ``<racine>/saves/plugins``).
 PLUGINS_DIR_ENV = "BRAINED_PIPELINE_PLUGINS_DIR"
-DEFAULT_PLUGINS_DIR = "brained_plugins"
+#: Sous-dossier des sauvegardes qui porte les plugins de l'utilisateur.
+DEFAULT_PLUGINS_DIR = "plugins"
+#: Dossier des sauvegardes, sous la racine de l'application.
+DEFAULT_SAVES_DIR = "saves"
+#: Dossier de données par défaut, quand ``KH_APP_DATA_DIR`` est absent.
+DEFAULT_APP_DATA_DIR = "ktem_app_data"
 # ``config._env_str`` ajoute lui-même le préfixe ``BRAINED_`` : on lui passe
 # donc le nom sans préfixe (et ``BRAINDED_`` reste accepté pour compatibilité).
 _ENV_PLUGINS_DIR = "PIPELINE_PLUGINS_DIR"
+_ENV_SAVES_DIR = "SAVES_DIR"
 
 #: Racine des plugins **intégrés au paquet** (livrés avec l'application,
 #: en lecture seule). La racine de l'utilisateur reste prioritaire : un dossier
@@ -655,16 +661,58 @@ def _manifest_metadata(
 # ---------------------------------------------------------------------------
 
 
-def plugins_root(root: str | Path | None = None) -> Path:
-    """Racine des plugins : argument, sinon ``BRAINED_PIPELINE_PLUGINS_DIR``.
+def app_data_dir() -> Path:
+    """Dossier de données de l'application : ``KH_APP_DATA_DIR``, sinon
+    ``<répertoire courant>/ktem_app_data`` (le défaut de ``flowsettings``)."""
+    raw = str(os.environ.get("KH_APP_DATA_DIR") or DEFAULT_APP_DATA_DIR).strip()
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    return path
 
-    Le chemin relatif est résolu depuis le répertoire courant. La racine n'est
-    ni créée ni lue ici : chaque appelant vérifie son existence.
+
+def app_root() -> Path:
+    """Racine de l'application : le parent de :func:`app_data_dir`.
+
+    C'est la racine du dépôt quand l'application tourne depuis celui-ci, et le
+    répertoire courant quand ``KH_APP_DATA_DIR`` n'est pas posée.
     """
-    if root is None:
-        raw = _env_str(_ENV_PLUGINS_DIR, DEFAULT_PLUGINS_DIR)
-    else:
-        raw = str(root)
+    return app_data_dir().parent
+
+
+def saves_dir(app_data: str | Path | None = None) -> Path:
+    """Dossier des sauvegardes : ``BRAINED_SAVES_DIR``, sinon ``<racine>/saves``.
+
+    C'est le même dossier que ``ktem.saves`` : quand ``BRAINED_SAVES_DIR`` est
+    configuré, ``flowsettings.py`` le publie dans l'environnement, ce paquet n'a
+    donc pas besoin de ktem pour le retrouver. ``app_data`` remplace
+    :func:`app_data_dir` — le pont de l'application passe son dossier de données
+    résolu.
+    """
+    configured = _env_str(_ENV_SAVES_DIR, "")
+    if configured:
+        path = Path(configured).expanduser()
+        return path if path.is_absolute() else Path.cwd() / path
+    if not app_data:
+        return app_root() / DEFAULT_SAVES_DIR
+    base = Path(str(app_data)).expanduser()
+    if not base.is_absolute():
+        base = Path.cwd() / base
+    return base.parent / DEFAULT_SAVES_DIR
+
+
+def plugins_root(root: str | Path | None = None) -> Path:
+    """Racine des plugins : argument, sinon ``BRAINED_PIPELINE_PLUGINS_DIR``,
+    sinon ``<racine de l'appli>/saves/plugins``.
+
+    Un chemin relatif explicite est résolu depuis le répertoire courant. La
+    racine n'est ni créée ni lue ici : chaque appelant vérifie son existence.
+    """
+    raw = "" if root is None else str(root).strip()
+    if not raw:
+        raw = _env_str(_ENV_PLUGINS_DIR, "")
+    if not raw:
+        return saves_dir() / DEFAULT_PLUGINS_DIR
     path = Path(raw).expanduser()
     if not path.is_absolute():
         path = Path.cwd() / path

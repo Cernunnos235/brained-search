@@ -553,7 +553,7 @@ Deux mécanismes d'extension, distincts et non interchangeables :
   `versions/vNNNN`) qui exécutent **une étape** de la recherche (`llm2`,
   `scraper`, `llm1`, `output`). Ils s'activent par `enabled = true` **et** par
   présence dans la liste d'autorisation ordonnée, persistée dans
-  `<KH_APP_DATA_DIR>/pipeline_plugins.json` — le même fichier que lit le serveur
+  `saves/pipeline_plugins.json` (racine de l'appli) — le même fichier que lit le serveur
   MCP autonome (`BRAINED_PIPELINE_PLUGINS` n'est qu'une surcharge de
   déploiement). Contrat complet : [plugins-api.md](plugins-api.md).
 

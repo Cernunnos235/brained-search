@@ -50,7 +50,8 @@ exécution d'une étape) diffèrent trop pour un seul modèle.
 ## 1. Modèle : installé, activé, autorisé
 
 Un plugin existe dès qu'un dossier est présent sous la racine
-(`BRAINED_PIPELINE_PLUGINS_DIR`, défaut `./brained_plugins`) :
+(`BRAINED_PIPELINE_PLUGINS_DIR`, défaut `saves/plugins` à la racine de
+l'appli) :
 
 ```
 <root>/<name>/manifest.json     # métadonnées, active_version
@@ -443,7 +444,7 @@ configuration_fingerprint() -> str
 `persisted`, `persisted_path`, `mcp` (note sur le MCP autonome). Un `root`
 facultatif permet de **prévisualiser** un dossier avant de l'enregistrer.
 
-Persistance : `<KH_APP_DATA_DIR>/pipeline_plugins.json`
+Persistance : `saves/pipeline_plugins.json` à la racine de l'appli
 (`{"plugins": [...], "directory": "…"}`), appliquée aussi à `os.environ`.
 Priorité documentée : **une variable déjà définie l'emporte** (lancement, test,
 opérateur) et n'est jamais écrasée ; les valeurs posées depuis le fichier
@@ -472,13 +473,15 @@ environment_source(name) -> "fichier" | "environnement" | "absent"
 1. `BRAINED_PIPELINE_PLUGINS_CONFIG` : chemin **du fichier** (surcharge de
    déploiement, utile si le serveur autonome ne partage pas le dossier de
    données de l'application) ;
-2. `<KH_APP_DATA_DIR>/pipeline_plugins.json` si la variable est dans
-   l'environnement du processus ;
-3. `<répertoire courant>/ktem_app_data/pipeline_plugins.json` (défaut de
-   `flowsettings`, donc `/app/ktem_app_data` dans l'image Docker).
+2. `<dossier des sauvegardes>/pipeline_plugins.json` : `BRAINED_SAVES_DIR`
+   s'il est posé, sinon `saves/` sous la **racine de l'appli**, c'est-à-dire le
+   parent de `KH_APP_DATA_DIR` (`/app/saves` dans l'image Docker) — au même
+   endroit que les autres sauvegardes de l'application.
 
 L'application passe son `KH_APP_DATA_DIR` **résolu** : elle n'a besoin d'aucune
-variable.
+variable. `flowsettings.py` publie cette variable dans l'environnement, pour
+que le paquet `brained_search` (qui ne lit pas ce fichier) résolve la même
+racine par défaut des plugins, `saves/plugins`.
 
 **Précédence** — fichier (base) < environnement (surcharge de déploiement). Une
 variable **présente** dans l'environnement, même vide, l'emporte : c'est le
@@ -487,7 +490,7 @@ moyen de retirer tous les plugins d'un déploiement sans toucher au fichier.
 absente, ou si c'est le fichier qui l'avait posée (elle suit alors le fichier).
 
 **Fichier absent** — aucun réglage persisté (`persisted = False`) : le chargeur
-retombe sur l'environnement et sur `./brained_plugins`, rien n'est créé, aucune
+retombe sur l'environnement et sur `saves/plugins`, rien n'est créé, aucune
 erreur n'est signalée. **Fichier illisible** (JSON invalide, mauvaise forme) :
 l'erreur est nommée dans `errors`, le fichier est ignoré et l'environnement
 n'est **pas** écrasé.
@@ -533,7 +536,7 @@ contenu n'entre dans l'empreinte : uniquement des hachages.
   sortie de son plugin.
 - **Serveur MCP autonome** : autre processus, mais **le même fichier**. Il lit
   `pipeline_plugins.json` (chemin : `BRAINED_PIPELINE_PLUGINS_CONFIG`, sinon
-  `KH_APP_DATA_DIR`, sinon `./ktem_app_data`) à la construction du serveur ; une
+  `saves/` sous la racine de l'appli) à la construction du serveur ; une
   variable `BRAINED_PIPELINE_PLUGINS` / `BRAINED_PIPELINE_PLUGINS_DIR` posée à
   son lancement reste prioritaire. Sa liste d'outils est figée à la
   construction : un changement dans l'interface demande une relance.

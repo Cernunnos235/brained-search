@@ -34,6 +34,10 @@ class OrchestratorCacheTests(unittest.TestCase):
         }
         for name in self._saved_env:
             del os.environ[name]
+        # Le dossier de données de l'application décide de la racine par défaut
+        # des plugins (``saves/plugins``) : il est retiré pour que le répertoire
+        # courant simulé par les tests gouverne.
+        self._saved_app_data = os.environ.pop("KH_APP_DATA_DIR", None)
         self.addCleanup(self._restore_environment)
 
         self._tmp = tempfile.TemporaryDirectory()
@@ -57,6 +61,8 @@ class OrchestratorCacheTests(unittest.TestCase):
         ]:
             del os.environ[name]
         os.environ.update(self._saved_env)
+        if self._saved_app_data is not None:
+            os.environ["KH_APP_DATA_DIR"] = self._saved_app_data
 
     def _patch(self, name, new):
         patcher = mock.patch.object(bridge, name, new)
@@ -128,9 +134,10 @@ class OrchestratorCacheTests(unittest.TestCase):
 
     def test_default_plugins_root_is_used_when_directory_is_unset(self):
         # Sans BRAINED_PIPELINE_PLUGINS_DIR, le chargeur documenté utilise
-        # ./brained_plugins : un manifeste qui y change doit invalider aussi.
+        # <racine de l'appli>/saves/plugins : un manifeste qui y change doit
+        # invalider aussi.
         os.environ["BRAINED_PIPELINE_PLUGINS"] = "alpha"
-        root = self.root / "brained_plugins"
+        root = self.root / "saves" / "plugins"
         self._write_manifest("alpha", "1.0.0", root=root)
 
         with mock.patch.object(Path, "cwd", return_value=self.root):

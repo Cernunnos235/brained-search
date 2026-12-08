@@ -27,6 +27,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from brained_search.search_plugins import settings as plugin_settings  # noqa: E402
+from brained_search.search_plugins import storage as sp_storage  # noqa: E402
 
 ALLOWLIST_ENV = "BRAINED_PIPELINE_PLUGINS"
 ROOT_ENV = "BRAINED_PIPELINE_PLUGINS_DIR"
@@ -44,6 +45,16 @@ def _isolated_environment(monkeypatch):
     plugin_settings._APPLIED_ENV.clear()
 
 
+def _app_data(tmp_path: Path) -> Path:
+    """Dossier de données : les sauvegardes des plugins sont à côté, pas dedans."""
+    return tmp_path / "ktem_app_data"
+
+
+def _settings_file(tmp_path: Path) -> Path:
+    """``pipeline_plugins.json`` tel qu'il est écrit : sous ``saves/``."""
+    return tmp_path / "saves" / plugin_settings.SETTINGS_FILE_NAME
+
+
 # ---------------------------------------------------------------------------
 # Chemin du fichier
 # ---------------------------------------------------------------------------
@@ -54,52 +65,62 @@ def test_the_explicit_config_variable_names_the_file(monkeypatch, tmp_path):
     assert plugin_settings.settings_path() == target
 
 
-def test_app_data_dir_comes_from_the_environment_then_the_cwd(monkeypatch, tmp_path):
-    monkeypatch.setenv("KH_APP_DATA_DIR", str(tmp_path))
+def test_the_settings_file_lives_in_saves_next_to_app_data(monkeypatch, tmp_path):
+    app_data = tmp_path / "installation" / "ktem_app_data"
+    monkeypatch.setenv("KH_APP_DATA_DIR", str(app_data))
     assert plugin_settings.settings_path() == (
-        tmp_path / plugin_settings.SETTINGS_FILE_NAME
+        tmp_path / "installation" / "saves" / plugin_settings.SETTINGS_FILE_NAME
     )
 
     # L'application passe son ``KH_APP_DATA_DIR`` résolu : la variable n'est
     # pas nécessaire pour qu'elle retrouve son fichier.
     monkeypatch.delenv("KH_APP_DATA_DIR", raising=False)
-    explicit = tmp_path / "donnees"
+    explicit = tmp_path / "autre" / "ktem_app_data"
     assert (
         plugin_settings.settings_path(explicit)
-        == explicit / plugin_settings.SETTINGS_FILE_NAME
+        == tmp_path / "autre" / "saves" / plugin_settings.SETTINGS_FILE_NAME
     )
 
 
-def test_the_default_path_matches_the_application_data_dir(monkeypatch, tmp_path):
+def test_the_default_path_is_saves_under_the_cwd(monkeypatch, tmp_path):
     monkeypatch.delenv("KH_APP_DATA_DIR", raising=False)
     monkeypatch.chdir(tmp_path)
 
     assert plugin_settings.settings_path() == (
-        tmp_path / "ktem_app_data" / plugin_settings.SETTINGS_FILE_NAME
+        tmp_path / "saves" / plugin_settings.SETTINGS_FILE_NAME
     )
+
+
+def test_the_saves_variable_moves_the_plugins_directory(monkeypatch, tmp_path):
+    """``BRAINED_SAVES_DIR`` déplace les sauvegardes **et** les plugins."""
+    monkeypatch.setenv("BRAINED_SAVES_DIR", str(tmp_path / "ailleurs"))
+    monkeypatch.delenv("KH_APP_DATA_DIR", raising=False)
+
+    assert plugin_settings.saves_dir() == tmp_path / "ailleurs"
+    assert plugin_settings.settings_path() == (
+        tmp_path / "ailleurs" / plugin_settings.SETTINGS_FILE_NAME
+    )
+    assert sp_storage.plugins_root() == tmp_path / "ailleurs" / "plugins"
 
 
 # ---------------------------------------------------------------------------
 # Fichier absent, fichier illisible
 # ---------------------------------------------------------------------------
 def test_a_missing_file_persists_nothing_and_is_not_an_error(tmp_path):
-    loaded = plugin_settings.load_settings(tmp_path)
+    loaded = plugin_settings.load_settings(_app_data(tmp_path))
 
     assert loaded["persisted"] is False
     assert loaded["plugins"] is None
     assert loaded["directory"] is None
     assert loaded["errors"] == []
-    assert not (
-        tmp_path / plugin_settings.SETTINGS_FILE_NAME
-    ).exists(), "lire ne doit jamais créer le fichier"
+    assert not _settings_file(tmp_path).exists(), "lire ne doit jamais créer le fichier"
 
 
 def test_an_unreadable_file_is_reported_and_ignored(tmp_path, monkeypatch):
-    (tmp_path / plugin_settings.SETTINGS_FILE_NAME).write_text(
-        "{ pas du json", encoding="utf-8"
-    )
+    _settings_file(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    _settings_file(tmp_path).write_text("{ pas du json", encoding="utf-8")
 
-    applied = plugin_settings.apply_settings_to_environment(tmp_path)
+    applied = plugin_settings.apply_settings_to_environment(_app_data(tmp_path))
 
     assert applied["persisted"] is True
     assert applied["errors"], "le fichier illisible doit être signalé"
@@ -108,18 +129,21 @@ def test_an_unreadable_file_is_reported_and_ignored(tmp_path, monkeypatch):
 
 
 def test_a_non_object_file_is_reported(tmp_path):
-    (tmp_path / plugin_settings.SETTINGS_FILE_NAME).write_text("[]", encoding="utf-8")
+    _settings_file(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    _settings_file(tmp_path).write_text("[]", encoding="utf-8")
 
-    loaded = plugin_settings.load_settings(tmp_path)
+    loaded = plugin_settings.load_settings(_app_data(tmp_path))
 
     assert loaded["plugins"] is None
     assert any("objet JSON" in error for error in loaded["errors"])
 
 
 def test_invalid_entries_are_dropped_with_their_reason(tmp_path):
-    plugin_settings.save_settings(["demo", "Bad-Name", "searxng"], None, tmp_path)
+    plugin_settings.save_settings(
+        ["demo", "Bad-Name", "searxng"], None, _app_data(tmp_path)
+    )
 
-    loaded = plugin_settings.load_settings(tmp_path)
+    loaded = plugin_settings.load_settings(_app_data(tmp_path))
 
     assert loaded["plugins"] == ["demo"]
     assert len(loaded["errors"]) == 2
@@ -129,9 +153,11 @@ def test_invalid_entries_are_dropped_with_their_reason(tmp_path):
 # Précédence fichier < environnement
 # ---------------------------------------------------------------------------
 def test_the_file_supplies_the_allowlist_and_the_root(tmp_path):
-    plugin_settings.save_settings(["demo"], str(tmp_path / "plugins"), tmp_path)
+    plugin_settings.save_settings(
+        ["demo"], str(tmp_path / "plugins"), _app_data(tmp_path)
+    )
 
-    applied = plugin_settings.apply_settings_to_environment(tmp_path)
+    applied = plugin_settings.apply_settings_to_environment(_app_data(tmp_path))
 
     assert os.environ[ALLOWLIST_ENV] == "demo"
     assert os.environ[ROOT_ENV] == str(tmp_path / "plugins")
@@ -141,10 +167,10 @@ def test_the_file_supplies_the_allowlist_and_the_root(tmp_path):
 
 
 def test_an_explicit_environment_value_wins(tmp_path, monkeypatch):
-    plugin_settings.save_settings(["saved"], None, tmp_path)
+    plugin_settings.save_settings(["saved"], None, _app_data(tmp_path))
     monkeypatch.setenv(ALLOWLIST_ENV, "explicit")
 
-    applied = plugin_settings.apply_settings_to_environment(tmp_path)
+    applied = plugin_settings.apply_settings_to_environment(_app_data(tmp_path))
 
     assert os.environ[ALLOWLIST_ENV] == "explicit"
     assert applied["skipped"] == [ALLOWLIST_ENV]
@@ -152,10 +178,10 @@ def test_an_explicit_environment_value_wins(tmp_path, monkeypatch):
 
 
 def test_an_empty_environment_value_disables_every_plugin(tmp_path, monkeypatch):
-    plugin_settings.save_settings(["saved"], None, tmp_path)
+    plugin_settings.save_settings(["saved"], None, _app_data(tmp_path))
     monkeypatch.setenv(ALLOWLIST_ENV, "")
 
-    applied = plugin_settings.apply_settings_to_environment(tmp_path)
+    applied = plugin_settings.apply_settings_to_environment(_app_data(tmp_path))
 
     assert os.environ[ALLOWLIST_ENV] == "", "présente, même vide, elle l'emporte"
     assert applied["skipped"] == [ALLOWLIST_ENV]
@@ -163,23 +189,23 @@ def test_an_empty_environment_value_disables_every_plugin(tmp_path, monkeypatch)
 
 def test_the_historical_spelling_is_still_a_deployment_override(tmp_path, monkeypatch):
     """``BRAINDED_PIPELINE_PLUGINS`` (faute de frappe historique) compte aussi."""
-    plugin_settings.save_settings(["saved"], None, tmp_path)
+    plugin_settings.save_settings(["saved"], None, _app_data(tmp_path))
     monkeypatch.setenv("BRAINDED_PIPELINE_PLUGINS", "explicit")
 
-    applied = plugin_settings.apply_settings_to_environment(tmp_path)
+    applied = plugin_settings.apply_settings_to_environment(_app_data(tmp_path))
 
     assert applied["skipped"] == [ALLOWLIST_ENV]
     assert ALLOWLIST_ENV not in os.environ
 
 
 def test_an_empty_persisted_allowlist_is_applied_as_empty(tmp_path, monkeypatch):
-    plugin_settings.save_settings([], None, tmp_path)
+    plugin_settings.save_settings([], None, _app_data(tmp_path))
     monkeypatch.setenv(ALLOWLIST_ENV, "stale")
 
     # La variable vient du fichier lui-même (application redémarrée) : la
     # valeur du fichier la met à jour au lieu d'être ignorée.
     plugin_settings._APPLIED_ENV[ALLOWLIST_ENV] = "stale"
-    applied = plugin_settings.apply_settings_to_environment(tmp_path)
+    applied = plugin_settings.apply_settings_to_environment(_app_data(tmp_path))
 
     assert os.environ[ALLOWLIST_ENV] == ""
     assert applied["applied"] == [ALLOWLIST_ENV]
@@ -197,34 +223,33 @@ def test_an_explicit_administrative_value_replaces_the_environment(tmp_path):
 # Écritures : atomicité et concurrence
 # ---------------------------------------------------------------------------
 def test_writing_replaces_the_whole_file_and_leaves_no_temporary(tmp_path):
-    plugin_settings.save_settings(["alpha"], "/srv/plugins", tmp_path)
-    assert json.loads(
-        (tmp_path / plugin_settings.SETTINGS_FILE_NAME).read_text(encoding="utf-8")
-    ) == {"plugins": ["alpha"], "directory": "/srv/plugins"}
+    plugin_settings.save_settings(["alpha"], "/srv/plugins", _app_data(tmp_path))
+    assert json.loads(_settings_file(tmp_path).read_text(encoding="utf-8")) == {
+        "plugins": ["alpha"],
+        "directory": "/srv/plugins",
+    }
 
     # ``None`` = clé absente, pas « inchangé » : l'appelant relit l'état avant
     # d'écrire la seule allowlist (c'est ce que fait le pont de l'application).
-    plugin_settings.save_settings(["alpha", "beta"], None, tmp_path)
+    plugin_settings.save_settings(["alpha", "beta"], None, _app_data(tmp_path))
 
-    payload = json.loads(
-        (tmp_path / plugin_settings.SETTINGS_FILE_NAME).read_text(encoding="utf-8")
-    )
+    payload = json.loads(_settings_file(tmp_path).read_text(encoding="utf-8"))
     assert payload == {"plugins": ["alpha", "beta"]}
-    assert [path.name for path in tmp_path.iterdir()] == [
+    assert [path.name for path in _settings_file(tmp_path).parent.iterdir()] == [
         plugin_settings.SETTINGS_FILE_NAME
     ], "aucun fichier temporaire ne doit rester"
 
 
 def test_a_concurrent_reader_never_sees_a_partial_file(tmp_path):
     """Deux écrivains, un lecteur : le JSON lu est toujours complet."""
-    plugin_settings.save_settings(["initial"], None, tmp_path)
+    plugin_settings.save_settings(["initial"], None, _app_data(tmp_path))
     stop = threading.Event()
     failures: list[BaseException] = []
 
     def writer(names):
         try:
             while not stop.is_set():
-                plugin_settings.save_settings(names, None, tmp_path)
+                plugin_settings.save_settings(names, None, _app_data(tmp_path))
         except BaseException as exc:  # pragma: no cover - signalé dans le test
             failures.append(exc)
             stop.set()
@@ -233,9 +258,7 @@ def test_a_concurrent_reader_never_sees_a_partial_file(tmp_path):
         try:
             while not stop.is_set():
                 payload = json.loads(
-                    (tmp_path / plugin_settings.SETTINGS_FILE_NAME).read_text(
-                        encoding="utf-8"
-                    )
+                    _settings_file(tmp_path).read_text(encoding="utf-8")
                 )
                 # l'écriture atomique remplace le fichier entier : jamais de
                 # contenu tronqué, jamais de clé perdue
@@ -259,9 +282,7 @@ def test_a_concurrent_reader_never_sees_a_partial_file(tmp_path):
             thread.join(timeout=5)
 
     assert not failures, failures
-    final = json.loads(
-        (tmp_path / plugin_settings.SETTINGS_FILE_NAME).read_text(encoding="utf-8")
-    )
+    final = json.loads(_settings_file(tmp_path).read_text(encoding="utf-8"))
     assert final["plugins"] in (["a"], ["b"])
 
 
@@ -319,10 +340,11 @@ def test_the_standalone_server_reads_the_allowlist_from_the_file(tmp_path, monke
 
     plugins = tmp_path / "plugins"
     _write_output_plugin(plugins)
-    plugin_settings.save_settings(["demo"], str(plugins), tmp_path)
+    app_data = tmp_path / "ktem_app_data"
+    plugin_settings.save_settings(["demo"], str(plugins), app_data)
     # Déploiement : le serveur autonome trouve le fichier par le dossier de
     # données (ou par BRAINED_PIPELINE_PLUGINS_CONFIG pour un chemin explicite).
-    monkeypatch.setenv("KH_APP_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("KH_APP_DATA_DIR", str(app_data))
 
     server = create_server(_FakeOrchestrator())
     names = [tool.name for tool in list_tools(server)]
@@ -341,8 +363,9 @@ def test_a_deployment_variable_still_overrides_the_file(tmp_path, monkeypatch):
 
     plugins = tmp_path / "plugins"
     _write_output_plugin(plugins)
-    plugin_settings.save_settings(["demo"], str(plugins), tmp_path)
-    monkeypatch.setenv("KH_APP_DATA_DIR", str(tmp_path))
+    app_data = tmp_path / "ktem_app_data"
+    plugin_settings.save_settings(["demo"], str(plugins), app_data)
+    monkeypatch.setenv("KH_APP_DATA_DIR", str(app_data))
     monkeypatch.setenv(ALLOWLIST_ENV, "")
 
     server = create_server(_FakeOrchestrator())

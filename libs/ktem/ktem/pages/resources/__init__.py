@@ -261,8 +261,8 @@ class ResourcesTab(BasePage):
             value=", ".join(state["allowlist"]),
             interactive=False,
             info=(
-                "Lue depuis pipeline_plugins.json (défaut "
-                "`<KH_APP_DATA_DIR>/pipeline_plugins.json`) ou, si elle est "
+                "Lue depuis `saves/pipeline_plugins.json` (racine de "
+                "l'appli) ou, si elle est "
                 "définie, de BRAINED_PIPELINE_PLUGINS. Ce même fichier est lu "
                 "par le serveur MCP autonome. « Activer » ajoute le plugin à "
                 "cette liste ; un plugin absent de la liste n'est pas exécuté."

@@ -59,9 +59,15 @@ class PluginSettingsTestCase(unittest.TestCase):
         # partagé (``pipeline_plugins.json``) : on repart d'un état vierge pour
         # que les tests puissent simuler un redémarrage.
         plugin_settings._APPLIED_ENV.clear()
-        # Répertoire de données de l'application : le fichier de persistance y
-        # va, jamais dans le vrai ktem_app_data du dépôt.
-        self._patch_attr(flowsettings, "KH_APP_DATA_DIR", self.root)
+        # Répertoire de données de l'application : le fichier de persistance va
+        # dans « saves/ » à côté, jamais dans le vrai ktem_app_data du dépôt.
+        # L'environnement est posé en plus de ``flowsettings`` : le paquet
+        # brained_search, lui, ne lit que la variable.
+        app_data = str(self.root / "ktem_app_data")
+        self._patch_attr(flowsettings, "KH_APP_DATA_DIR", app_data)
+        env = mock.patch.dict(os.environ, {"KH_APP_DATA_DIR": app_data})
+        env.start()
+        self.addCleanup(env.stop)
         self.clear = mock.Mock()
         self._patch("clear_orchestrators", self.clear)
 
@@ -77,7 +83,9 @@ class PluginSettingsTestCase(unittest.TestCase):
 
     @property
     def settings_file(self) -> Path:
-        return self.root / bridge.PIPELINE_PLUGINS_FILE
+        path = self.root / "saves" / bridge.PIPELINE_PLUGINS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
 
     def write_plugin(self, name="demo", *, root=None, config="enabled = true\n"):
         base = Path(root or self.root / "plugins") / name

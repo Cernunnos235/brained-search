@@ -686,14 +686,14 @@ lifecycles — neither replaces the other:
 you have read.
 
 A plugin lives in the plugins folder (`BRAINED_PIPELINE_PLUGINS_DIR`, default
-`./brained_plugins`): `manifest.json`, `plugin.py`, `config.toml`, optional
+`saves/plugins` at the root of the app): `manifest.json`, `plugin.py`, `config.toml`, optional
 `README.md` and `versions/vNNNN` snapshots. Three states are kept separate:
 
 1. **installed** — the folder exists (copy, ZIP import, skeleton, or created
    from a URL); an installed plugin never runs;
 2. **active** — `enabled = true` in its `config.toml`;
 3. **allowed** — listed in the ordered allowlist, persisted in
-   `<KH_APP_DATA_DIR>/pipeline_plugins.json`: the app **and** the standalone MCP
+   `saves/pipeline_plugins.json` (root of the app): the app **and** the standalone MCP
    server read that file, and `BRAINED_PIPELINE_PLUGINS` is only a deployment
    override (a variable set in the environment, even empty, wins).
 

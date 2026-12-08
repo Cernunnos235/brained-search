@@ -1519,7 +1519,7 @@ def create_server(
     # présentes dans l'environnement sont des surcharges de déploiement et
     # gardent la priorité. L'appel est idempotent : dans l'application, le pont
     # ktem a déjà appliqué le même fichier. Un fichier absent ne pose rien (le
-    # chargeur retombe alors sur ``./brained_plugins`` et une allowlist vide).
+    # chargeur retombe alors sur ``saves/plugins`` et une allowlist vide).
     # ------------------------------------------------------------------
     resolved = apply_settings_to_environment()
     for message in resolved["errors"]:

@@ -23,12 +23,20 @@ atomique, refusent d'écraser sans ``overwrite=True`` et se comparent avec
 :func:`diff_payloads`. Les exports déjà présents à la racine de ``saves/``
 restent lisibles : :func:`list_items` et :func:`load_item` les acceptent.
 
+Les **plugins de pipeline** vivent ici aussi, et eux pilotent l'application :
+``saves/plugins/<nom>/`` est la racine par défaut du chargeur (``manifest.json``,
+``plugin.py``, ``config.toml``, ``versions/``) et ``saves/pipeline_plugins.json``
+porte l'allowlist et cette racine (voir
+:mod:`brained_search.search_plugins.settings`). Déplacer le dossier des
+sauvegardes (``BRAINED_SAVES_DIR``) déplace donc aussi les plugins.
+
 Les secrets (clés d'API, jetons) sont **masqués** (``"***"``) : un fichier de
 sauvegarde doit pouvoir être déplacé sans faire fuiter une clé. Au
 chargement, une valeur ``"***"`` est ignorée : le champ garde sa valeur
-courante. Seuls ``profiles.json``, ``category_engines.json`` et
-``mcp_tools.json`` pilotent l'application ; tout ce qui est écrit sous
-``saves/`` ne pilote rien.
+courante. Seuls ``profiles.json``, ``category_engines.json``,
+``mcp_tools.json``, ``pipeline_plugins.json`` et le dossier ``plugins/``
+pilotent l'application ; tout le reste de ce qui est écrit sous ``saves/`` ne
+pilote rien.
 """
 
 from __future__ import annotations

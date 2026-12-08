@@ -14,15 +14,17 @@ Chemin du fichier — le premier trouvé gagne
 1. ``BRAINED_PIPELINE_PLUGINS_CONFIG`` : chemin **du fichier** (pas du
    dossier). Surcharge de déploiement, utile quand le serveur autonome ne
    partage pas le dossier de données de l'application ;
-2. ``<KH_APP_DATA_DIR>/pipeline_plugins.json`` quand ``KH_APP_DATA_DIR`` est
-   dans l'environnement du processus ;
-3. ``<répertoire courant>/ktem_app_data/pipeline_plugins.json`` : le défaut de
-   ``flowsettings`` (dossier de ``flowsettings.py``) quand l'application tourne
-   depuis la racine du dépôt, ce qui est le cas de l'image Docker
-   (``/app/ktem_app_data``).
+2. ``<dossier des sauvegardes>/pipeline_plugins.json`` : ``BRAINED_SAVES_DIR``
+   s'il est posé, sinon ``saves/`` sous la **racine de l'application**, donc à
+   côté des autres sauvegardes et non plus dans ``ktem_app_data``.
 
-L'application, elle, passe son ``KH_APP_DATA_DIR`` **résolu** (argument
-``app_data_dir``) : elle n'a besoin d'aucune variable pour se trouver.
+La racine de l'application est le parent de ``KH_APP_DATA_DIR``
+(``ktem_app_data`` par défaut, à côté de ``flowsettings.py``) : l'image Docker
+écrit donc dans ``/app/saves``. L'application, elle, passe son
+``KH_APP_DATA_DIR`` **résolu** (argument ``app_data_dir``) : elle n'a besoin
+d'aucune variable pour se trouver, et ``BRAINED_SAVES_DIR`` — exporté par
+``flowsettings.py`` — reste prioritaire pour retrouver le même dossier que
+``ktem.saves``.
 
 Précédence des valeurs : fichier puis environnement
 ---------------------------------------------------
@@ -36,8 +38,9 @@ valeur que si la variable est absente, ou si c'est ce module qui l'a posée
 Fichier absent
 --------------
 Aucun réglage persisté (``persisted = False``) : le chargeur retombe sur
-l'environnement et sur ``./brained_plugins``. Rien n'est créé, aucune erreur
-n'est signalée — un déploiement peut très bien n'avoir aucun plugin.
+l'environnement et sur ``<racine de l'appli>/saves/plugins``. Rien n'est créé,
+aucune erreur n'est signalée — un déploiement peut très bien n'avoir aucun
+plugin.
 
 Écritures concurrentes
 ----------------------
@@ -62,10 +65,13 @@ from typing import Any, Optional
 
 from ..config import _env_str
 from .loader import parse_plugin_specs, validate_plugin_specs
+from .storage import DEFAULT_APP_DATA_DIR  # noqa: F401  (réexport documenté)
+from .storage import app_data_dir as _app_data_dir
+from .storage import saves_dir as _storage_saves_dir
 
 logger = logging.getLogger(__name__)
 
-#: Nom du fichier de persistance, sous le dossier de données de l'application.
+#: Nom du fichier de persistance, sous le dossier des sauvegardes.
 SETTINGS_FILE_NAME = "pipeline_plugins.json"
 #: Chemin explicite du fichier (surcharge de déploiement, serveur autonome).
 CONFIG_ENV = "BRAINED_PIPELINE_PLUGINS_CONFIG"
@@ -73,8 +79,6 @@ CONFIG_ENV = "BRAINED_PIPELINE_PLUGINS_CONFIG"
 ALLOWLIST_ENV = "BRAINED_PIPELINE_PLUGINS"
 #: Racine effective des plugins (surcharge de déploiement du fichier).
 ROOT_ENV = "BRAINED_PIPELINE_PLUGINS_DIR"
-#: Dossier de données par défaut, quand ``KH_APP_DATA_DIR`` est absent.
-DEFAULT_APP_DATA_DIR = "ktem_app_data"
 
 #: Valeurs d'environnement posées par ce module (clé -> valeur appliquée).
 #: Une variable dont la valeur courante diffère de celle retenue ici a été
@@ -100,8 +104,18 @@ def _env_present(name: str) -> bool:
 
 
 def default_app_data_dir() -> Path:
-    """Dossier de données par défaut : ``<répertoire courant>/ktem_app_data``."""
-    return Path.cwd() / DEFAULT_APP_DATA_DIR
+    """Dossier de données par défaut : ``KH_APP_DATA_DIR``, sinon
+    ``<répertoire courant>/ktem_app_data`` (le défaut de ``flowsettings``)."""
+    return _app_data_dir()
+
+
+def saves_dir(app_data_dir: str | Path | None = None) -> Path:
+    """Dossier des sauvegardes : ``BRAINED_SAVES_DIR``, sinon ``<racine>/saves``.
+
+    ``app_data_dir`` remplace le dossier de données de l'application ; les
+    sauvegardes restent à côté de lui, sous ``saves/``.
+    """
+    return _storage_saves_dir(app_data_dir)
 
 
 def settings_path(app_data_dir: str | Path | None = None) -> Path:
@@ -109,9 +123,7 @@ def settings_path(app_data_dir: str | Path | None = None) -> Path:
     override = _env_str("PIPELINE_PLUGINS_CONFIG")
     if override:
         return Path(override).expanduser()
-    base = app_data_dir or os.environ.get("KH_APP_DATA_DIR") or None
-    directory = Path(base).expanduser() if base else default_app_data_dir()
-    return directory / SETTINGS_FILE_NAME
+    return saves_dir(app_data_dir) / SETTINGS_FILE_NAME
 
 
 def load_settings(app_data_dir: str | Path | None = None) -> dict[str, Any]:
@@ -293,6 +305,7 @@ __all__ = [
     "default_app_data_dir",
     "environment_source",
     "load_settings",
+    "saves_dir",
     "save_settings",
     "set_environment_value",
     "settings_path",

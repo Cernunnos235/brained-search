@@ -30,8 +30,9 @@ défaut : ``parallel_search`` et ``parallel_fast``) — une instance neuve
 fonctionne sans rien installer. Un dossier de même nom sous la racine de
 l'utilisateur **éclipse** la version intégrée.
 
-La racine est ``BRAINED_PIPELINE_PLUGINS_DIR`` (défaut ``./brained_plugins``
-sous le répertoire courant). Elle n'est **jamais créée** au chargement.
+La racine est ``BRAINED_PIPELINE_PLUGINS_DIR`` (défaut ``saves/plugins`` sous
+la racine de l'application, à côté des autres sauvegardes). Elle n'est
+**jamais créée** au chargement.
 
 Arborescence versionnée (les noms sont imposés) ::
 
@@ -136,11 +137,11 @@ renvoient que l'état décrit (aucune valeur de ``config.toml``) :
 
 Allowlist et racine : une seule source de vérité
 ------------------------------------------------
-L'allowlist et la racine sont persistées dans ``pipeline_plugins.json`` (sous
-le dossier de données de l'application). :mod:`settings` est le seul module qui
-connaît le chemin, la lecture, l'écriture atomique et la précédence
-« fichier < variables d'environnement » ; l'application et le serveur MCP
-autonome l'appellent tous les deux, donc ``list_plugin_tools`` et
+L'allowlist et la racine sont persistées dans ``pipeline_plugins.json``, sous
+le dossier des sauvegardes (``<racine de l'appli>/saves/``). :mod:`settings`
+est le seul module qui connaît le chemin, la lecture, l'écriture atomique et la
+précédence « fichier < variables d'environnement » ; l'application et le
+serveur MCP autonome l'appellent tous les deux, donc ``list_plugin_tools`` et
 ``load_plugins`` voient la même liste de plugins des deux côtés.
 
 L'état affichable et les gestes d'administration (écrire l'allowlist, choisir
@@ -220,6 +221,7 @@ from .settings import (
     environment_source,
     load_settings,
     save_settings,
+    saves_dir,
     set_environment_value,
     settings_path,
 )
@@ -227,6 +229,7 @@ from .storage import (
     BUILTIN_PLUGIN_SPECS,
     BUILTIN_PLUGINS_ROOT,
     DEFAULT_PLUGINS_DIR,
+    DEFAULT_SAVES_DIR,
     MAX_ARCHIVE_BYTES,
     MAX_ARCHIVE_ENTRIES,
     MAX_ARCHIVE_UNCOMPRESSED,
@@ -237,6 +240,8 @@ from .storage import (
     URL_PLUGIN_TEMPLATE,
     URL_TEMPLATE_MARKER,
     activate_version,
+    app_data_dir,
+    app_root,
     create_plugin,
     create_snapshot,
     create_url_plugin,
@@ -300,6 +305,7 @@ __all__ = [
     "DEFAULT_PLUGIN_LOCAL",
     "DEFAULT_PLUGIN_WEIGHT",
     "DEFAULT_PLUGINS_DIR",
+    "DEFAULT_SAVES_DIR",
     "MAX_ARCHIVE_BYTES",
     "MAX_ARCHIVE_ENTRIES",
     "MAX_ARCHIVE_UNCOMPRESSED",
@@ -333,6 +339,8 @@ __all__ = [
     "BUILTIN_PLUGINS_ROOT",
     "BUILTIN_PLUGIN_SPECS",
     "activate_version",
+    "app_data_dir",
+    "app_root",
     "apply_settings_to_environment",
     "create_plugin",
     "create_snapshot",
@@ -353,6 +361,7 @@ __all__ = [
     "read_plugin_file",
     "remove_plugin",
     "save_settings",
+    "saves_dir",
     "set_environment_value",
     "set_plugin_config",
     "set_plugin_enabled",

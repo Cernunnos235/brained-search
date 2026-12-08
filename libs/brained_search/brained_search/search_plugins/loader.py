@@ -549,7 +549,8 @@ def load_plugins(
     ``None`` suit l'allowlist effective (:func:`default_plugin_specs`) :
     variable **présente** (même vide) = choix explicite — vide ne charge
     rien ; variable absente = plugins **intégrés** actifs par défaut. ``root``
-    remplace ``BRAINED_PIPELINE_PLUGINS_DIR`` (défaut ``./brained_plugins``) ;
+    remplace ``BRAINED_PIPELINE_PLUGINS_DIR`` (défaut
+    ``<racine de l'appli>/saves/plugins``) ;
     un dossier de même nom sous la racine demandée **éclipse** la version
     intégrée, qui sert de repli sinon ; ``include_disabled`` ajoute la raison
     « désactivé » aux erreurs au lieu d'ignorer silencieusement le plugin.

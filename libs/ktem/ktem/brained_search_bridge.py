@@ -43,6 +43,7 @@ from brained_search.search_plugins import (
     environment_source,
     load_settings,
     parse_plugin_specs,
+    plugins_root,
     save_settings,
     set_environment_value,
     set_plugin_config,
@@ -751,7 +752,7 @@ def build_orchestrator(app, user_id) -> UnifiedSearchOrchestrator:
 PIPELINE_PLUGINS_ENV = ALLOWLIST_ENV
 PIPELINE_PLUGINS_DIR_ENV = ROOT_ENV
 PIPELINE_MANIFEST_FIELDS = ("name", "active_version", "entry_point")
-# Fichier de persistance des réglages de plugins, sous ``KH_APP_DATA_DIR``.
+# Fichier de persistance des réglages de plugins, sous ``<racine>/saves``.
 PIPELINE_PLUGINS_FILE = SETTINGS_FILE_NAME
 # Note affichée par l'interface : ce qui reste propre au serveur autonome est
 # assumé, pas caché (voir ``apply_plugin_settings``).
@@ -765,17 +766,17 @@ MCP_STANDALONE_NOTE = (
     "BRAINED_PIPELINE_PLUGINS_DIR) posée à son lancement reste prioritaire : "
     "c'est la surcharge de déploiement."
 )
-# Racine par défaut du chargeur de plugins pipeline, reprise ici pour que les
-# manifestes comptent même sans BRAINED_PIPELINE_PLUGINS_DIR. Ce nom est lu
-# dans la documentation du chargeur ; aucun module de plugin n'est importé.
-_DEFAULT_PIPELINE_PLUGINS_DIR = "brained_plugins"
 _SECRET_ENV_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "AUTH")
 
 
 def _plugins_root(raw_dir: str) -> Path:
-    """Racine des plugins effective : ``~`` étendu, relative au CWD."""
-    root = Path(raw_dir or _DEFAULT_PIPELINE_PLUGINS_DIR).expanduser()
-    return root if root.is_absolute() else Path.cwd() / root
+    """Racine des plugins effective, résolue par le chargeur.
+
+    Délègue à ``search_plugins.plugins_root`` : la même règle sert donc à
+    l'empreinte et au chargement — ``~`` étendu, chemin relatif au CWD, et
+    ``<racine>/saves/plugins`` quand rien n'est précisé.
+    """
+    return plugins_root(raw_dir)
 
 
 def _plugin_descriptor(root: Path, name: str) -> dict:
@@ -923,7 +924,7 @@ def _app_data_dir() -> Path:
 
 
 def _pipeline_plugins_path() -> Path:
-    """Chemin du fichier de persistance (sous ``KH_APP_DATA_DIR``)."""
+    """Chemin du fichier de persistance (sous ``<racine>/saves``)."""
     return settings_path(_app_data_dir())
 
 
@@ -1219,7 +1220,7 @@ def configuration_fingerprint() -> str:
     Composition (JSON canonique, clés triées) :
 
     - ``BRAINED_PIPELINE_PLUGINS`` (liste ordonnée), ``BRAINED_PIPELINE_PLUGINS_DIR``
-      (ou sa racine par défaut ``brained_plugins``) et, pour chaque plugin de
+      (ou sa racine par défaut ``saves/plugins``) et, pour chaque plugin de
       la liste, les champs du manifeste (``name``, ``active_version``,
       ``entry_point``), ceux qui pilotent le pipeline (``target``, ``uses``,
       ``profiles``, ``local``, ``enabled``, ``version``, ``versions``) et le
