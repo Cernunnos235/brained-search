@@ -15,6 +15,9 @@ node_modules/
 # état local et secrets : le conteneur reçoit sa configuration par
 # l'environnement (docker-compose), jamais par un .env copié dans l'image
 ktem_app_data/
+# sauvegardes JSON locales (presets, runs d'optimisation, brouillons de
+# plugin) : un volume les porte, elles n'ont rien à faire dans l'image
+saves/
 .env
 
 # outils et artefacts de développement

@@ -2015,6 +2015,52 @@ def _url_plugin_description(url: str, mode: str) -> str:
     return " ".join(text.split())[:MAX_DESCRIPTION_CHARS]
 
 
+def url_plugin_definition(name: str, url: str, title: str = "") -> dict[str, Any]:
+    """Définition d'un plugin « page / modèle », **sans rien écrire**.
+
+    Même validation et même contenu que :func:`create_url_plugin` (URL
+    validée, ``mode``, ``title``, ``manifest`` et ``config`` normalisés), mais
+    aucun dossier n'est créé : c'est ce que sauvegarde un brouillon, pour
+    pouvoir relire, comparer et corriger une définition avant de l'installer.
+    """
+    page_url, mode = validate_page_url(url)
+    clean_title = " ".join(str(title or "").split())[:MAX_TITLE_CHARS]
+    configured, config_errors, _enabled = _normalize_config(
+        {
+            "enabled": False,
+            "url": page_url,
+            "mode": mode,
+            "title": clean_title,
+            "max_passages": 5,
+        }
+    )
+    if config_errors:  # pragma: no cover - valeurs construites ici
+        raise ValueError("; ".join(config_errors))
+    description = _url_plugin_description(page_url, mode)
+    manifest = {
+        "name": name,
+        "entry_point": "plugin:Plugin",
+        "target": "output",
+        "uses": "both",
+        "max_results": DEFAULT_PLUGIN_RESULTS,
+        "profiles": list(PIPELINE_PROFILES),
+        "local": False,
+        "active_version": None,
+        "version": 0,
+        "description": description,
+        "mcp_description": description,
+    }
+    return {
+        "name": name,
+        "url": page_url,
+        "mode": mode,
+        "title": clean_title,
+        "manifest": manifest,
+        "config": configured,
+        "warning": url_warning(page_url),
+    }
+
+
 def create_url_plugin(
     root: str | Path | None, name: str, url: str, title: str = ""
 ) -> dict[str, Any]:
@@ -2043,47 +2089,25 @@ def create_url_plugin(
     ``enabled = false``, ``url``, ``mode``, ``title`` et ``max_passages`` (5).
     Un plugin créé n'est donc jamais actif : l'activer est un acte explicite,
     et l'ajouter à l'allowlist en est un autre.
+
+    Le contenu écrit vient de :func:`url_plugin_definition` : un brouillon
+    sauvegardé puis installé produit exactement ces fichiers.
     """
     name = _validate_new_plugin_name(name)
-    page_url, mode = validate_page_url(url)
-    title = " ".join(str(title or "").split())[:MAX_TITLE_CHARS]
+    definition = url_plugin_definition(name, url, title)
     root_path = plugins_root(root)
-    configured, config_errors, _enabled = _normalize_config(
-        {
-            "enabled": False,
-            "url": page_url,
-            "mode": mode,
-            "title": title,
-            "max_passages": 5,
-        }
-    )
-    if config_errors:  # pragma: no cover - valeurs construites ici
-        raise ValueError("; ".join(config_errors))
     base = _new_plugin_dir(root, name)
-    manifest = {
-        "name": name,
-        "entry_point": "plugin:Plugin",
-        "target": "output",
-        "uses": "both",
-        "max_results": DEFAULT_PLUGIN_RESULTS,
-        "profiles": list(PIPELINE_PROFILES),
-        "local": False,
-        "active_version": None,
-        "version": 0,
-        "description": _url_plugin_description(page_url, mode),
-        "mcp_description": _url_plugin_description(page_url, mode),
-    }
     try:
         _write_text_atomic(
             base / "plugin.py", URL_PLUGIN_TEMPLATE.replace("__NAME__", name)
         )
-        _write_json(base / "manifest.json", manifest)
-        _write_text_atomic(base / "config.toml", _toml_dumps(configured))
+        _write_json(base / "manifest.json", definition["manifest"])
+        _write_text_atomic(base / "config.toml", _toml_dumps(definition["config"]))
     except BaseException:
         shutil.rmtree(base, ignore_errors=True)
         raise
     state = _state_after(root_path, name)
-    warning = url_warning(page_url)
+    warning = definition["warning"]
     if warning:
         state["warning"] = warning
     return state

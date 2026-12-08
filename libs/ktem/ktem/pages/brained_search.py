@@ -64,10 +64,15 @@ from ktem.brained_search_bridge import (
 from ktem.llms.manager import llms
 from ktem.saves import (
     MASK,
+    SaveError,
+    SaveExistsError,
     auto_download_js,
+    list_items,
+    load_item,
     mask_secrets,
     read_save,
     resolve_save_path,
+    save_item,
     write_save,
 )
 from ktem.utils import plugins as plugins_api
@@ -217,6 +222,9 @@ SAVE_FIELD_COMPONENTS = (
     "plugins_allowlist",
     "plugins_page_url",
 )
+
+#: Sous-dossier de ``saves/`` qui porte les presets nommés de cet onglet.
+PRESETS_KIND = "unified_search"
 
 
 def _split_expressions(line: str) -> list[str]:
@@ -1299,6 +1307,55 @@ class BrainedSearchPage(BasePage):
                 # sélectionné — on teste ici, on rend effectif pour le MCP
                 # quand les réglages plaisent.
                 with gr.Accordion("Save & load the settings", open=False):
+                    gr.Markdown(
+                        "*Presets* : « Sauvegarder » écrit les réglages courants "
+                        "dans `saves/unified_search/<nom>.json` — côté serveur, "
+                        "là où l'application les relit. **Précédent / Suivant** "
+                        "parcourent les presets enregistrés (du plus récent au "
+                        "plus ancien) et remplissent le formulaire ; ils "
+                        "s'arrêtent aux bornes, sans boucler. « Exporter » "
+                        "télécharge un fichier au chemin ci-dessous."
+                    )
+                    with gr.Row():
+                        self.settings_name = gr.Textbox(
+                            label="Nom du preset (vide = horodatage)",
+                            placeholder="recherche_juridique",
+                            scale=2,
+                        )
+                        self.chk_settings_overwrite = gr.Checkbox(
+                            label="Écraser le preset du même nom",
+                            value=False,
+                            container=False,
+                        )
+                        self.btn_settings_save = gr.Button(
+                            "Sauvegarder", size="sm", variant="primary"
+                        )
+                    with gr.Row():
+                        self.btn_settings_prev = gr.Button(
+                            "◀ Précédent", size="sm", scale=0
+                        )
+                        self.settings_index = gr.Textbox(
+                            label="Preset courant",
+                            value="",
+                            interactive=False,
+                            scale=2,
+                        )
+                        self.btn_settings_next = gr.Button(
+                            "Suivant ▶", size="sm", scale=0
+                        )
+                    with gr.Row():
+                        self.settings_presets = gr.Dropdown(
+                            label="Presets enregistrés",
+                            choices=self._preset_names(),
+                            value=None,
+                            interactive=True,
+                            scale=2,
+                        )
+                        self.btn_settings_refresh = gr.Button(
+                            "Rafraîchir", size="sm", scale=0
+                        )
+                    self.preset_index = gr.State(value=-1)
+                    self.settings_status = gr.Markdown()
                     self.settings_path = gr.Textbox(
                         label="Settings file (server path)",
                         value=str(resolve_save_path("unified_search.json")),
@@ -1310,7 +1367,9 @@ class BrainedSearchPage(BasePage):
                         ),
                     )
                     with gr.Row():
-                        self.btn_settings_save = gr.Button("Save to file", size="sm")
+                        self.btn_settings_export_file = gr.Button(
+                            "Exporter à ce chemin", size="sm"
+                        )
                         # clic = sélecteur de fichiers du système : le
                         # fichier choisi est chargé, n'importe où sur le
                         # disque (une copie temporaire est lue)
@@ -1336,17 +1395,16 @@ class BrainedSearchPage(BasePage):
                         "keeps the previous one.*"
                     )
                     # le fichier écrit apparaît ici et le téléchargement
-                    # démarre au clic sur « Save to file » (le navigateur
-                    # ouvre sa boîte « Enregistrer sous » s'il est réglé pour
-                    # demander) ; le chemin serveur ci-dessus reste la
-                    # destination, et le fichier reste cliquable pour un
+                    # démarre au clic sur « Exporter à ce chemin » (le
+                    # navigateur ouvre sa boîte « Enregistrer sous » s'il est
+                    # réglé pour demander) ; le chemin serveur ci-dessus reste
+                    # la destination, et le fichier reste cliquable pour un
                     # navigateur qui bloque le téléchargement automatique
                     self.settings_file = gr.File(
                         label="Saved file",
                         elem_id="settings-save-file",
                         interactive=False,
                     )
-                    self.settings_status = gr.Markdown()
                 self.run_btn = gr.Button("Run search", variant="primary")
                 self.status = gr.Markdown("")
             with gr.Column(scale=2):
@@ -1590,6 +1648,152 @@ class BrainedSearchPage(BasePage):
                     updates.append(gr.update())
         return updates
 
+    # -- Presets nommés (``saves/unified_search/<nom>.json``) ----------------
+    def _preset_names(self) -> list[str]:
+        """Noms des presets lisibles, du plus récent au plus ancien."""
+        try:
+            rows = list_items(PRESETS_KIND)
+        except SaveError as exc:  # dossier des sauvegardes indisponible
+            logger.warning("presets illisibles : %s", exc)
+            return []
+        return [
+            str(row.get("name")) for row in rows if row.get("name") and not row.get("error")
+        ]
+
+    def _preset_indicator(self, index, names) -> str:
+        """Indicateur « 3/7 – nom » du preset courant, borné à la liste."""
+        if not names:
+            return "0/0 — aucun preset"
+        position = index if isinstance(index, int) and 0 <= index < len(names) else 0
+        return f"{position + 1}/{len(names)} – {names[position]}"
+
+    def _preset_view(self, index, status: str = ""):
+        """Charge un preset par sa position : statut, indicateur, index, champs.
+
+        Un preset absent ou corrompu ne bloque pas la navigation : le message
+        dit pourquoi et le formulaire reste tel quel.
+        """
+        names = self._preset_names()
+        empty = [gr.update()] * self._form_update_count()
+        if not names:
+            return (
+                "Aucun preset enregistré : « Sauvegarder » écrit le premier.",
+                self._preset_indicator(-1, names),
+                -1,
+                *empty,
+            )
+        position = (
+            index if isinstance(index, int) and 0 <= index < len(names) else 0
+        )
+        name = names[position]
+        try:
+            data = load_item(PRESETS_KIND, name).get("payload") or {}
+            loaded, updates = self._settings_updates(data)
+        except SaveError as exc:
+            gr.Warning(str(exc))
+            return (
+                f"❌ {status}{exc}",
+                self._preset_indicator(position, names),
+                position,
+                *empty,
+            )
+        return (
+            f"{status}Preset `{name}` chargé ({loaded} réglage(s)).",
+            self._preset_indicator(position, names),
+            position,
+            *updates,
+        )
+
+    def _save_settings_preset(self, user_id, name, overwrite, *values):
+        """Écrit les réglages courants dans ``saves/unified_search/``.
+
+        Action principale : le fichier est écrit **côté serveur**, là où
+        l'application le relit. Un preset du même nom n'est remplacé que si la
+        case « Écraser » est cochée.
+        """
+        try:
+            path = save_item(
+                PRESETS_KIND,
+                name,
+                self._settings_payload(user_id, values),
+                overwrite=bool(overwrite),
+            )
+        except SaveExistsError:
+            gr.Warning(f"Le preset `{str(name or '').strip()}` existe déjà.")
+            return (
+                f"⚠️ Un preset `{str(name or '').strip()}` existe déjà : cochez "
+                "« Écraser le preset du même nom » pour le remplacer, ou changez "
+                "de nom.",
+                gr.update(),
+                gr.update(),
+            )
+        except SaveError as exc:
+            gr.Warning(str(exc))
+            return (f"❌ {exc}", gr.update(), gr.update())
+        names = self._preset_names()
+        position = names.index(path.stem) if path.stem in names else 0
+        return (
+            f"✅ Preset `{path.stem}` enregistré dans `{path}` "
+            "(relu par Précédent / Suivant).",
+            gr.update(choices=names, value=path.stem),
+            self._preset_indicator(position, names),
+        )
+
+    def _step_preset(self, index, step: int):
+        """Preset précédent ou suivant ; s'arrête aux bornes, sans bouclage."""
+        names = self._preset_names()
+        empty = [gr.update()] * self._form_update_count()
+        if not names:
+            return self._preset_view(-1)
+        if not isinstance(index, int) or index < 0:
+            # rien de sélectionné : la première pression charge le plus récent
+            return self._preset_view(0, status="Aucun preset sélectionné : ")
+        target = index + step
+        if target < 0:
+            return (
+                "Début de la liste : il n'y a pas de preset précédent.",
+                self._preset_indicator(index, names),
+                index,
+                *empty,
+            )
+        if target >= len(names):
+            return (
+                "Fin de la liste : il n'y a pas de preset suivant.",
+                self._preset_indicator(len(names) - 1, names),
+                len(names) - 1,
+                *empty,
+            )
+        return self._preset_view(target)
+
+    def _previous_preset(self, index):
+        return self._step_preset(index, -1)
+
+    def _next_preset(self, index):
+        return self._step_preset(index, +1)
+
+    def _select_preset(self, name):
+        """Charge le preset choisi dans le menu déroulant."""
+        names = self._preset_names()
+        if not name or name not in names:
+            return self._preset_view(-1)
+        return self._preset_view(names.index(name))
+
+    def _refresh_presets(self, index):
+        """Relit le dossier et garde le preset courant sélectionné."""
+        names = self._preset_names()
+        if not names:
+            return (
+                gr.update(choices=[], value=None),
+                "0/0 — aucun preset",
+                -1,
+            )
+        position = index if isinstance(index, int) and 0 <= index < len(names) else 0
+        return (
+            gr.update(choices=names, value=names[position]),
+            self._preset_indicator(position, names),
+            position,
+        )
+
     def _settings_payload(self, user_id, values) -> dict:
         """Réglages courants (clés masquées) + passages de la dernière recherche."""
         from ktem.brained_search_bridge import get_orchestrator
@@ -1632,34 +1836,17 @@ class BrainedSearchPage(BasePage):
             str(target),
         )
 
-    def _load_settings_file(self, path):
-        """Remplit le formulaire depuis un fichier choisi dans le sélecteur.
+    def _settings_updates(self, data) -> tuple[int, list]:
+        """Mises à jour du formulaire depuis un contenu relu (fichier ou preset).
 
-        ``path`` est la copie uploadée du fichier choisi (le bouton ouvre
-        le sélecteur de fichiers du système) ; un chemin serveur du dossier
-        des sauvegardes fonctionne aussi. Les clés absentes du fichier
-        gardent leur valeur ; une valeur masquée aussi — un secret ne
-        quitte pas la machine. En cas de fichier introuvable ou illisible,
-        le formulaire est laissé tel quel et le message dit pourquoi.
+        Retourne ``(nombre de réglages chargés, mises à jour)``. Une clé absente
+        garde sa valeur, et une valeur masquée aussi : un secret ne quitte pas
+        la machine. Lève :class:`SaveError` si le contenu n'a pas d'objet
+        ``settings`` — l'appelant décide du message.
         """
-        plugin_count = (
-            len(self._plugin_setting_components())
-            if hasattr(self, "_plugin_setting_components")
-            else 0
-        )
-        try:
-            data = read_save(path)
-        except ValueError as e:
-            gr.Warning(str(e))
-            missing = len(SAVE_FIELD_COMPONENTS) + plugin_count
-            return (f"❌ {e}", *[gr.update()] * missing)
-
         settings = data.get("settings")
         if not isinstance(settings, dict):
-            message = "No “settings” object in the file."
-            gr.Warning(message)
-            missing = len(SAVE_FIELD_COMPONENTS) + plugin_count
-            return (f"❌ {message}", *[gr.update()] * missing)
+            raise SaveError("No “settings” object in the file.")
         updates = [
             gr.update(value=settings[name])
             if name in settings
@@ -1675,10 +1862,36 @@ class BrainedSearchPage(BasePage):
             else []
         )
         loaded = sum(1 for update in updates + plugin_updates if "value" in update)
+        return loaded, updates + plugin_updates
+
+    def _form_update_count(self) -> int:
+        """Nombre de composants que le chargement remplit (base + plugins)."""
+        plugin_count = (
+            len(self._plugin_setting_components())
+            if hasattr(self, "_plugin_setting_components")
+            else 0
+        )
+        return len(SAVE_FIELD_COMPONENTS) + plugin_count
+
+    def _load_settings_file(self, path):
+        """Remplit le formulaire depuis un fichier choisi dans le sélecteur.
+
+        ``path`` est la copie uploadée du fichier choisi (le bouton ouvre
+        le sélecteur de fichiers du système) ; un chemin serveur du dossier
+        des sauvegardes fonctionne aussi. Les clés absentes du fichier
+        gardent leur valeur ; une valeur masquée aussi — un secret ne
+        quitte pas la machine. En cas de fichier introuvable ou illisible,
+        le formulaire est laissé tel quel et le message dit pourquoi.
+        """
+        try:
+            data = read_save(path)
+            loaded, updates = self._settings_updates(data)
+        except ValueError as e:
+            gr.Warning(str(e))
+            return (f"❌ {e}", *[gr.update()] * self._form_update_count())
         return (
             f"Loaded {loaded} setting(s) from `{resolve_save_path(path)}`.",
             *updates,
-            *plugin_updates,
         )
 
     def _apply_settings_to_tool(
@@ -2074,6 +2287,18 @@ class BrainedSearchPage(BasePage):
             ],
         )
         self.btn_settings_save.click(
+            self._save_settings_preset,
+            inputs=[
+                self._app.user_id,
+                self.settings_name,
+                self.chk_settings_overwrite,
+            ]
+            + [getattr(self, name) for name in SAVE_FIELD_COMPONENTS]
+            + self._plugin_setting_components(),
+            outputs=[self.settings_status, self.settings_presets, self.settings_index],
+            show_progress="hidden",
+        )
+        self.btn_settings_export_file.click(
             self._save_settings_file,
             inputs=[self._app.user_id, self.settings_path]
             + [getattr(self, name) for name in SAVE_FIELD_COMPONENTS]
@@ -2081,6 +2306,37 @@ class BrainedSearchPage(BasePage):
             outputs=[self.settings_status, self.settings_file],
             show_progress="hidden",
         ).then(None, js=auto_download_js("settings-save-file"))
+        # navigation dans les presets : l'index courant est un état, la liste
+        # est relue à chaque clic (un fichier ajouté à la main apparaît)
+        preset_outputs = (
+            [self.settings_status, self.settings_index, self.preset_index]
+            + [getattr(self, name) for name in SAVE_FIELD_COMPONENTS]
+            + self._plugin_setting_components()
+        )
+        self.btn_settings_prev.click(
+            self._previous_preset,
+            inputs=[self.preset_index],
+            outputs=preset_outputs,
+            show_progress="hidden",
+        )
+        self.btn_settings_next.click(
+            self._next_preset,
+            inputs=[self.preset_index],
+            outputs=preset_outputs,
+            show_progress="hidden",
+        )
+        self.settings_presets.change(
+            self._select_preset,
+            inputs=[self.settings_presets],
+            outputs=preset_outputs,
+            show_progress="hidden",
+        )
+        self.btn_settings_refresh.click(
+            self._refresh_presets,
+            inputs=[self.preset_index],
+            outputs=[self.settings_presets, self.settings_index, self.preset_index],
+            show_progress="hidden",
+        )
         # UploadButton : le clic ouvre le sélecteur de fichiers du système,
         # et le fichier choisi est chargé dès la sélection.
         self.btn_settings_load.upload(

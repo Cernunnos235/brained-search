@@ -61,6 +61,8 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 from urllib.parse import parse_qsl, urlsplit
 
+from ktem import saves
+
 
 class PluginApiUnavailable(RuntimeError):
     """API de gestion des plugins incomplète (le socle ne fournit pas tout).
@@ -102,6 +104,7 @@ try:
         set_plugin_config as _set_plugin_config,
         set_plugin_enabled as _set_plugin_enabled,
         test_plugin as _test_plugin,
+        url_plugin_definition as _url_plugin_definition,
         write_plugin_file as _write_plugin_file,
     )
     from ktem.brained_search_bridge import (
@@ -720,7 +723,141 @@ def run_direct_plugin(
     return _run_direct_plugin(root, name, query, services=services)
 
 
+# ---------------------------------------------------------------------------
+# Brouillons de plugin : ``saves/plugins/<nom>.json``
+# ---------------------------------------------------------------------------
+#: Sous-dossier de ``saves/`` qui porte les brouillons.
+DRAFTS_KIND = "plugins"
+
+#: Champs publics d'un plugin installé, seuls comparables sans charger son code.
+_INSTALLED_FIELDS = (
+    "name",
+    "entry_point",
+    "target",
+    "uses",
+    "max_results",
+    "profiles",
+    "local",
+    "enabled",
+    "description",
+    "active_version",
+)
+
+
+def plugin_draft_definition(
+    root: str | Path | None,
+    name: str,
+    url: str,
+    title: str = "",
+) -> dict[str, Any]:
+    """Définition complète d'un brouillon, **sans rien installer**.
+
+    C'est exactement ce que :func:`create_url_plugin` écrirait — URL validée,
+    ``mode``, ``title``, ``manifest`` et ``config`` normalisés — plus
+    l'avertissement de sécurité de l'URL. Un nom vide est dérivé du host et du
+    chemin, comme dans le formulaire « Créer un plugin depuis une URL ».
+    """
+    label = str(name or "").strip()
+    if not label:
+        existing = [
+            str(plugin.get("name"))
+            for plugin in safe_dashboard_state(root).get("plugins") or []
+            if plugin.get("name")
+        ]
+        label = derive_url_plugin_name(url, existing, reserved_plugin_names())
+    definition = _url_plugin_definition(label, url, str(title or ""))
+    definition["security_warning"] = url_security_warning(url)
+    return definition
+
+
+def save_plugin_draft(name, definition, overwrite: bool = False) -> Path:
+    """Enregistre un brouillon dans ``saves/plugins/``, sans l'installer.
+
+    Le brouillon est une **donnée** : aucun dossier de plugin n'est créé,
+    aucune allowlist n'est touchée et aucun code n'est exécuté. Un brouillon
+    existant n'est remplacé qu'avec ``overwrite=True``.
+    """
+    if not isinstance(definition, dict):
+        raise ValueError("La définition d'un brouillon doit être un objet JSON.")
+    draft = dict(definition)
+    label = str(name or draft.get("name") or "").strip()
+    if not label:
+        raise ValueError("Nom du brouillon vide : indiquez un nom.")
+    draft["name"] = label
+    url = str(draft.get("url") or "").strip()
+    return saves.save_item(
+        DRAFTS_KIND,
+        label,
+        draft,
+        metadata={"url": url, "summary": url or label},
+        overwrite=overwrite,
+    )
+
+
+def list_plugin_drafts() -> list[dict[str, Any]]:
+    """Brouillons enregistrés, les plus récents d'abord (nom, date, résumé)."""
+    return saves.list_items(DRAFTS_KIND)
+
+
+def load_plugin_draft(name) -> dict[str, Any]:
+    """Enveloppe d'un brouillon : ``payload`` = la définition enregistrée."""
+    return saves.load_item(DRAFTS_KIND, name)
+
+
+def delete_plugin_draft(name) -> Path:
+    """Supprime un brouillon (jamais le plugin installé du même nom)."""
+    return saves.delete_item(DRAFTS_KIND, name)
+
+
+def _installed_definition(root: str | Path | None, name: str) -> dict[str, Any]:
+    """Champs publics d'un plugin installé, pour une comparaison en lecture seule.
+
+    Les valeurs de ``config.toml`` ne sortent pas du socle : la comparaison
+    porte donc sur le manifeste, pas sur les réglages locaux du plugin.
+    """
+    state = safe_dashboard_state(root)
+    plugin = find_plugin(state, name)
+    if plugin is None:
+        raise ValueError(f"Aucun brouillon ni plugin installé nommé `{name}`.")
+    return {field: plugin.get(field) for field in _INSTALLED_FIELDS}
+
+
+def compare_plugin_drafts(
+    name_a,
+    name_b,
+    root: str | Path | None = None,
+) -> dict[str, Any]:
+    """Écarts entre deux brouillons, ou entre un brouillon et un plugin installé.
+
+    ``name_b`` est d'abord cherché parmi les brouillons ; à défaut, parmi les
+    plugins installés (lecture seule). La comparaison avec un plugin installé
+    porte sur son manifeste : ses réglages ne sont jamais exposés.
+    """
+    draft_a = load_plugin_draft(name_a)
+    payload_a = draft_a.get("payload") or {}
+    source_b = "draft"
+    try:
+        draft_b = load_plugin_draft(name_b)
+    except saves.SaveError:
+        installed = _installed_definition(root, name_b)
+        payload_a = payload_a.get("manifest") or {}
+        payload_b = installed
+        source_b = "installed"
+        label_b = str(installed.get("name") or name_b)
+    else:
+        payload_b = draft_b.get("payload") or {}
+        label_b = str(draft_b.get("name") or name_b)
+    diff = saves.diff_payloads(payload_a, payload_b)
+    return {
+        "a": str(draft_a.get("name") or name_a),
+        "b": label_b,
+        "source_b": source_b,
+        **diff,
+    }
+
+
 __all__ = [
+    "DRAFTS_KIND",
     "MAX_OUTPUT_CHARS",
     "PLUGIN_FILES",
     "PluginApiUnavailable",
@@ -731,7 +868,9 @@ __all__ = [
     "apply_plugin_settings",
     "bounded_text",
     "create_plugin",
+    "compare_plugin_drafts",
     "create_url_plugin",
+    "delete_plugin_draft",
     "derive_url_plugin_name",
     "create_snapshot",
     "describe_plugins",
@@ -741,11 +880,14 @@ __all__ = [
     "find_plugin",
     "format_key_values",
     "import_plugin_archive",
+    "list_plugin_drafts",
+    "load_plugin_draft",
     "page_link_html",
     "parse_csv",
     "plugin_services",
     "parse_key_values",
     "plugin_dashboard_state",
+    "plugin_draft_definition",
     "plugin_names",
     "plugins_root",
     "reserved_plugin_names",
@@ -753,6 +895,7 @@ __all__ = [
     "run_direct_plugin",
     "safe_dashboard_state",
     "save_download_page_url",
+    "save_plugin_draft",
     "set_pipeline_plugin_allowlist",
     "set_pipeline_plugins_root",
     "set_plugin_config",

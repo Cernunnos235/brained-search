@@ -13,6 +13,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import pytest
 from brained_search.config import BrainedSearchConfig
 from brained_search.mcp_local import ToolSpec
 from brained_search.mcp_server import create_server
@@ -161,7 +162,13 @@ def install(
 ) -> ChatToolbox:
     """Branche le faux serveur et le modèle scripté sur les agents."""
     toolbox = ChatToolbox(server=server, specs=specs)
-    monkeypatch.setattr(ba, "build_toolbox", lambda app, user_id: toolbox)
+    monkeypatch.setattr(
+        ba,
+        "build_toolbox",
+        lambda app, user_id, local=(): ChatToolbox(
+            server=server, specs=specs, local=tuple(local)
+        ),
+    )
     monkeypatch.setattr(ba.llms, "get", lambda name, default=None: llm)
     return toolbox
 
@@ -449,10 +456,16 @@ def test_each_agent_is_selectable_and_unique():
         ba.AgentRapidePipeline,
         ba.AgentRechercheProfondePipeline,
         ba.AgentOptimisationPipeline,
+        ba.AgentPluginPipeline,
     )
     ids = [cls.get_info()["id"] for cls in classes]
-    assert ids == ["agent_rapide", "agent_recherche_profonde", "agent_optimisation"]
-    assert len(set(ids)) == 3
+    assert ids == [
+        "agent_rapide",
+        "agent_recherche_profonde",
+        "agent_optimisation",
+        "agent_plugin",
+    ]
+    assert len(set(ids)) == 4
     for cls in classes:
         info = cls.get_info()
         assert info["name"] and info["description"]
@@ -471,3 +484,139 @@ def test_search_agents_name_their_preferred_tool():
     assert "fast_search" in fast._system_prompt()
     assert "deep_brained_search" in deep._system_prompt()
     assert "settings" in fast._system_prompt()
+
+
+# ---------------------------------------------------------------------------
+# Runs sauvegardés (agent d'optimisation) et brouillons (agent plugin)
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def saves_directory(tmp_path, monkeypatch):
+    """Dossier des sauvegardes isolé, comme le fait ``BRAINED_SAVES_DIR``."""
+    from theflow.settings import settings as flowsettings
+
+    directory = tmp_path / "saves"
+    monkeypatch.setattr(flowsettings, "BRAINED_SAVES_DIR", str(directory))
+    monkeypatch.setattr(flowsettings, "KH_APP_DATA_DIR", str(tmp_path / "app_data"))
+    return directory
+
+
+def test_a_run_goes_round_the_whole_cycle(saves_directory):
+    ba.save_run("run-1", {"objective": "mesurer", "metrics": {"mrr": 0.4}})
+    ba.save_run("run-2", {"objective": "mesurer", "metrics": {"mrr": 0.5}})
+
+    rows = ba.list_runs()
+    assert [row["name"] for row in rows] == ["run-2", "run-1"]
+    assert (saves_directory / "optimization" / "run-1.json").is_file()
+
+    loaded = ba.load_run("run-1")
+    assert loaded["kind"] == "optimization"
+    assert loaded["payload"]["metrics"] == {"mrr": 0.4}
+
+    diff = ba.compare_runs("run-1", "run-2")
+    assert diff["a"] == "run-1" and diff["b"] == "run-2"
+    assert diff["changed"] == {"metrics.mrr": {"a": 0.4, "b": 0.5}}
+    assert "moins" not in diff["summary_md"]
+    assert diff["summary_md"]
+
+    ba.delete_run("run-2")
+    assert [row["name"] for row in ba.list_runs()] == ["run-1"]
+    with pytest.raises(Exception, match="introuvable"):
+        ba.load_run("run-2")
+
+
+def test_a_run_is_never_overwritten_without_a_confirmation(saves_directory):
+    ba.save_run("run-1", {"objective": "premier"})
+
+    with pytest.raises(Exception, match="existe déjà"):
+        ba.save_run("run-1", {"objective": "second"})
+    assert ba.load_run("run-1")["payload"]["objective"] == "premier"
+
+    ba.save_run("run-1", {"objective": "second"}, overwrite=True)
+    assert ba.load_run("run-1")["payload"]["objective"] == "second"
+
+
+def test_the_optimizer_agent_exposes_the_run_tools(saves_directory):
+    pipeline = ba.AgentOptimisationPipeline.get_pipeline(SETTINGS, STATES)
+    tools = {tool.spec.name: tool for tool in pipeline._local_tools()}
+
+    assert set(tools) == {
+        "save_run",
+        "list_runs",
+        "load_run",
+        "compare_runs",
+        "delete_run",
+    }
+    saved = json.loads(
+        tools["save_run"].handler(
+            {"name": "run-1", "data": {"objective": "mesurer", "api_key": "sk-x"}}
+        )
+    )
+    assert saved["name"] == "run-1"
+    assert "sk-x" not in json.dumps(ba.load_run("run-1"))
+
+    # une erreur d'outil arrive au modèle comme un contenu, pas comme une
+    # exception qui casserait le tour
+    toolbox = ChatToolbox(
+        server=object(), specs=(), local=pipeline._local_tools()
+    )
+    result = toolbox.call("load_run", {"name": "absent"})
+    assert result.is_error
+    assert "introuvable" in result.text
+
+
+def test_the_optimizer_prompt_documents_the_run_tools():
+    prompt = ba.optimizer_system_prompt()
+
+    for name in ("save_run", "list_runs", "load_run", "compare_runs", "delete_run"):
+        assert name in prompt
+    assert "overwrite" in prompt, "la règle anti-écrasement est écrite noir sur blanc"
+
+
+def test_the_plugin_agent_exposes_draft_tools_and_never_installs(
+    monkeypatch, tmp_path, saves_directory
+):
+    root = tmp_path / "brained_plugins"
+    root.mkdir()
+    monkeypatch.setenv("BRAINED_PIPELINE_PLUGINS_DIR", str(root))
+    monkeypatch.setenv("BRAINED_PIPELINE_PLUGINS", "")
+    pipeline = ba.AgentPluginPipeline.get_pipeline(SETTINGS, STATES)
+
+    tools = {tool.spec.name: tool for tool in pipeline._local_tools()}
+    assert set(tools) == {
+        "save_plugin_draft",
+        "list_plugin_drafts",
+        "load_plugin_draft",
+        "compare_plugin_drafts",
+        "delete_plugin_draft",
+    }
+
+    saved = json.loads(
+        tools["save_plugin_draft"].handler(
+            {
+                "name": "page_exemple",
+                "definition": {"url": "https://exemple.org/page", "title": "Exemple"},
+            }
+        )
+    )
+    assert saved["installed"] is False
+    assert not (root / "page_exemple").exists(), "un brouillon n'installe rien"
+    assert [row["name"] for row in json.loads(tools["list_plugin_drafts"].handler({}))[
+        "drafts"
+    ]] == ["page_exemple"]
+
+    loaded = json.loads(tools["load_plugin_draft"].handler({"name": "page_exemple"}))
+    assert loaded["payload"]["url"] == "https://exemple.org/page"
+    assert loaded["payload"]["manifest"]["target"] == "output"
+
+
+def test_the_plugin_prompt_documents_the_draft_tools():
+    prompt = ba.plugin_agent_system_prompt()
+
+    for name in (
+        "save_plugin_draft",
+        "list_plugin_drafts",
+        "load_plugin_draft",
+        "compare_plugin_drafts",
+        "delete_plugin_draft",
+    ):
+        assert name in prompt

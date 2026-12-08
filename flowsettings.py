@@ -872,6 +872,7 @@ KH_REASONINGS = [
     "ktem.reasoning.brained_agents.AgentRapidePipeline",
     "ktem.reasoning.brained_agents.AgentRechercheProfondePipeline",
     "ktem.reasoning.brained_agents.AgentOptimisationPipeline",
+    "ktem.reasoning.brained_agents.AgentPluginPipeline",
     "ktem.reasoning.simple.FullQAPipeline",
     "ktem.reasoning.simple.FullDecomposeQAPipeline",
     "ktem.reasoning.react.ReactAgentPipeline",

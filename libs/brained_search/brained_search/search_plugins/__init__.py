@@ -250,6 +250,7 @@ from .storage import (
     remove_plugin,
     set_plugin_config,
     set_plugin_enabled,
+    url_plugin_definition,
     validate_page_url,
     write_plugin_file,
 )
@@ -360,6 +361,7 @@ __all__ = [
     "truncate_output",
     "run_direct_plugin",
     "run_plugin_once",
+    "url_plugin_definition",
     "validate_page_url",
     "validate_plugin_specs",
     "write_plugin_file",

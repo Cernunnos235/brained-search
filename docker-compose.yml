@@ -53,6 +53,9 @@ services:
       # get_source
       BRAINED_MCP_TOOLS: ${BRAINED_MCP_TOOLS:-}
       BRAINED_CACHE_URL: ${BRAINED_CACHE_URL:-redis://valkey:6379/1}
+      # dossier des sauvegardes JSON (défaut <racine>/saves) : le volume
+      # ci-dessous le rend persistant et le garde hors de l'image
+      BRAINED_SAVES_DIR: /app/saves
       # scraping, SearXNG et délais : voir .env.example (préfixe BRAINED_)
       # recherche web : moteurs interrogés par défaut quand la requête n'en
       # nomme aucun (searxng/settings.yml charge tout le catalogue, un moteur
@@ -112,6 +115,10 @@ services:
       # docstore et le vectorstore hors du volume, donc perdus à chaque
       # reconstruction de l'image.
       - kotaemon_app_data:/app/ktem_app_data
+      # sauvegardes JSON nommées (presets d'Unified search, runs
+      # d'optimisation, brouillons de plugin) : leur propre volume, pour
+      # qu'elles survivent à une reconstruction et restent hors de l'image
+      - brained_saves:/app/saves
     # Le port MCP n'est PAS publié sur l'hôte : le serveur exige de toute
     # façon un bearer token (BRAINED_MCP_TOKEN) et n'écoute que dans le
     # réseau compose. Pour y accéder depuis l'hôte, publiez explicitement
@@ -186,4 +193,5 @@ services:
 
 volumes:
   kotaemon_app_data:
+  brained_saves:
   valkey_data:

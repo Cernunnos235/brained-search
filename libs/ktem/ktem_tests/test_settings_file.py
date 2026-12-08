@@ -35,7 +35,8 @@ def _page_stub():
     import types
 
     page = SimpleNamespace(_app=SimpleNamespace(user_id="default"))
-    page._settings_payload = types.MethodType(BrainedSearchPage._settings_payload, page)
+    for name in ("_settings_payload", "_settings_updates", "_form_update_count"):
+        setattr(page, name, types.MethodType(getattr(BrainedSearchPage, name), page))
     page._save_settings_file = types.MethodType(
         BrainedSearchPage._save_settings_file, page
     )

@@ -1,3 +1,4 @@
+import logging
 import re
 import time
 
@@ -34,6 +35,8 @@ from ktem.utils import plugins as plugins_api
 from sqlmodel import Session, select
 
 from .user import UserManagement
+
+logger = logging.getLogger(__name__)
 
 # Libellés des outils du serveur MCP brained_search (onglet « Outils MCP »).
 # Les noms doivent rester alignés sur brained_search.mcp_server.ALL_TOOLS.
@@ -351,6 +354,42 @@ class ResourcesTab(BasePage):
                 self.btn_url_plugin_test = gr.Button("Tester", size="sm")
                 self.btn_url_plugin_activate = gr.Button("Activer", size="sm")
             self.url_plugin_status = gr.Markdown()
+
+            gr.Markdown(
+                "*Brouillons* : la définition courante (URL validée, nom dérivé, "
+                "manifeste et configuration) s'enregistre sous `saves/plugins/` — "
+                "**rien n'est installé**, aucun code n'est exécuté et l'allowlist "
+                "n'est pas touchée. Relisez, comparez, puis « Créer » quand la "
+                "définition vous convient."
+            )
+            with gr.Row():
+                self.btn_url_plugin_draft_save = gr.Button(
+                    "Sauvegarder brouillon", size="sm"
+                )
+                self.chk_url_plugin_draft_overwrite = gr.Checkbox(
+                    label="Écraser le brouillon du même nom",
+                    value=False,
+                    container=False,
+                )
+                self.url_plugin_draft_target = gr.Textbox(
+                    label="Comparer avec (brouillon ou plugin installé)",
+                    placeholder="nom du brouillon ou du plugin",
+                    scale=2,
+                )
+                self.btn_url_plugin_draft_compare = gr.Button("Comparer", size="sm")
+            with gr.Row():
+                self.url_plugin_draft = gr.Dropdown(
+                    label="Brouillons enregistrés",
+                    choices=self._draft_choices(),
+                    value=None,
+                    interactive=True,
+                    scale=2,
+                )
+                self.btn_url_plugin_draft_load = gr.Button(
+                    "Charger dans le formulaire", size="sm"
+                )
+                self.btn_url_plugin_draft_refresh = gr.Button("Rafraîchir", size="sm")
+            self.url_plugin_draft_status = gr.Markdown()
 
         with gr.Accordion("Configuration (config.toml)", open=False):
             gr.Markdown(
@@ -1076,6 +1115,119 @@ class ResourcesTab(BasePage):
     def activate_url_plugin(self, name, confirmed):
         return self.activate_plugin(name, confirmed)
 
+    def _draft_choices(self) -> list[str]:
+        """Noms des brouillons lisibles, pour le menu déroulant."""
+        try:
+            return [
+                str(row.get("name"))
+                for row in plugins_api.list_plugin_drafts()
+                if row.get("name") and not row.get("error")
+            ]
+        except Exception as exc:  # noqa: BLE001 - l'onglet doit rester utilisable
+            logger.warning("brouillons de plugin illisibles : %s", exc)
+            return []
+
+    def refresh_plugin_drafts(self):
+        return gr.update(choices=self._draft_choices())
+
+    def save_url_plugin_draft(self, name, url, title, overwrite):
+        """Enregistre la définition du formulaire comme brouillon, sans installer.
+
+        La définition vient de :func:`plugins_api.plugin_draft_definition` :
+        c'est exactement ce que « Créer » installerait (URL validée, mode,
+        manifeste, configuration), mais seul un fichier de ``saves/plugins/``
+        est écrit. Un brouillon existant n'est remplacé que si la case
+        « Écraser » est cochée.
+        """
+        if not str(url or "").strip():
+            return "Saisissez d'abord une URL.", gr.update()
+        try:
+            definition = plugins_api.plugin_draft_definition(
+                self._plugin_root_value(), name, url, title
+            )
+            path = plugins_api.save_plugin_draft(
+                definition["name"], definition, overwrite=bool(overwrite)
+            )
+        except Exception as exc:  # noqa: BLE001
+            return f"❌ Brouillon non enregistré : {exc}", gr.update()
+        fields = sorted(definition.get("manifest") or {})
+        return (
+            f"✅ Brouillon `{path.stem}` enregistré dans `{path}` — **rien n'a "
+            "été installé**. Cliquez « Créer » pour installer ce plugin "
+            f"(désactivé), ou « Comparer » pour l'opposer à une autre version. "
+            f"Manifeste : `{len(fields)}` champ(s).",
+            gr.update(choices=self._draft_choices(), value=path.stem),
+        )
+
+    def load_url_plugin_draft(self, draft):
+        """Remplit le formulaire depuis un brouillon (jamais depuis un plugin)."""
+        name = str(draft or "").strip()
+        if not name:
+            return (
+                "Choisissez d'abord un brouillon.",
+                gr.update(),
+                gr.update(),
+                gr.update(),
+            )
+        try:
+            payload = plugins_api.load_plugin_draft(name).get("payload") or {}
+        except Exception as exc:  # noqa: BLE001
+            return (
+                f"❌ Brouillon `{name}` illisible : {exc}",
+                gr.update(),
+                gr.update(),
+                gr.update(),
+            )
+        url = str(payload.get("url") or "")
+        if not url:
+            return (
+                f"❌ Brouillon `{name}` sans URL : il a été écrit par autre chose "
+                "que le formulaire.",
+                gr.update(),
+                gr.update(),
+                gr.update(),
+            )
+        warning = str(payload.get("security_warning") or "").strip()
+        message = (
+            f"✅ Formulaire rempli depuis le brouillon `{name}` (`{payload.get('mode') or 'page'}`). "
+            "**Rien n'est installé** : « Créer » reste le geste d'installation."
+        )
+        if warning:
+            message = f"⚠️ {warning}\n\n{message}"
+        return (
+            message,
+            gr.update(value=str(payload.get("name") or name)),
+            gr.update(value=url),
+            gr.update(value=str(payload.get("title") or "")),
+        )
+
+    def compare_url_plugin_draft(self, draft, other):
+        """Diff lisible entre deux brouillons, ou entre un brouillon et un plugin.
+
+        La comparaison avec un plugin installé reste en lecture seule et porte
+        sur son manifeste : les valeurs de son `config.toml` ne sont pas
+        exposées.
+        """
+        name_a = str(draft or "").strip()
+        if not name_a:
+            return "Choisissez d'abord un brouillon (menu « Brouillons enregistrés »)."
+        target = str(other or "").strip() or name_a
+        try:
+            diff = plugins_api.compare_plugin_drafts(
+                name_a, target, self._plugin_root_value()
+            )
+        except Exception as exc:  # noqa: BLE001
+            return f"❌ Comparaison impossible : {exc}"
+        source = (
+            "un brouillon"
+            if diff.get("source_b") == "draft"
+            else "un plugin installé (manifeste seulement)"
+        )
+        return (
+            f"**`{diff['a']}`** contre **`{diff['b']}`** ({source})\n\n"
+            f"{diff['summary_md']}"
+        )
+
     def save_download_url(self, url):
         try:
             path = plugins_api.save_download_page_url(url)
@@ -1467,6 +1619,40 @@ class ResourcesTab(BasePage):
             self.refresh_plugins,
             inputs=[],
             outputs=refresh_outputs,
+            show_progress="hidden",
+        )
+        self.btn_url_plugin_draft_save.click(
+            self.save_url_plugin_draft,
+            inputs=[
+                self.url_plugin_name,
+                self.url_plugin_url,
+                self.url_plugin_title,
+                self.chk_url_plugin_draft_overwrite,
+            ],
+            outputs=[self.url_plugin_draft_status, self.url_plugin_draft],
+            show_progress="hidden",
+        )
+        self.btn_url_plugin_draft_load.click(
+            self.load_url_plugin_draft,
+            inputs=[self.url_plugin_draft],
+            outputs=[
+                self.url_plugin_draft_status,
+                self.url_plugin_name,
+                self.url_plugin_url,
+                self.url_plugin_title,
+            ],
+            show_progress="hidden",
+        )
+        self.btn_url_plugin_draft_compare.click(
+            self.compare_url_plugin_draft,
+            inputs=[self.url_plugin_draft, self.url_plugin_draft_target],
+            outputs=[self.url_plugin_draft_status],
+            show_progress="hidden",
+        )
+        self.btn_url_plugin_draft_refresh.click(
+            self.refresh_plugin_drafts,
+            inputs=[],
+            outputs=[self.url_plugin_draft],
             show_progress="hidden",
         )
         self.btn_plugins_save_url.click(
