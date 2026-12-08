@@ -14,6 +14,7 @@ import importlib.util
 import inspect
 import json
 import logging
+import os
 import re
 import sys
 import threading
@@ -47,6 +48,8 @@ from .plugin_policy import (
     clamp_timeout,
 )
 from .storage import (
+    BUILTIN_PLUGINS_ROOT,
+    BUILTIN_PLUGIN_SPECS,
     _confined,
     _manifest_metadata,
     _normalize_config,
@@ -65,6 +68,38 @@ PLUGINS_ENV = "BRAINED_PIPELINE_PLUGINS"
 # ``config._env_str`` ajoute lui-même le préfixe ``BRAINED_`` : on lui passe
 # donc le nom sans préfixe (et ``BRAINDED_`` reste accepté pour compatibilité).
 _ENV_PLUGINS = "PIPELINE_PLUGINS"
+#: Nom historique (faute de frappe) de l'allowlist, accepté pour compatibilité.
+_LEGACY_PLUGINS_ENV = "BRAINDED_PIPELINE_PLUGINS"
+
+
+def _allowlist_configured() -> bool:
+    """Vrai si l'allowlist est un **choix explicite** : variable présente.
+
+    La présence compte, pas la valeur : ``BRAINED_PIPELINE_PLUGINS=""`` (ou son
+    nom historique ``BRAINDED_…``) est le choix explicite de n'autoriser
+    **aucun** plugin — c'est le moyen documenté de retirer jusqu'aux plugins
+    intégrés. Une variable absente laisse au contraire jouer les défauts
+    (:data:`~brained_search.search_plugins.storage.BUILTIN_PLUGIN_SPECS`).
+    """
+    return (
+        os.environ.get(PLUGINS_ENV) is not None
+        or os.environ.get(_LEGACY_PLUGINS_ENV) is not None
+    )
+
+
+def default_plugin_specs() -> list[str]:
+    """Allowlist effective quand aucun argument n'est donné au chargeur.
+
+    - variable **présente** (même vide) : sa valeur, découpée comme d'habitude
+      — vide veut dire « aucun plugin », déploiement compris ;
+    - variable absente : les plugins **intégrés** actifs par défaut, donc une
+      instance neuve fonctionne sans racine à créer ni allowlist à écrire.
+    """
+    if _allowlist_configured():
+        raw = _env_str(_ENV_PLUGINS)
+    else:
+        raw = ",".join(BUILTIN_PLUGIN_SPECS)
+    return [item.strip() for item in raw.split(",") if item.strip()]
 
 # ---------------------------------------------------------------------------
 # Chargement des modules
@@ -490,13 +525,14 @@ def _assign(plugin: Any, attribute: str, value: Any) -> bool:
 
 
 def _parse_specs(specs: Iterable[str] | str | None) -> list[str]:
-    """Liste des entrées à charger (argument ou ``BRAINED_PIPELINE_PLUGINS``)."""
+    """Liste des entrées à charger (argument ou allowlist effective).
+
+    ``None`` suit :func:`default_plugin_specs` : variable **présente** (même
+    vide) = choix explicite ; variable absente = plugins intégrés par défaut.
+    """
     if specs is None:
-        raw = _env_str(_ENV_PLUGINS)
-    elif isinstance(specs, str):
-        raw = specs
-    else:
-        raw = ",".join(str(item) for item in specs)
+        return default_plugin_specs()
+    raw = specs if isinstance(specs, str) else ",".join(str(item) for item in specs)
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
@@ -509,11 +545,13 @@ def load_plugins(
     """Charge les plugins déclarés explicitement.
 
     ``specs`` est une liste d'entrées ``nom`` (dossier sous la racine) ou
-    ``None`` lit ``BRAINED_PIPELINE_PLUGINS`` ; une liste
-    vide ou une variable absente ne charge rien (aucun scan de dossier).
-    ``root`` remplace ``BRAINED_PIPELINE_PLUGINS_DIR`` (défaut
-    ``./brained_plugins``) ; ``include_disabled`` ajoute la raison « désactivé »
-    aux erreurs au lieu d'ignorer silencieusement le plugin.
+    ``None`` suit l'allowlist effective (:func:`default_plugin_specs`) :
+    variable **présente** (même vide) = choix explicite — vide ne charge
+    rien ; variable absente = plugins **intégrés** actifs par défaut. ``root``
+    remplace ``BRAINED_PIPELINE_PLUGINS_DIR`` (défaut ``./brained_plugins``) ;
+    un dossier de même nom sous la racine demandée **éclipse** la version
+    intégrée, qui sert de repli sinon ; ``include_disabled`` ajoute la raison
+    « désactivé » aux erreurs au lieu d'ignorer silencieusement le plugin.
 
     Retourne ``(plugins, erreurs)``. **Ne lève jamais** pour un plugin
     défectueux : l'erreur est ajoutée à la liste et les autres plugins sont
@@ -537,8 +575,16 @@ def load_plugins(
             if ":" in entry:
                 errors.append(f"{entry} : entrée invalide (nom de dossier attendu)")
                 continue
+            # la racine demandée prime ; le plugin intégré sert de repli quand
+            # le dossier n'y existe pas (surcharge locale par copie éclipsante)
+            target_root = (
+                root_path
+                if (root_path / entry).is_dir()
+                or not (BUILTIN_PLUGINS_ROOT / entry).is_dir()
+                else BUILTIN_PLUGINS_ROOT
+            )
             plugin = _load_directory_entry(
-                root_path, entry, base_services, errors, include_disabled
+                target_root, entry, base_services, errors, include_disabled
             )
         except Exception as exc:  # dernier filet : aucun plugin ne casse l'appel
             errors.append(f"{entry} : chargement impossible ({_exc_text(exc)})")
@@ -608,7 +654,8 @@ def load_plugin(
     donne ``"désactivé"`` (et un plugin chargé si ``include_disabled``), un
     contrat invalide donne ses erreurs. ``root`` évite de dépendre de
     ``BRAINED_PIPELINE_PLUGINS_DIR`` ; ``name`` accepte aussi une entrée
-    nom de dossier sous la racine.
+    nom de dossier sous la racine. Un dossier de même nom sous la racine
+    demandée **éclipse** la version intégrée, qui sert de repli sinon.
     """
     errors: list[str] = []
     entry = str(name or "").strip()
@@ -620,8 +667,13 @@ def load_plugin(
     root_path = plugins_root(root)
     try:
         if not (root_path / entry).is_dir():
-            errors.append(f"plugin « {entry} » : non trouvé sous la racine des plugins")
-            return None, errors
+            if (BUILTIN_PLUGINS_ROOT / entry).is_dir():
+                root_path = BUILTIN_PLUGINS_ROOT
+            else:
+                errors.append(
+                    f"plugin « {entry} » : non trouvé sous la racine des plugins"
+                )
+                return None, errors
         plugin = _load_directory_entry(
             root_path,
             entry,

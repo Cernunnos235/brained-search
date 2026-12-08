@@ -77,7 +77,9 @@ def plugins_root(tmp_path, monkeypatch):
     root = tmp_path / "brained_plugins"
     root.mkdir()
     monkeypatch.setenv("BRAINED_PIPELINE_PLUGINS_DIR", str(root))
-    monkeypatch.delenv("BRAINED_PIPELINE_PLUGINS", raising=False)
+    # allowlist « aucun plugin » explicite : une variable absente laisserait
+    # jouer les plugins intégrés (actifs par défaut) dans les tests de câblage
+    monkeypatch.setenv("BRAINED_PIPELINE_PLUGINS", "")
     monkeypatch.delenv("BRAINDED_PIPELINE_PLUGINS", raising=False)
     monkeypatch.setattr(flowsettings, "BRAINED_SAVES_DIR", str(tmp_path / "saves"))
     monkeypatch.setattr(flowsettings, "KH_APP_DATA_DIR", str(tmp_path / "app_data"))
@@ -104,8 +106,10 @@ def test_overview_is_built_from_manifests_without_importing_code(tab, plugins_ro
     assert tab.plugin_allowlist_display.value == ""
     assert tab.plugin_table.value["headers"] == plugin_api.TABLE_HEADERS
     rows = _table_rows(tab)
-    assert len(rows) == 1
-    row = list(rows[0])
+    own = [list(r) for r in rows if list(r)[0] == "demo"]
+    assert len(own) == 1, "la racine testée décrit exactement son plugin"
+    assert len(rows) == 3, "le plugin factice + les deux intégrés du paquet"
+    row = own[0]
     assert row[0] == "demo"
     assert row[1] == "oui", "installé"
     assert row[2] == "non", "pas dans la liste (allowlist vide)"
@@ -129,10 +133,39 @@ def test_active_state_requires_enabled_and_allowlist(plugins_root, monkeypatch):
     assert row[3] == "oui", "enabled + autorisé = actif"
 
 
-def test_empty_root_shows_a_clear_message(plugins_root, tmp_path, monkeypatch):
+def test_empty_root_still_lists_the_builtin_plugins(
+    plugins_root, tmp_path, monkeypatch
+):
+    """Instance neuve : une racine vide montre les intégrés, pas un message."""
+    from brained_search.search_plugins import BUILTIN_PLUGIN_SPECS
+
     empty = tmp_path / "empty_plugins"
     empty.mkdir()
     monkeypatch.setenv("BRAINED_PIPELINE_PLUGINS_DIR", str(empty))
+
+    built = _build_tab()
+
+    assert "Aucun plugin" not in built.plugins_empty_message.value
+    names = {list(row)[0] for row in _table_rows(built)}
+    assert names == set(BUILTIN_PLUGIN_SPECS)
+
+
+def test_no_plugins_at_all_shows_a_clear_message(plugins_root, tmp_path, monkeypatch):
+    """Sans aucun plugin (intégrés absents du paquet) : le message guide."""
+    empty = tmp_path / "empty_plugins"
+    empty.mkdir()
+    monkeypatch.setattr(
+        plugin_api,
+        "safe_dashboard_state",
+        lambda root=None: {
+            "root": str(empty),
+            "exists": True,
+            "allowlist": [],
+            "plugins": [],
+            "errors": [],
+            "mcp": "",
+        },
+    )
 
     built = _build_tab()
 

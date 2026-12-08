@@ -22,9 +22,13 @@ fournit seulement le chargement, la validation et les bornes de sécurité.
 Chargement — **explicite uniquement**, jamais de scan automatique
 -----------------------------------------------------------------
 ``BRAINED_PIPELINE_PLUGINS`` est une liste séparée par des virgules de noms
-de dossiers sous la racine. Si la variable est absente
-ou vide, ``load_plugins()`` retourne ``([], [])`` : aucun dossier n'est
-parcouru à l'aveugle.
+de dossiers sous la racine. Une variable **présente**, même vide, est un
+choix explicite (vide = aucun plugin autorisé) : aucun dossier n'est
+parcouru à l'aveugle. Une variable **absente** laisse jouer les plugins
+**intégrés au paquet** (``brained_search/builtin_plugins/``, actifs par
+défaut : ``parallel_search`` et ``parallel_fast``) — une instance neuve
+fonctionne sans rien installer. Un dossier de même nom sous la racine de
+l'utilisateur **éclipse** la version intégrée.
 
 La racine est ``BRAINED_PIPELINE_PLUGINS_DIR`` (défaut ``./brained_plugins``
 sous le répertoire courant). Elle n'est **jamais créée** au chargement.
@@ -198,6 +202,7 @@ from .contract import (
 )
 from .loader import (
     PLUGINS_ENV,
+    default_plugin_specs,
     load_plugin,
     load_plugins,
     parse_plugin_specs,
@@ -219,6 +224,8 @@ from .settings import (
     settings_path,
 )
 from .storage import (
+    BUILTIN_PLUGINS_ROOT,
+    BUILTIN_PLUGIN_SPECS,
     DEFAULT_PLUGINS_DIR,
     MAX_ARCHIVE_BYTES,
     MAX_ARCHIVE_ENTRIES,
@@ -322,11 +329,14 @@ __all__ = [
     "Uses",
     "URL_PLUGIN_TEMPLATE",
     "URL_TEMPLATE_MARKER",
+    "BUILTIN_PLUGINS_ROOT",
+    "BUILTIN_PLUGIN_SPECS",
     "activate_version",
     "apply_settings_to_environment",
     "create_plugin",
     "create_snapshot",
     "create_url_plugin",
+    "default_plugin_specs",
     "delete_snapshot",
     "describe_plugin",
     "environment_source",

@@ -52,6 +52,9 @@ class PluginSettingsTestCase(unittest.TestCase):
         self.addCleanup(restore)
         for key in (bridge.PIPELINE_PLUGINS_ENV, bridge.PIPELINE_PLUGINS_DIR_ENV):
             os.environ.pop(key, None)
+        # allowlist « aucun plugin » explicite : sans elle, les plugins intégrés
+        # au paquet (actifs par défaut) apparaîtraient dans chaque état
+        os.environ[bridge.PIPELINE_PLUGINS_ENV] = ""
         # Le suivi de ce qui a été posé dans l'environnement vit dans le module
         # partagé (``pipeline_plugins.json``) : on repart d'un état vierge pour
         # que les tests puissent simuler un redémarrage.
@@ -220,8 +223,10 @@ class DashboardStateTests(PluginSettingsTestCase):
         self.assertEqual(state["allowlist"], ["demo"])
         self.assertTrue(state["persisted"])
         self.assertEqual(state["sources"]["allowlist"], "fichier")
-        self.assertEqual(len(state["plugins"]), 1)
-        entry = state["plugins"][0]
+        # la fusion décrit aussi les intégrés : la racine testée a son entrée
+        own = [e for e in state["plugins"] if not e.get("builtin")]
+        self.assertEqual(len(own), 1)
+        entry = own[0]
         self.assertEqual(entry["name"], "demo")
         self.assertFalse(entry["enabled"])
         self.assertTrue(entry["allowed"])
@@ -251,7 +256,9 @@ class DashboardStateTests(PluginSettingsTestCase):
     def test_missing_root_is_reported_not_raised(self):
         state = bridge.plugin_dashboard_state()
         self.assertFalse(state["root_exists"])
-        self.assertEqual(state["plugins"], [])
+        # une racine absente décrit les seuls plugins intégrés au paquet
+        self.assertTrue(state["plugins"])
+        self.assertTrue(all(entry.get("builtin") for entry in state["plugins"]))
 
 
 class ApplySettingsTests(PluginSettingsTestCase):
@@ -268,8 +275,9 @@ class ApplySettingsTests(PluginSettingsTestCase):
 
         self.assertEqual(result["errors"], [])
         self.assertEqual(os.environ[bridge.PIPELINE_PLUGINS_ENV], "demo")
-        self.assertEqual(len(result["state"]["plugins"]), 1)
-        self.assertTrue(result["state"]["plugins"][0]["enabled"])
+        own = [e for e in result["state"]["plugins"] if not e.get("builtin")]
+        self.assertEqual(len(own), 1)
+        self.assertTrue(own[0]["enabled"])
         self.assertIn("immédiat", result["message"])
         self.clear.assert_called()
         config = (self.root / "plugins" / "demo" / "config.toml").read_text(
@@ -335,7 +343,10 @@ class ApplySettingsTests(PluginSettingsTestCase):
 
         self.assertTrue(state["preview"])
         self.assertEqual(state["root"], str(other))
-        self.assertEqual([item["name"] for item in state["plugins"]], ["demo"])
+        own = [e for e in state["plugins"] if not e.get("builtin")]
+        self.assertEqual([item["name"] for item in own], ["demo"])
+        # la prévisualisation conserve les intégrés (même sémantique de chargeur)
+        self.assertTrue(any(e.get("builtin") for e in state["plugins"]))
 
     def test_apply_tolerates_a_non_dict_payload(self):
         result = bridge.apply_plugin_settings(None)

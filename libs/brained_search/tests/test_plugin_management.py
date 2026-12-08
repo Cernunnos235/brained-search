@@ -245,7 +245,7 @@ class DescribeStateTests(TempRootTestCase):
     def test_enabled_and_files_are_exposed(self):
         write_plugin(self.root, "alpha", config="enabled = false\n")
 
-        (entry,) = sp.describe_plugins(self.root)
+        (entry,) = [e for e in sp.describe_plugins(self.root) if e["name"] == "alpha"]
 
         self.assertFalse(entry["enabled"])
         self.assertTrue(entry["has_plugin_py"])
@@ -258,7 +258,7 @@ class DescribeStateTests(TempRootTestCase):
         write_plugin(self.root, "alpha")
         sp.create_snapshot(self.root, "alpha")
 
-        (entry,) = sp.describe_plugins(self.root)
+        (entry,) = [e for e in sp.describe_plugins(self.root) if e["name"] == "alpha"]
 
         self.assertEqual(entry["source"], "version")
         self.assertEqual(entry["active_version"], "v0001")
@@ -277,7 +277,7 @@ class DescribeStateTests(TempRootTestCase):
             config='api_key = "s3cr3t-value"\nenabled = true\n',
         )
 
-        (entry,) = sp.describe_plugins(self.root)
+        (entry,) = [e for e in sp.describe_plugins(self.root) if e["name"] == "alpha"]
 
         self.assertTrue(entry["enabled"])
         self.assertNotIn("s3cr3t-value", repr(entry))
@@ -724,7 +724,7 @@ class FileEditorTests(TempRootTestCase):
             HITS_PLUGIN.format(name="alpha", max_results=5, count=2),
         )
 
-        (entry,) = sp.describe_plugins(self.root)
+        (entry,) = [e for e in sp.describe_plugins(self.root) if e["name"] == "alpha"]
         self.assertEqual(entry["source"], "version")
         # Le snapshot reste actif : une seule URL, celle du code figé.
         report = sp.test_plugin("alpha", root=self.root)

@@ -339,10 +339,23 @@ class TruncateOutputTests(TempRootTestCase):
 
 
 class LoadingTests(TempRootTestCase):
-    def test_no_environment_loads_nothing_even_if_plugins_exist(self):
+    def test_no_environment_loads_only_the_builtin_defaults(self):
+        """Sans allowlist configurée : les intégrés seuls, jamais un scan.
+
+        Un dossier de plugin posé sur une racine ne se charge pas sans
+        l'allowlist ; seuls les plugins **intégrés au paquet** (repli de
+        :data:`~brained_search.search_plugins.storage.BUILTIN_PLUGINS_ROOT`)
+        sont actifs par défaut.
+        """
         write_plugin(self.root, "alpha")
         with plugin_env(None, None):
-            self.assertEqual(sp.load_plugins(), ([], []))
+            plugins, errors = sp.load_plugins()
+        self.assertEqual(errors, [])
+        self.assertEqual(
+            [plugin.name for plugin in plugins],
+            list(sp.BUILTIN_PLUGIN_SPECS),
+        )
+        self.assertNotIn("alpha", {plugin.name for plugin in plugins})
         self.assertTrue((self.root / "alpha" / "plugin.py").is_file())
 
     def test_empty_specs_load_nothing(self):
@@ -620,8 +633,11 @@ class DescribeTests(TempRootTestCase):
         )
         sp.create_snapshot(self.root, "alpha")
         description = sp.describe_plugins(self.root)
-        self.assertEqual(len(description), 1)
-        entry = description[0]
+        # la fusion ajoute les plugins intégrés : la racine testée, elle,
+        # décrit exactement son propre dossier
+        own = [entry for entry in description if not entry["builtin"]]
+        self.assertEqual(len(own), 1)
+        entry = own[0]
         self.assertEqual(entry["name"], "alpha")
         self.assertEqual(entry["target"], "llm2")
         self.assertEqual(entry["versions"], ["v0001"])
@@ -632,15 +648,22 @@ class DescribeTests(TempRootTestCase):
         self.assertNotIn("s3cr3t-value", rendered)
         self.assertNotIn("PluginHit", rendered)  # aucun contenu de code
 
-    def test_describe_absent_root_returns_empty_list(self):
-        self.assertEqual(sp.describe_plugins(self.root / "absent"), [])
+    def test_describe_absent_root_returns_only_builtin_plugins(self):
+        """Une racine absente décrit les intégrés seuls (aucune erreur)."""
+        description = sp.describe_plugins(self.root / "absent")
+        # (l'ordre de describe est alphabétique, celui des specs est de chargement)
+        self.assertEqual(
+            {entry["name"] for entry in description}, set(sp.BUILTIN_PLUGIN_SPECS)
+        )
+        self.assertTrue(all(entry["builtin"] for entry in description))
 
     def test_describe_reports_broken_manifest_without_raising(self):
         base = write_plugin(self.root, "alpha")
         (base / "manifest.json").write_text("{ pas du json", encoding="utf-8")
         description = sp.describe_plugins(self.root)
-        self.assertEqual(len(description), 1)
-        self.assertTrue(description[0]["errors"])
+        own = [entry for entry in description if not entry["builtin"]]
+        self.assertEqual(len(own), 1)
+        self.assertTrue(own[0]["errors"])
 
 
 class PublicAttributeTests(TempRootTestCase):

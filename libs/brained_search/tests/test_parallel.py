@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import importlib.util
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -47,23 +48,41 @@ from brained_search.parallel_service import (  # noqa: E402
     normalize_queries,
 )
 from brained_search.search_plugins import (  # noqa: E402
+    BUILTIN_PLUGINS_ROOT,
+    BUILTIN_PLUGIN_SPECS,
     PluginOutput,
     PluginPassage,
     PluginServices,
     validate_plugin,
+    describe_plugins,
+    load_plugins,
 )
 from brained_search.search_plugins.contract import (  # noqa: E402
     normalize_source_date,
 )
-from brained_search.search_plugins.loader import load_plugins  # noqa: E402
+#: Racine des plugins intégrés au paquet (celle du service, pas une copie).
+_BUILTIN = BUILTIN_PLUGINS_ROOT
 
-_EXAMPLES = Path(__file__).resolve().parents[3] / "examples" / "brained_plugins"
+#: Contexte « instance neuve » : aucune variable d'allowlist, même vide.
+_FRESH_ENV = (
+    "BRAINED_PIPELINE_PLUGINS",
+    "BRAINDED_PIPELINE_PLUGINS",
+)
+
+
+@contextlib.contextmanager
+def _no_allowlist_env():
+    """Retire l'allowlist de l'environnement (une valeur vide serait explicite)."""
+    with mock.patch.dict(os.environ, {}, clear=False):
+        for name in _FRESH_ENV:
+            os.environ.pop(name, None)
+        yield
 
 
 def _load_plugin_class(folder: str):
-    """Classe ``Plugin`` d'un plugin livré, chargée depuis son fichier."""
-    path = _EXAMPLES / folder / "plugin.py"
-    spec = importlib.util.spec_from_file_location(f"example_{folder}", path)
+    """Classe ``Plugin`` d'un plugin intégré, chargée depuis son fichier."""
+    path = _BUILTIN / folder / "plugin.py"
+    spec = importlib.util.spec_from_file_location(f"builtin_{folder}", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module.Plugin
@@ -628,7 +647,7 @@ class ShippedPluginsEndToEndTests(_BaseRuntime):
         ):
             root = Path(tmp)
             for folder in ("parallel_search", "parallel_fast"):
-                shutil.copytree(_EXAMPLES / folder, root / folder)
+                shutil.copytree(_BUILTIN / folder, root / folder)
                 (root / folder / "config.toml").write_text(
                     "enabled = true\n", encoding="utf-8"
                 )
@@ -656,6 +675,112 @@ class ShippedPluginsEndToEndTests(_BaseRuntime):
         self.assertTrue(plugin_passages)
         self.assertEqual(plugin_passages[0].url, "https://parallel.example/doc")
         self.assertEqual(plugin_passages[0].date, "2019-07-22")
+
+
+class DefaultActivationTests(unittest.TestCase):
+    """Plugins intégrés actifs par défaut : instance neuve = rien à faire.
+
+    Le conftest pose ``BRAINED_PIPELINE_PLUGINS=""`` pour toute la suite (un
+    choix explicite de n'autoriser rien) : ces tests retirent la variable pour
+    retrouver l'état d'une instance neuve, ou la posent pour les replis.
+    """
+
+    def test_absent_allowlist_loads_the_builtin_plugins(self):
+        import tempfile
+
+        with _no_allowlist_env(), tempfile.TemporaryDirectory() as tmp:
+            # aucune racine configurée : le repli intégré sert les plugins
+            with mock.patch.dict(
+                os.environ, {"BRAINED_PIPELINE_PLUGINS_DIR": tmp}, clear=False
+            ):
+                plugins, errors = load_plugins()
+        self.assertEqual(errors, [])
+        self.assertEqual(
+            [plugin.name for plugin in plugins], list(BUILTIN_PLUGIN_SPECS)
+        )
+        self.assertEqual(
+            [plugin.target for plugin in plugins], ["llm1", "output"]
+        )
+        self.assertEqual(
+            [plugin.profiles for plugin in plugins],
+            [["balanced"], ["fast"]],
+        )
+        self.assertTrue(all(plugin.services is not None for plugin in plugins))
+
+    def test_present_but_empty_allowlist_is_an_explicit_none(self):
+        for name in _FRESH_ENV:
+            with (
+                mock.patch.dict(os.environ, {name: ""}, clear=False),
+                self.subTest(name=name),
+            ):
+                self.assertEqual(load_plugins(), ([], []))
+
+    def test_user_root_shadows_the_builtin_copy(self):
+        import shutil
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(_BUILTIN / "parallel_search", root / "parallel_search")
+            (root / "parallel_search" / "config.toml").write_text(
+                "enabled = true\nmax_results = 3\n", encoding="utf-8"
+            )
+            with _no_allowlist_env():
+                plugins, errors = load_plugins(
+                    ["parallel_search", "parallel_fast"], root=root
+                )
+            self.assertEqual(errors, [])
+            by_name = {plugin.name: plugin for plugin in plugins}
+            # la copie locale éclipse l'intégrée : max_results vient du config local
+            self.assertEqual(by_name["parallel_search"].max_results, 3)
+            # l'absente de la racine utilisateur retombe sur la version intégrée
+            self.assertEqual(by_name["parallel_fast"].max_results, 10)
+
+    def test_describe_merges_builtin_plugins_with_the_root(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            described = describe_plugins(root)
+            by_name = {entry["name"]: entry for entry in described}
+            self.assertEqual(
+                set(by_name), set(BUILTIN_PLUGIN_SPECS), "racine vide : intégrés seuls"
+            )
+            self.assertTrue(all(entry["builtin"] for entry in described))
+            self.assertTrue(all(entry["enabled"] for entry in described))
+
+            # une copie locale du même nom remplace l'entrée intégrée (une seule)
+            (root / "parallel_fast").mkdir()
+            manifest_path = root / "parallel_fast" / "manifest.json"
+            manifest_path.write_text(
+                json.dumps(
+                    {
+                        "name": "parallel_fast",
+                        "version": 1,
+                        "entry_point": "plugin:Plugin",
+                        "target": "output",
+                        "uses": "both",
+                        "max_results": 7,
+                        "profiles": ["fast"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            described = describe_plugins(root)
+            entries = [e for e in described if e["name"] == "parallel_fast"]
+            self.assertEqual(len(entries), 1)
+            self.assertFalse(entries[0]["builtin"])
+            self.assertEqual(entries[0]["max_results"], 7)
+
+    def test_default_specs_follow_the_environment(self):
+        from brained_search.search_plugins import default_plugin_specs
+
+        with _no_allowlist_env():
+            self.assertEqual(default_plugin_specs(), list(BUILTIN_PLUGIN_SPECS))
+        with mock.patch.dict(
+            os.environ, {"BRAINED_PIPELINE_PLUGINS": "alpha, beta"}, clear=False
+        ):
+            self.assertEqual(default_plugin_specs(), ["alpha", "beta"])
 
 
 if __name__ == "__main__":

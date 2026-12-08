@@ -45,6 +45,16 @@ DEFAULT_PLUGINS_DIR = "brained_plugins"
 # donc le nom sans préfixe (et ``BRAINDED_`` reste accepté pour compatibilité).
 _ENV_PLUGINS_DIR = "PIPELINE_PLUGINS_DIR"
 
+#: Racine des plugins **intégrés au paquet** (livrés avec l'application,
+#: en lecture seule). La racine de l'utilisateur reste prioritaire : un dossier
+#: de même nom sous sa racine **éclipse** la version intégrée.
+BUILTIN_PLUGINS_ROOT = Path(__file__).resolve().parents[1] / "builtin_plugins"
+#: Plugins intégrés actifs par défaut : l'allowlist effective est cette liste
+#: quand ni la variable d'environnement ni le fichier de réglages ne définissent
+#: d'allowlist (une variable **présente**, même vide, reste un choix explicite
+#: qui remplace les défauts).
+BUILTIN_PLUGIN_SPECS: tuple[str, ...] = ("parallel_search", "parallel_fast")
+
 _VERSION_RE = re.compile(r"^v(\d+)$")
 
 #: Fichiers qu'une interface a le droit de lire et d'écrire dans un plugin.
@@ -923,17 +933,34 @@ def describe_plugins(root: str | Path | None = None) -> list[dict[str, Any]]:
     ``target``, ``uses``, ``max_results``, ``version``, ``active_version``,
     ``versions``, ``versions_detail``, ``has_config``, ``has_plugin_py``,
     ``enabled``, ``source``, ``effective_path``, ``profiles``, ``local``,
-    ``errors``). Aucun contenu de code ni **aucune valeur de ``config.toml``**
-    n'est renvoyé : seules les métadonnées du manifeste, le booléen ``enabled``
-    et les états de version. ``source`` vaut ``working`` (fichiers de travail)
-    ou ``version`` (snapshot actif, ``active_version``) ; ``effective_path`` est
-    le dossier réellement chargé ; ``versions_detail`` liste les snapshots avec
-    leur état actif. ``profiles`` et ``local`` ont toujours une valeur
-    (défauts ``fast/balanced/extended`` et ``False``). Une racine absente
-    retourne ``[]`` ; un plugin illisible est décrit avec son erreur, sans
-    interrompre les suivants.
+    ``builtin``, ``errors``). Aucun contenu de code ni **aucune valeur de
+    ``config.toml``** n'est renvoyé : seules les métadonnées du manifeste, le
+    booléen ``enabled`` et les états de version. ``source`` vaut ``working``
+    (fichiers de travail) ou ``version`` (snapshot actif, ``active_version``) ;
+    ``effective_path`` est le dossier réellement chargé ; ``versions_detail``
+    liste les snapshots avec leur état actif. ``profiles`` et ``local`` ont
+    toujours une valeur (défauts ``fast/balanced/extended`` et ``False``).
+    ``builtin`` distingue les plugins intégrés au paquet (``True``) des
+    plugins de la racine demandée.
+
+    Les plugins **intégrés** (:data:`BUILTIN_PLUGINS_ROOT`) sont décrits en
+    plus de ceux de la racine : l'interface voit donc une instance neuve
+    fonctionner sans rien installer. La racine demandée reste prioritaire —
+    un dossier de même nom **éclipse** la version intégrée (surcharge locale).
+    Une racine absente retourne les seuls intégrés ; un plugin illisible est
+    décrit avec son erreur, sans interrompre les suivants.
     """
-    root_path = plugins_root(root)
+    result = _describe_root(plugins_root(root), builtin=False)
+    seen = {entry.get("name") for entry in result}
+    for entry in _describe_root(BUILTIN_PLUGINS_ROOT, builtin=True):
+        if entry.get("name") in seen:
+            continue
+        result.append(entry)
+    return result
+
+
+def _describe_root(root_path: Path, *, builtin: bool) -> list[dict[str, Any]]:
+    """Décrit les dossiers de plugins d'une racine unique (sans fusion)."""
     if not root_path.is_dir():
         return []
     result: list[dict[str, Any]] = []
@@ -944,7 +971,9 @@ def describe_plugins(root: str | Path | None = None) -> list[dict[str, Any]]:
     for child in children:
         if not child.is_dir() or child.is_symlink():
             continue
-        result.append(_describe_dir(root_path, child))
+        entry = _describe_dir(root_path, child)
+        entry["builtin"] = builtin
+        result.append(entry)
     return result
 
 

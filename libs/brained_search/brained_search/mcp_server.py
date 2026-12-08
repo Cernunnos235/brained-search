@@ -753,9 +753,13 @@ def create_server(
     L'allowlist et la racine viennent de ``pipeline_plugins.json``, le même
     fichier que celui écrit par l'application (:func:`brained_search.
     search_plugins.settings.apply_settings_to_environment`) : un serveur
-    autonome n'a donc plus besoin d'une seconde configuration. Les variables
+    autonome n'a donc plus besoin d'une seconde configuration. Sans fichier
+    ni variable, les plugins **intégrés au paquet** (``parallel_search``,
+    ``parallel_fast``) sont actifs par défaut — l'outil ``plugin_parallel_fast``
+    est donc listé dès la première construction. Les variables
     ``BRAINED_PIPELINE_PLUGINS`` et ``BRAINED_PIPELINE_PLUGINS_DIR``, si elles
-    sont posées, restent des surcharges de déploiement prioritaires.
+    sont posées, restent des surcharges de déploiement prioritaires (une
+    allowlist **présente**, même vide, remplace les défauts).
     """
     try:
         from mcp.server.fastmcp import FastMCP

@@ -21,7 +21,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 import threading
 import time
 from pathlib import Path
@@ -39,6 +38,7 @@ from brained_search.search_plugins import (
     ROOT_ENV,
     SETTINGS_FILE_NAME,
     apply_settings_to_environment,
+    default_plugin_specs,
     describe_plugins,
     environment_source,
     load_settings,
@@ -755,11 +755,6 @@ _DEFAULT_PIPELINE_PLUGINS_DIR = "brained_plugins"
 _SECRET_ENV_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "AUTH")
 
 
-def _plugin_names(raw: str) -> list[str]:
-    """Liste ordonnée des plugins d'une valeur ``BRAINED_PIPELINE_PLUGINS``."""
-    return [item for item in re.split(r"[,;\s]+", raw or "") if item]
-
-
 def _plugins_root(raw_dir: str) -> Path:
     """Racine des plugins effective : ``~`` étendu, relative au CWD."""
     root = Path(raw_dir or _DEFAULT_PIPELINE_PLUGINS_DIR).expanduser()
@@ -825,7 +820,9 @@ def _pipeline_plugins_snapshot() -> dict:
     contenu de fichier n'y entre : uniquement des hachages.
     """
     raw_dir = os.environ.get(PIPELINE_PLUGINS_DIR_ENV, "")
-    names = _plugin_names(os.environ.get(PIPELINE_PLUGINS_ENV, ""))
+    # allowlist effective (défauts compris) : un plugin intégré qui change
+    # compte pour l'empreinte exactement comme un plugin de la racine
+    names = default_plugin_specs()
     root = _plugins_root(raw_dir)
     described = {entry.get("name"): entry for entry in describe_plugins(root)}
     entries: list[dict] = []
@@ -1040,7 +1037,10 @@ def plugin_dashboard_state(root=None) -> dict:
     """
     apply_result = apply_saved_pipeline_plugins()
     raw_dir = os.environ.get(PIPELINE_PLUGINS_DIR_ENV, "")
-    names = _plugin_names(os.environ.get(PIPELINE_PLUGINS_ENV, ""))
+    # allowlist effective : la variable si elle est présente (même vide), sinon
+    # les plugins intégrés — l'affiche ce qui tourne réellement, et un
+    # enregistrement de l'interface reconduit les défauts au lieu de les écraser
+    names = default_plugin_specs()
     root_path = _plugins_root(raw_dir)
     preview = bool(root not in (None, ""))
     if preview:

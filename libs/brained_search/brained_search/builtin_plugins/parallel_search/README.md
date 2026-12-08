@@ -1,8 +1,8 @@
 # parallel_search — extraits web Parallel vers sum_LLM
 
-Plugin de pipeline (cible `llm1`, profil `balanced` / `brained_search`) : un
-appel `web_search` au serveur MCP public de Parallel
-(`https://mcp.parallel.ai/mcp`, **sans inscription ni clé**), dont les
+Plugin de pipeline **intégré**, actif par défaut (cible `llm1`, profil
+`balanced` / `brained_search`) : un appel `web_search` au serveur MCP public de
+Parallel (`https://mcp.parallel.ai/mcp`, **sans inscription ni clé**), dont les
 extraits deviennent des passages du corpus de sum_LLM — fusionnés et
 dédoublonnés avec les passages Web du pipeline, jamais exposés à part.
 
@@ -22,13 +22,23 @@ Parallel *en plus* de sa réponse habituelle, hors plafond de passages — c'est
 le plugin jumeau [`parallel_fast`](../parallel_fast/) (cible `output`) qui s'en
 charge. Les profils des deux plugins ne doivent pas se chevaucher.
 
-## Activation
+## Par défaut, sans rien faire
 
-1. Copiez ce dossier dans la racine des plugins (`./brained_plugins` par
-   défaut, ou celle de `pipeline_plugins.json`).
-2. Passez `enabled = true` dans `config.toml`.
-3. Autorisez-le dans l'allowlist (`BRAINED_PIPELINE_PLUGINS` ou l'onglet de
-   gestion des plugins).
+Ce plugin est **intégré au paquet** (`brained_search/builtin_plugins/`) et fait
+partie de l'allowlist par défaut : une instance neuve l'exécute sans racine à
+créer, sans allowlist à écrire. L'allowlist effective est :
+
+- `BRAINED_PIPELINE_PLUGINS` **présente** (même vide) ou allowlist enregistrée
+  dans `pipeline_plugins.json` → votre liste remplace les défauts ;
+- sinon → les plugins intégrés (`parallel_search`, `parallel_fast`).
+
+## Désactivation et personnalisation
+
+- **Désactiver** : retirez `parallel_search` de l'allowlist (interface
+  « Resources → Plugins », ou `BRAINED_PIPELINE_PLUGINS` sans son nom).
+- **Personnaliser** (`max_results`, `timeout_s`, code) : copiez ce dossier dans
+  votre racine des plugins et modifiez votre copie — elle **éclipse** la
+  version intégrée (la racine utilisateur est consultée en premier).
 
 Réglages : `max_results` (défaut 10 résultats), `timeout_s` (défaut 15 s, borné
 par le temps restant de la recherche et plafonné à 30 s côté service).

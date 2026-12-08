@@ -77,6 +77,27 @@ l'ordre d'agrégation des sorties. Le bouton « Activer » de
 l'allowlist, « Retirer de la liste » ne touche pas à `enabled`. Chaque geste
 affiche ensuite l'état du serveur MCP hébergé.
 
+### Plugins intégrés : actifs par défaut, une instance neuve sans rien à faire
+
+Deux plugins sont **livrés dans le paquet** (`brained_search/builtin_plugins/`,
+`parallel_search` et `parallel_fast`, liés au service Parallel — §7) et font
+partie de l'allowlist **par défaut** :
+
+- l'allowlist effective est la variable `BRAINED_PIPELINE_PLUGINS` (ou
+  `pipeline_plugins.json`) quand elle est **présente** — même vide, car une
+  allowlist vide est le choix explicite de n'autoriser rien ;
+- sans variable ni fichier, ce sont les intégrés
+  (`BUILTIN_PLUGIN_SPECS`, résolus par `default_plugin_specs()`), et une
+  instance neuve les exécute **sans racine à créer ni allowlist à écrire** ;
+- la racine de l'utilisateur reste **prioritaire** : un dossier de même nom
+  sous sa racine **éclipse** la version intégrée (surcharge locale, y compris
+  pour la désactiver ou la versionner) ; `describe_plugins` décrit les deux
+  racines fusionnées et marque les intégrés (`builtin: true`) ;
+- pour retirer un intégré : l'ôtez de l'allowlist (interface ou variable).
+  L'empreinte de configuration et l'état du tableau de bord suivent
+  l'allowlist **effective** (défauts compris), donc un enregistrement de
+  l'interface reconduit les intégrés au lieu de les écraser.
+
 ## 2. Métadonnées et état d'une racine
 
 ```python
@@ -324,14 +345,16 @@ aucun traitement de `Retry-After`) ; le runtime la rapporte dans
 `partial_errors` (stage `plugin:<nom>`) et la recherche continue. Délai :
 `timeout_s` (défaut 10 s, plafond 30 s), en pratique `ctx.timeout_s`.
 
-Deux plugins livrés dans `examples/brained_plugins` l'utilisent, à profils
-disjoints pour qu'une recherche n'appelle Parallel qu'une fois :
-`parallel_search` (cible `llm1`, profil `balanced` — extraits versés au corpus
-de sum_LLM, fusionnés et dédoublonnés avec le Web) et `parallel_fast` (cible
-`output`, profil `fast` — bloc `plugin_results["parallel_fast"]` ajouté **à
-côté** de la réponse de `fast_search`, hors plafond de passages et hors
-reranking). Tous deux sont livrés désactivés : copie dans la racine des
-plugins puis `enabled = true` dans `config.toml` et allowlist.
+Deux plugins **intégrés au paquet** (`brained_search/builtin_plugins/`)
+l'utilisent, à profils disjoints pour qu'une recherche n'appelle Parallel
+qu'une fois : `parallel_search` (cible `llm1`, profil `balanced` — extraits
+versés au corpus de sum_LLM, fusionnés et dédoublonnés avec le Web) et
+`parallel_fast` (cible `output`, profil `fast` — bloc
+`plugin_results["parallel_fast"]` ajouté **à côté** de la réponse de
+`fast_search`, hors plafond de passages et hors reranking). Tous deux sont
+**actifs par défaut** (voir §1) : une instance neuve les exécute sans rien
+faire ; on les retire en les ôtant de l'allowlist, on les personnalise en
+copiant leur dossier sous la racine des plugins (la copie éclipse l'intégré).
 
 ## 8. Outils MCP dynamiques : un outil par plugin `output`
 
