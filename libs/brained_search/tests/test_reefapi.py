@@ -382,10 +382,8 @@ class PaidRelayTests(unittest.IsolatedAsyncioTestCase):
         )
         orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
         orchestrator.decodo_provider = lambda options: _BrokenPaid("decodo")
-        orchestrator.reefapi_provider = (
-            (lambda options: _FakePaid("reefapi"))
-            if with_reef
-            else (lambda options: None)
+        orchestrator.reefapi_provider = lambda options: (
+            _FakePaid("reefapi") if with_reef else None
         )
         if langsearch is not None:
             orchestrator.langsearch_provider = lambda options: langsearch

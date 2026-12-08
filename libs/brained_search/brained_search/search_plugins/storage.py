@@ -1168,8 +1168,11 @@ def activate_version(
                     f"plugin « {name} » : le snapshot {version} déclare "
                     f"{declared.get('name')!r}"
                 )
+        match = _VERSION_RE.fullmatch(version)
+        if match is None:  # pragma: no cover - version validée ci-dessus
+            raise ValueError(f"version invalide : {version!r}")
         updated["active_version"] = version
-        updated["version"] = int(_VERSION_RE.match(version).group(1))
+        updated["version"] = int(match.group(1))
     _write_json(base / "manifest.json", updated)
     return _state_after(root_path, name)
 
@@ -2096,7 +2099,7 @@ def create_url_plugin(
     name = _validate_new_plugin_name(name)
     definition = url_plugin_definition(name, url, title)
     root_path = plugins_root(root)
-    base = _new_plugin_dir(root, name)
+    base = _new_plugin_dir(root_path, name)
     try:
         _write_text_atomic(
             base / "plugin.py", URL_PLUGIN_TEMPLATE.replace("__NAME__", name)

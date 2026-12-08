@@ -224,8 +224,8 @@ from .settings import (
     settings_path,
 )
 from .storage import (
-    BUILTIN_PLUGINS_ROOT,
     BUILTIN_PLUGIN_SPECS,
+    BUILTIN_PLUGINS_ROOT,
     DEFAULT_PLUGINS_DIR,
     MAX_ARCHIVE_BYTES,
     MAX_ARCHIVE_ENTRIES,

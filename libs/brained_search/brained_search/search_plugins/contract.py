@@ -106,7 +106,7 @@ class PluginHit(BaseModel):
         return validate_url(value)
 
 
-def validate_url(value: str) -> str:
+def validate_url(value: object) -> str:
     """Valide une URL http(s) absolue et retourne sa forme nettoyée.
 
     Utilisée par :class:`PluginHit` et par les URL facultatives des passages et
@@ -563,21 +563,21 @@ def truncate_output(
 
     hits: list[PluginHit] = []
     for hit in list(source.hits or [])[:limit]:
-        bounded = _bounded_hit(hit)
-        if bounded is not None:
-            hits.append(bounded)
+        bounded_hit = _bounded_hit(hit)
+        if bounded_hit is not None:
+            hits.append(bounded_hit)
 
     passages: list[PluginPassage] = []
     for passage in list(source.passages or [])[:limit]:
-        bounded = _bounded_passage(passage, passage_limit)
-        if bounded is not None:
-            passages.append(bounded)
+        bounded_passage = _bounded_passage(passage, passage_limit)
+        if bounded_passage is not None:
+            passages.append(bounded_passage)
 
     documents: list[PluginDocument] = []
     for document in list(source.documents or [])[:limit]:
-        bounded = _bounded_document(document, passage_limit)
-        if bounded is not None:
-            documents.append(bounded)
+        bounded_document = _bounded_document(document, passage_limit)
+        if bounded_document is not None:
+            documents.append(bounded_document)
 
     data = source.data
     if not isinstance(data, dict):

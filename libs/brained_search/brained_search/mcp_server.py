@@ -87,7 +87,7 @@ import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
-from typing import Callable, Iterable, Mapping, Optional
+from typing import Awaitable, Callable, Iterable, Mapping, Optional
 
 from pydantic import Field
 
@@ -2129,7 +2129,7 @@ def serve_http(server, settings: MCPSettings) -> None:
     )
 
 
-def _openai_compatible_llm(prefix: str) -> Optional[Callable[[str], str]]:
+def _openai_compatible_llm(prefix: str) -> Optional[Callable[[str], Awaitable[str]]]:
     """Construit un callable **asynchrone natif** ``prompt -> str`` depuis un
     endpoint OpenAI-compatible défini par l'env :
     ``BRAINED_LLM1_BASE_URL``, ``_API_KEY``, ``_MODEL`` (préfixe ``LLM1`` =
@@ -2202,7 +2202,9 @@ _PROVIDER_DEFAULT_BASE: dict[str, str] = {
 }
 
 
-def _provider_llm(provider: str, model: str) -> Optional[Callable[[str], str]]:
+def _provider_llm(
+    provider: str, model: str
+) -> Optional[Callable[[str], Awaitable[str]]]:
     """Callable OpenAI-compatible pour un couple ``(fournisseur, modèle)``.
 
     Les fournisseurs acceptés sont ceux de :data:`_PROVIDER_ENDPOINTS` ; les
@@ -2250,7 +2252,7 @@ def _provider_llm(provider: str, model: str) -> Optional[Callable[[str], str]]:
 
 
 def _with_fallbacks(
-    primary: Optional[Callable[[str], str]],
+    primary: Optional[Callable[[str], Awaitable[str]]],
     fallbacks: list[LLMFallback],
 ) -> Optional[LLMCascade]:
     """Chaîne ``primaire -> replis`` : le premier qui répond gagne.

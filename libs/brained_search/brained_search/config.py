@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional, Union
 
 logger = logging.getLogger(__name__)
 
@@ -349,6 +349,7 @@ def apply_profile_overrides(overrides: dict) -> list[str]:
                 continue
             kind, low, high = rule
             try:
+                clean: Union[bool, int, float]
                 if kind == "bool":
                     clean = bool(value)
                 elif kind == "int":
@@ -533,12 +534,20 @@ DEFAULT_BLOCKED_DOMAINS: tuple[str, ...] = (
 )
 
 
+#: Appelable LLM accepté par le pipeline : ``prompt -> str`` **synchrone**
+#: (LLM kotaemon wrappé) ou **coroutine** (client HTTP asynchrone natif,
+#: :class:`~brained_search.cascade.LLMCascade`). C'est ``llm2.call_llm`` qui
+#: choisit comment l'invoquer ; le type des deux formes est donc déclaré ici.
+LLMCallable = Union[Callable[[str], str], Callable[[str], Awaitable[str]]]
+
+
 @dataclass
 class BrainedSearchConfig:
     """Réglages de l'orchestrateur.
 
-    llm1 / llm2 : callables ``prompt: str -> str`` (typiquement des LLM kotaemon
-    wrappés). llm2 doit être un petit modèle économique.
+    llm1 / llm2 : :data:`LLMCallable` (``prompt: str -> str`` synchrone ou
+    coroutine ; typiquement des LLM kotaemon wrappés). llm2 doit être un petit
+    modèle économique.
     search_provider : fournisseur de recherche Web (SearXNG par défaut).
     rag_backend : backend RAG (branche documents internes).
     reranker : callable ``(query, passages) -> passages triés avec score``.
@@ -1062,8 +1071,8 @@ class BrainedSearchConfig:
     use_jina_fallback: bool = field(
         default_factory=lambda: _env_bool("JINA_FALLBACK", True)
     )
-    llm1: Optional[Callable[[str], str]] = None
-    llm2: Optional[Callable[[str], str]] = None
+    llm1: Optional[LLMCallable] = None
+    llm2: Optional[LLMCallable] = None
     # budget par défaut des appels LLM ; l'orchestrateur le réduit au temps
     # restant de la deadline globale
     llm1_timeout_s: float = field(
@@ -1118,12 +1127,12 @@ class BrainedSearchConfig:
     # replis demandés, réglages d'appel de sel_LLM ou None) -> callable
     # prompt->str (ou None). Permet de choisir le LLM, ses replis et les
     # réglages du preset sel_LLM dans la GUI sans reconstruire l'orchestrateur.
-    llm_resolver: Optional[Callable[..., Optional[Callable[[str], str]]]] = None
+    llm_resolver: Optional[Callable[..., Optional[LLMCallable]]] = None
     # juge sémantique des affirmations : prompt -> réponse brute, interprétée
     # par ``citations.parse_verifier_verdict``. sel_LLM convient (petit modèle).
     # Le prompt est construit par l'orchestrateur (``build_verifier_prompt``) :
     # le juge n'a donc qu'une entrée, comme les autres LLM de la cascade.
-    claim_verifier: Optional[Callable[[str], str]] = None
+    claim_verifier: Optional[LLMCallable] = None
     search_provider: Any = None  # SearchProvider, construit si None
     rag_backend: Any = None  # RAGBackend
     reranker: Optional[Callable[[str, list], list]] = None

@@ -514,12 +514,12 @@ balanced, 4ᵉ pour deep) c'est Baidu si c'est en chinois, sinon LangSearch
 ensemble n'interroge **que** ses fournisseurs : le plan remplace, pour cette
 catégorie, le partage des créneaux à quota de `dispatch`.
 
-| Ensemble | Fournisseurs (little)                         | `medium` (× 1,5)         |
-| -------- | --------------------------------------------- | ------------------------ |
-| 1        | SearXNG (`brave` + `duckduckgo`, 1 requête) 15, SERP à quota (Decodo → Google) 15 | 23 et 23 |
-| 2        | AnySearch 12                                  | 18                       |
-| 3 (deep) | Keenable 17, AnySearch 17                     | 26 et 26                 |
-| dernier  | **Baidu** 12 si l'ensemble est chinois, sinon **LangSearch** 10 | 18 / 15 |
+| Ensemble | Fournisseurs (little)                                                             | `medium` (× 1,5) |
+| -------- | --------------------------------------------------------------------------------- | ---------------- |
+| 1        | SearXNG (`brave` + `duckduckgo`, 1 requête) 15, SERP à quota (Decodo → Google) 15 | 23 et 23         |
+| 2        | AnySearch 12                                                                      | 18               |
+| 3 (deep) | Keenable 17, AnySearch 17                                                         | 26 et 26         |
+| dernier  | **Baidu** 12 si l'ensemble est chinois, sinon **LangSearch** 10                   | 18 / 15          |
 
 **Les règles, sans heuristique.**
 
@@ -535,8 +535,7 @@ catégorie, le partage des créneaux à quota de `dispatch`.
 - s'il ne reste rien, **SearXNG** reprend ses moteurs généraux : un ensemble
   muet n'apprend rien ;
 - la panne du SERP reste relayée (ReefAPI, §4.23) ; la ligne de trace nomme le
-  relais et le plafond de chaque appel (`searxng(15) engines=brave,duckduckgo;
-  decodo(15)`).
+  relais et le plafond de chaque appel (`searxng(15) engines=brave,duckduckgo; decodo(15)`).
 
 **Deux limites assumées.**
 

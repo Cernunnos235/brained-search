@@ -241,8 +241,7 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         ):
             annotations = tools[name].annotations
             self.assertTrue(
-                annotations is None
-                or annotations.readOnlyHint is not True,
+                annotations is None or annotations.readOnlyHint is not True,
                 f"{name} ne doit pas être annoncé lecture seule",
             )
 
@@ -264,9 +263,7 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         server = create_server(orchestrator)
         tools = {tool.name: tool for tool in await server.list_tools()}
         for name in ("brained_search", "deep_brained_search", "fast_search"):
-            self.assertNotIn(
-                "sources", tools[name].inputSchema["properties"], name
-            )
+            self.assertNotIn("sources", tools[name].inputSchema["properties"], name)
         await server.call_tool(
             "brained_search",
             {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},

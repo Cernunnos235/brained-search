@@ -48,8 +48,8 @@ from .plugin_policy import (
     clamp_timeout,
 )
 from .storage import (
-    BUILTIN_PLUGINS_ROOT,
     BUILTIN_PLUGIN_SPECS,
+    BUILTIN_PLUGINS_ROOT,
     _confined,
     _manifest_metadata,
     _normalize_config,
@@ -100,6 +100,7 @@ def default_plugin_specs() -> list[str]:
     else:
         raw = ",".join(BUILTIN_PLUGIN_SPECS)
     return [item.strip() for item in raw.split(",") if item.strip()]
+
 
 # ---------------------------------------------------------------------------
 # Chargement des modules
@@ -626,9 +627,7 @@ def validate_plugin_specs(
     errors: list[str] = []
     for entry in parse_plugin_specs(specs):
         if not _NAME_RE.match(entry):
-            errors.append(
-                f"{entry} : nom invalide (^[a-z0-9_]+$ attendu)"
-            )
+            errors.append(f"{entry} : nom invalide (^[a-z0-9_]+$ attendu)")
             continue
         if entry in RESERVED_NAMES:
             errors.append(f"{entry} : nom réservé par le pipeline")
@@ -921,10 +920,12 @@ def run_plugin_once(
             return result
         result["output"] = payload
         result["counts"] = raw_counts
-        result["truncated"] = any(
-            raw_counts[key] != len(payload[key])
-            for key in ("hits", "passages", "documents")
-        )
+        kept = {
+            "hits": len(bounded.hits),
+            "passages": len(bounded.passages),
+            "documents": len(bounded.documents),
+        }
+        result["truncated"] = any(raw_counts[key] != kept[key] for key in kept)
         return result
     except Exception as exc:  # dernier filet : aucune exception ne sort
         errors.append(f"essai impossible ({_exc_text(exc)})")
@@ -947,7 +948,13 @@ def test_plugin(
 ) -> dict[str, Any]:
     """UI wrapper that may test disabled plugins without enabling them."""
     return run_plugin_once(
-        name=name, root=root, plugin=plugin, brief=brief,
-        keyword_sets=keyword_sets, languages=languages, services=services,
-        timeout_s=timeout_s, include_disabled=include_disabled,
+        name=name,
+        root=root,
+        plugin=plugin,
+        brief=brief,
+        keyword_sets=keyword_sets,
+        languages=languages,
+        services=services,
+        timeout_s=timeout_s,
+        include_disabled=include_disabled,
     )

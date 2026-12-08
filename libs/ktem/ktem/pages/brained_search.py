@@ -1709,7 +1709,9 @@ class BrainedSearchPage(BasePage):
             logger.warning("presets illisibles : %s", exc)
             return []
         return [
-            str(row.get("name")) for row in rows if row.get("name") and not row.get("error")
+            str(row.get("name"))
+            for row in rows
+            if row.get("name") and not row.get("error")
         ]
 
     def _preset_indicator(self, index, names) -> str:
@@ -1734,9 +1736,7 @@ class BrainedSearchPage(BasePage):
                 -1,
                 *empty,
             )
-        position = (
-            index if isinstance(index, int) and 0 <= index < len(names) else 0
-        )
+        position = index if isinstance(index, int) and 0 <= index < len(names) else 0
         name = names[position]
         try:
             data = load_item(PRESETS_KIND, name).get("payload") or {}
@@ -2129,7 +2129,7 @@ class BrainedSearchPage(BasePage):
         """Réaligne la liste des plugins proposés à l'appel direct."""
         state = plugins_api.safe_dashboard_state()
         names = plugins_api.plugin_names(state)
-        current = str(getattr(self.direct_plugin, "value", "") or "")
+        current: str | None = str(getattr(self.direct_plugin, "value", "") or "")
         if current not in names:
             current = names[0] if names else None
         return gr.update(choices=names, value=current)
@@ -3099,6 +3099,8 @@ class BrainedSearchPage(BasePage):
         )
         if plan is not None:
             status += f"\n\n**Plan (sel_LLM)** — {plan.summary()}"
+        export_md: str | None
+        export_json: str | None
         try:
             export_md, export_json = self._exports(result)
         except Exception as e:  # pragma: no cover - écriture disque

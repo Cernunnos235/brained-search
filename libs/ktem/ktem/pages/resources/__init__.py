@@ -1188,8 +1188,9 @@ class ResourcesTab(BasePage):
                 gr.update(),
             )
         warning = str(payload.get("security_warning") or "").strip()
+        mode = payload.get("mode") or "page"
         message = (
-            f"✅ Formulaire rempli depuis le brouillon `{name}` (`{payload.get('mode') or 'page'}`). "
+            f"✅ Formulaire rempli depuis le brouillon `{name}` (`{mode}`). "
             "**Rien n'est installé** : « Créer » reste le geste d'installation."
         )
         if warning:

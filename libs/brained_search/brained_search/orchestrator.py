@@ -37,8 +37,8 @@ from .categories import (
     CROSSREF_PROVIDER,
     DBLP_PROVIDER,
     GDELT_PROVIDER,
-    GITHUB_PROVIDER,
     GENERAL_LAST,
+    GITHUB_PROVIDER,
     HACKERNEWS_PROVIDER,
     HAL_PROVIDER,
     LANGSEARCH_COUNT,
@@ -67,7 +67,7 @@ from .citations import (
     supported_segments,
     verify_claim,
 )
-from .config import BrainedSearchConfig, normalize_quota_mode
+from .config import BrainedSearchConfig, LLMCallable, normalize_quota_mode
 from .fusion import (
     bm25_scores,
     cap_passages,
@@ -481,7 +481,9 @@ class UnifiedSearchOrchestrator:
         return SelLLMSettings(
             system_prompt=(opts.llm2_system_prompt or config.llm2_system_prompt or ""),
             reasoning=(opts.llm2_reasoning or config.llm2_reasoning or ""),
-            max_input_tokens=_int(opts.llm2_max_input_tokens, config.llm2_max_input_tokens),
+            max_input_tokens=_int(
+                opts.llm2_max_input_tokens, config.llm2_max_input_tokens
+            ),
             max_output_tokens=_int(
                 opts.llm2_max_output_tokens, config.llm2_max_output_tokens
             ),
@@ -492,7 +494,7 @@ class UnifiedSearchOrchestrator:
         name: Optional[str] = None,
         fallbacks: Optional[list] = None,
         sel: Optional[SelLLMSettings] = None,
-    ) -> Optional[Callable[[str], str]]:
+    ) -> Optional[LLMCallable]:
         """sel_LLM effectif d'une requête : nom demandé, sinon la configuration.
 
         Public parce que l'interface l'utilise aussi **hors** du pipeline, pour
@@ -505,9 +507,7 @@ class UnifiedSearchOrchestrator:
         """
         llm2 = self.config.llm2
         if name and self.config.llm_resolver is not None:
-            llm2 = (
-                self.config.llm_resolver(name, "llm2", fallbacks or [], sel) or llm2
-            )
+            llm2 = self.config.llm_resolver(name, "llm2", fallbacks or [], sel) or llm2
         return llm2
 
     # ----------------------------------------------------------- enveloppes
@@ -1689,7 +1689,12 @@ class UnifiedSearchOrchestrator:
         return [], ""
 
     async def _langsearch_last_resort(
-        self, provider: LangSearchProvider, query: str, freshness: str, settings, opts
+        self,
+        provider: LangSearchProvider,
+        query: str,
+        freshness: Optional[str],
+        settings,
+        opts,
     ) -> list[SearchHit]:
         """Un appel LangSearch quand **aucun** fournisseur n'a rendu d'URL.
 
@@ -1867,7 +1872,7 @@ class UnifiedSearchOrchestrator:
             metered = not paid_ok or mode == "frequent"
 
             def _call(name: str, count: int, engines=None) -> dict:
-                call = {
+                call: dict[str, Any] = {
                     "provider": name,
                     "query": group.query,
                     "language": None if name == "langsearch" else group.language,
@@ -1988,8 +1993,10 @@ class UnifiedSearchOrchestrator:
             L'API suivante du créneau prend alors la requête : l'appel échoué
             n'a été décompté par personne.
             """
+            serp = serp_provider
+            assert serp is not None  # _serp n'est créé qu'avec un SERP ouvert
             try:
-                return await serp_provider.search(query, **kwargs)
+                return await serp.search(query, **kwargs)
             except Exception as exc:
                 hits, relay = await self._relay_paid_call(
                     query, kwargs, relays, errors, serp_name, exc
@@ -2008,8 +2015,10 @@ class UnifiedSearchOrchestrator:
             panne du canal est donc nommée ici, et le dernier recours LangSearch
             (§4.23) reste le filet quand plus rien n'a rendu d'URL.
             """
+            baidu = baidu_provider
+            assert baidu is not None  # _baidu n'est créé qu'avec le canal chinois
             try:
-                return await baidu_provider.search(query, **kwargs)
+                return await baidu.search(query, **kwargs)
             except Exception as exc:
                 errors.append(
                     PartialError(
@@ -2193,9 +2202,10 @@ class UnifiedSearchOrchestrator:
                 elif name in API_ENGINES:
                     # API bibliographique (OpenAlex §4.35, Semantic Scholar
                     # §4.36, arXiv, Crossref, HAL, DBLP §4.38)
-                    provider = api_providers.get(name)
-                    if provider is None:
+                    api_provider = api_providers.get(name)
+                    if api_provider is None:
                         continue
+                    provider = api_provider
                     kwargs = {
                         "max_results": cap,
                         "lang": [spec["language"]],
@@ -2206,13 +2216,14 @@ class UnifiedSearchOrchestrator:
                         "categories": [],
                     }
                 elif name in PAID_PROVIDER_NAMES:
-                    if serp_provider is None or name != serp_name:
+                    serp = serp_provider
+                    if serp is None or name != serp_name:
                         continue
-                    provider = serp_provider
+                    provider = serp
                     kwargs = _paid_kwargs(group, spec.get("count"))
                 else:
-                    provider = plugins.get(name) if plugins is not None else None
-                    if provider is None:
+                    plugin_provider = plugins.get(name) if plugins is not None else None
+                    if plugin_provider is None:
                         errors.append(
                             PartialError(
                                 stage="web_search",
@@ -2221,6 +2232,7 @@ class UnifiedSearchOrchestrator:
                             )
                         )
                         continue
+                    provider = plugin_provider
                     kwargs = {
                         "max_results": settings.results_per_query,
                         "lang": [spec["language"]],
@@ -2359,8 +2371,10 @@ class UnifiedSearchOrchestrator:
 
         async def _variants(queries: list[str]) -> list[str]:
             llm2 = self.resolve_llm2(
-            request.llm2_name, request.llm2_fallbacks, self.sel_llm_settings(request)
-        )
+                request.llm2_name,
+                request.llm2_fallbacks,
+                self.sel_llm_settings(request),
+            )
             if not (
                 settings.query_variants
                 and settings.use_llm2
@@ -2615,15 +2629,17 @@ class UnifiedSearchOrchestrator:
             # sans créneau : son domaine est celui du tag calculé plus haut
             if anysearch is not None:
                 targets.append(anysearch)
-            opens = serp_provider is not None and (
+            serp = serp_provider
+            opens = serp is not None and (
                 mode == "light" or (index == 0 and quota_relevant)
             )
-            if opens:
-                targets.append(serp_provider)
+            if serp is not None and opens:
+                targets.append(serp)
             elif index > 0 and lang_provider is not None:
                 targets.append(lang_provider)
-            if baidu_wanted and index == 0:
-                targets.append(baidu_provider)
+            baidu = baidu_provider
+            if baidu is not None and baidu_wanted and index == 0:
+                targets.append(baidu)
             return targets
 
         async def _one(provider, q: str) -> list[SearchHit]:
@@ -2647,7 +2663,7 @@ class UnifiedSearchOrchestrator:
             budget = self._stage_budget(settings, "search", remaining)
             # arguments construits à part : le relais d'une API payante en
             # panne rejoue exactement la même requête (§4.23)
-            call_kwargs = dict(
+            call_kwargs: dict[str, Any] = dict(
                 max_results=max_results,
                 lang=([opts.lang[0]] if opts.lang else None) if is_serp else opts.lang,
                 freshness=freshness,
@@ -2966,7 +2982,7 @@ class UnifiedSearchOrchestrator:
         # jamais le contenu ni l'identité des documents internes (4.md §8.2).
         use_jina = bool(settings.use_jina_fallback)
 
-        scrape_kwargs = dict(
+        scrape_kwargs: dict[str, Any] = dict(
             timeout_s=settings.page_timeout_s,
             max_bytes=settings.max_page_bytes,
             user_agent=self.config.user_agent,
@@ -3126,16 +3142,16 @@ class UnifiedSearchOrchestrator:
                     len(reserve),
                 )
                 break
-            batch = reserve[: min(deficit, len(reserve))]
-            reserve = reserve[len(batch) :]
+            reserve_batch = reserve[: min(deficit, len(reserve))]
+            reserve = reserve[len(reserve_batch) :]
             logger.info(
                 "remplacement de %d page(s) par %d URL de réserve: %s",
-                min(deficit, len(batch)),
-                len(batch),
-                batch,
+                min(deficit, len(reserve_batch)),
+                len(reserve_batch),
+                reserve_batch,
             )
             reserve_pages, reserve_errors = await scrape_urls(
-                batch, budget_s=left, **scrape_kwargs
+                reserve_batch, budget_s=left, **scrape_kwargs
             )
             for page in reserve_pages:
                 if page["url"] not in kept_reserve:

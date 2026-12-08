@@ -132,7 +132,7 @@ class FakeServer:
 class ScriptedLLM:
     """Modèle scripté : chaque tour est un dict ``tools``/``text``."""
 
-    def __init__(self, turns: list[dict]) -> None:
+    def __init__(self, turns: list[dict | Exception]) -> None:
         self.turns = list(turns)
         self.calls: list[dict] = []
 
@@ -556,9 +556,7 @@ def test_the_optimizer_agent_exposes_the_run_tools(saves_directory):
 
     # une erreur d'outil arrive au modèle comme un contenu, pas comme une
     # exception qui casserait le tour
-    toolbox = ChatToolbox(
-        server=object(), specs=(), local=pipeline._local_tools()
-    )
+    toolbox = ChatToolbox(server=object(), specs=(), local=pipeline._local_tools())
     result = toolbox.call("load_run", {"name": "absent"})
     assert result.is_error
     assert "introuvable" in result.text
@@ -600,9 +598,10 @@ def test_the_plugin_agent_exposes_draft_tools_and_never_installs(
     )
     assert saved["installed"] is False
     assert not (root / "page_exemple").exists(), "un brouillon n'installe rien"
-    assert [row["name"] for row in json.loads(tools["list_plugin_drafts"].handler({}))[
-        "drafts"
-    ]] == ["page_exemple"]
+    assert [
+        row["name"]
+        for row in json.loads(tools["list_plugin_drafts"].handler({}))["drafts"]
+    ] == ["page_exemple"]
 
     loaded = json.loads(tools["load_plugin_draft"].handler({"name": "page_exemple"}))
     assert loaded["payload"]["url"] == "https://exemple.org/page"

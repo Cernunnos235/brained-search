@@ -35,31 +35,26 @@ from brained_search.fetch_service import (  # noqa: E402
     complete_plugin_services,
     default_plugin_services,
 )
-from brained_search.models import (  # noqa: E402
-    Passage,
-    SearchOptions,
-    SearchRequest,
-)
+from brained_search.models import Passage, SearchOptions, SearchRequest  # noqa: E402
 from brained_search.parallel_service import (  # noqa: E402
     PARALLEL_MAX_QUERIES,
     ParallelSearchError,
+    normalize_queries,
     parallel_timeout,
     parallel_web_search,
-    normalize_queries,
 )
 from brained_search.search_plugins import (  # noqa: E402
-    BUILTIN_PLUGINS_ROOT,
     BUILTIN_PLUGIN_SPECS,
+    BUILTIN_PLUGINS_ROOT,
     PluginOutput,
     PluginPassage,
     PluginServices,
-    validate_plugin,
     describe_plugins,
     load_plugins,
+    validate_plugin,
 )
-from brained_search.search_plugins.contract import (  # noqa: E402
-    normalize_source_date,
-)
+from brained_search.search_plugins.contract import normalize_source_date  # noqa: E402
+
 #: Racine des plugins intégrés au paquet (celle du service, pas une copie).
 _BUILTIN = BUILTIN_PLUGINS_ROOT
 
@@ -83,6 +78,7 @@ def _load_plugin_class(folder: str):
     """Classe ``Plugin`` d'un plugin intégré, chargée depuis son fichier."""
     path = _BUILTIN / folder / "plugin.py"
     spec = importlib.util.spec_from_file_location(f"builtin_{folder}", path)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module.Plugin
@@ -185,7 +181,8 @@ class QueryNormalizationTests(unittest.TestCase):
         self.assertEqual(len(normalize_queries(sets)), PARALLEL_MAX_QUERIES)
 
     def test_invalid_inputs_give_no_query(self):
-        for value in (None, "requete", 42, [], [[]]):
+        values: tuple[object, ...] = (None, "requete", 42, [], [[]])
+        for value in values:
             self.assertEqual(normalize_queries(value), [], value)
 
 
@@ -698,9 +695,7 @@ class DefaultActivationTests(unittest.TestCase):
         self.assertEqual(
             [plugin.name for plugin in plugins], list(BUILTIN_PLUGIN_SPECS)
         )
-        self.assertEqual(
-            [plugin.target for plugin in plugins], ["llm1", "output"]
-        )
+        self.assertEqual([plugin.target for plugin in plugins], ["llm1", "output"])
         self.assertEqual(
             [plugin.profiles for plugin in plugins],
             [["balanced"], ["fast"]],

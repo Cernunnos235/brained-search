@@ -425,7 +425,9 @@ class SelLLMPresetTests(_Base):
         orchestrator = bs_orch.UnifiedSearchOrchestrator(
             BrainedSearchConfig(
                 search_provider=_HitsProvider(
-                    _hits(*[f"https://site{index}.example/page" for index in range(100)])
+                    _hits(
+                        *[f"https://site{index}.example/page" for index in range(100)]
+                    )
                 ),
                 llm1=None,
                 llm2=llm2,

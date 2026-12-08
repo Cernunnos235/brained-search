@@ -23,6 +23,7 @@ import tempfile
 import time
 import unittest
 import zipfile
+from collections.abc import Mapping
 from pathlib import Path
 from unittest import mock
 
@@ -207,7 +208,9 @@ def write_plugin(
     return base
 
 
-def make_zip(entries: dict[str, str | bytes], *, symlink: str | None = None) -> bytes:
+def make_zip(
+    entries: Mapping[str, str | bytes], *, symlink: str | None = None
+) -> bytes:
     """Construit une archive zip en mémoire (une entrée par nom)."""
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
@@ -851,7 +854,7 @@ class ArchiveTests(TempRootTestCase):
 
     def test_manifest_is_validated_before_writing(self):
         payload = zip_names(sp.export_plugin_archive(self._exportable(), "alpha"))
-        cases = (
+        cases: tuple[dict[str, str | bytes], ...] = (
             dict(payload, **{"alpha/manifest.json": b"{ pas du json"}),
             dict(
                 payload,

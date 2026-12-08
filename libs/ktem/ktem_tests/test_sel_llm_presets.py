@@ -20,8 +20,6 @@ import pytest
 from ktem import brained_search_bridge as bridge
 from ktem import sel_llm_presets as presets
 
-import kotaemon.llms
-
 
 @pytest.fixture(autouse=True)
 def isolated_saves(tmp_path, monkeypatch):

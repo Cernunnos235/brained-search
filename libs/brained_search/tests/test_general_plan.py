@@ -19,12 +19,7 @@ import unittest
 from unittest import mock
 
 from brained_search import orchestrator as bs_orch
-from brained_search.categories import (
-    GENERAL_SLOTS,
-    WebQuery,
-    general_specs,
-    slot_count,
-)
+from brained_search.categories import GENERAL_SLOTS, WebQuery, general_specs, slot_count
 from brained_search.config import PROFILES, BrainedSearchConfig
 from brained_search.models import SearchOptions, SearchRequest, Trace
 from brained_search.providers.base import SearchHit

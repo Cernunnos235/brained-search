@@ -97,6 +97,7 @@ PLUGIN_TOOL_INPUT_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
+
 def plugin_tool_name(name: str) -> str:
     """Nom d'outil MCP stable d'un plugin (``plugin_<name>``)."""
     return f"{PLUGIN_TOOL_PREFIX}{str(name)}"
@@ -355,9 +356,7 @@ async def call_plugin_tool_async(
             timeout=budget + 2.0,
         )
     except asyncio.TimeoutError:
-        return _error_result(
-            plugin_name, [f"délai dépassé ({budget:g} s)"], started
-        )
+        return _error_result(plugin_name, [f"délai dépassé ({budget:g} s)"], started)
     except Exception as exc:  # pragma: no cover - filet ultime
         return _error_result(
             plugin_name, [f"appel impossible ({type(exc).__name__})"], started

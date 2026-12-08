@@ -90,27 +90,39 @@ try:
         RESERVED_NAMES,
         TARGETS,
         USES,
-        activate_version as _activate_version,
-        create_plugin as _create_plugin,
-        create_snapshot as _create_snapshot,
-        create_url_plugin as _create_url_plugin,
-        describe_plugins as _describe_plugins,
-        export_plugin_archive as _export_plugin_archive,
-        import_plugin_archive as _import_plugin_archive,
-        parse_plugin_specs,
-        plugins_root as _plugins_root,
-        read_plugin_file as _read_plugin_file,
-        run_direct_plugin as _run_direct_plugin,
-        set_plugin_config as _set_plugin_config,
-        set_plugin_enabled as _set_plugin_enabled,
-        test_plugin as _test_plugin,
-        url_plugin_definition as _url_plugin_definition,
-        write_plugin_file as _write_plugin_file,
     )
+    from brained_search.search_plugins import activate_version as _activate_version
+    from brained_search.search_plugins import create_plugin as _create_plugin
+    from brained_search.search_plugins import create_snapshot as _create_snapshot
+    from brained_search.search_plugins import create_url_plugin as _create_url_plugin
+    from brained_search.search_plugins import describe_plugins as _describe_plugins
+    from brained_search.search_plugins import (
+        export_plugin_archive as _export_plugin_archive,
+    )
+    from brained_search.search_plugins import (
+        import_plugin_archive as _import_plugin_archive,
+    )
+    from brained_search.search_plugins import parse_plugin_specs
+    from brained_search.search_plugins import plugins_root as _plugins_root
+    from brained_search.search_plugins import read_plugin_file as _read_plugin_file
+    from brained_search.search_plugins import run_direct_plugin as _run_direct_plugin
+    from brained_search.search_plugins import set_plugin_config as _set_plugin_config
+    from brained_search.search_plugins import set_plugin_enabled as _set_plugin_enabled
+    from brained_search.search_plugins import test_plugin as _test_plugin
+    from brained_search.search_plugins import (
+        url_plugin_definition as _url_plugin_definition,
+    )
+    from brained_search.search_plugins import write_plugin_file as _write_plugin_file
     from ktem.brained_search_bridge import (
         apply_plugin_settings as _apply_plugin_settings,
+    )
+    from ktem.brained_search_bridge import (
         plugin_dashboard_state as _plugin_dashboard_state,
+    )
+    from ktem.brained_search_bridge import (
         set_pipeline_plugin_allowlist as _set_pipeline_plugin_allowlist,
+    )
+    from ktem.brained_search_bridge import (
         set_pipeline_plugins_root as _set_pipeline_plugins_root,
     )
 except ImportError as exc:  # pragma: no cover - dépend des versions installées

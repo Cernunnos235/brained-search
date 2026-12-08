@@ -17,10 +17,10 @@ recommandation.
 C'est le **verbe HTTP**, et il n'est pas décoratif : il dit où passent les
 paramètres.
 
-| Verbe | Où passent les paramètres | Ce que ça implique ici |
-|---|---|---|
-| `GET` | dans l'URL, après `?` (`?q=…&rows=10`) | appel **idempotent** et **cachable** : la même URL rend la même chose. Toutes les APIs bibliographiques, GDELT, HN Algolia, Stack Exchange, GitHub et SearXNG s'appellent ainsi. Le corps de la réponse est le seul résultat. |
-| `POST` | dans le **corps** JSON de la requête | appel qui « soumet » une recherche à un service facturé : Decodo, Bright Data, ReefAPI, Keenable, LangSearch, AnySearch. La clé part dans un en-tête (`Authorization: Bearer …`, `x-api-key`, `X-API-Key`) et le corps porte `query`, `gl`, `hl`, `count`… |
+| Verbe  | Où passent les paramètres              | Ce que ça implique ici                                                                                                                                                                                                                                     |
+| ------ | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`  | dans l'URL, après `?` (`?q=…&rows=10`) | appel **idempotent** et **cachable** : la même URL rend la même chose. Toutes les APIs bibliographiques, GDELT, HN Algolia, Stack Exchange, GitHub et SearXNG s'appellent ainsi. Le corps de la réponse est le seul résultat.                              |
+| `POST` | dans le **corps** JSON de la requête   | appel qui « soumet » une recherche à un service facturé : Decodo, Bright Data, ReefAPI, Keenable, LangSearch, AnySearch. La clé part dans un en-tête (`Authorization: Bearer …`, `x-api-key`, `X-API-Key`) et le corps porte `query`, `gl`, `hl`, `count`… |
 
 Conséquence pratique : une réponse `GET` se rejoue à l'identique depuis un
 navigateur ou `curl` en recopiant l'URL ; une réponse `POST` demande de
@@ -35,17 +35,17 @@ maximum que le service accepte (au-delà : `400`) ; `plafond app` = la borne
 appliquée par le code avant l'envoi (`results_count()` ramène dans
 `1…max_results_cap`, ou un `min()` explicite).
 
-| Source | Verbe | Paramètre de volume | Défaut | Plafond API | Plafond app | Coût / quota |
-|---|---|---|---|---|---|---|
-| **SearXNG** (tous les moteurs) | `GET <instance>/search` | *(aucun)* — une page, tous les moteurs à la fois | 20 (`search(..., max_results=20)`) | la page 1 de chaque moteur (~10–20 selon le moteur) | `results_per_query` (24 / 24 / 30) ; 3 langues au plus, donc 3 requêtes | gratuit, instance locale |
-| **Decodo** (Google) | `POST https://data.decodo.com/v1/search` | *(aucun)* — `page` seulement | 10 | 1 page (~10 organiques) | `results_per_query`, troncature sur le nombre de hits | 1 crédit par page |
-| **Bright Data** (Baidu, canal `ⓑ`) | `POST https://api.brightdata.com/request` (zone) | `num` **déprécié** — non envoyé | 10 | 1 page (~10 organiques) | `results_per_query` | 1 requête facturée |
-| **ReefAPI** (`bing`) | `POST https://api.reefapi.com/bing/v1/search` | `count` | 10 | **1–50** | `results_per_query` | 1 crédit |
-| **ReefAPI** (`brave`) | `POST https://api.reefapi.com/brave/v1/search` | *(aucun)* — ni `count` ni `page` envoyés | 1 page | 1 page | — | 2 crédits |
-| **Keenable** | `POST https://api.keenable.ai/v1/search` (`/public` sans clé) | `max_results` | 10 | 50 (`MAX_RESULTS_CAP`) | `results_per_query`, ramené à 50 | gratuit (IP) ou crédits |
-| **SerpAPI** *(hors routage)* | `GET https://serpapi.com/search` | `rn` (+ `pn`, `gpc`) | 10 | **1–50** | ramené dans 1–50, puis non routé | 1 crédit |
-| **LangSearch** | `POST https://api.langsearch.com/v1/web-search` | `count` | **15** (`LANGSEARCH_COUNT`) sur la voie groupée ; `results_per_query` sur l'onglet | 50 | `langsearch_count` s'il est réglé, sinon les défauts ci-contre | gratuit, sans quota |
-| **AnySearch** | `POST https://api.anysearch.com/v1/search` | `max_results` | 10 (`DEFAULT_RESULTS`) | **10** | `results_per_query`, ramené à 10 | 1 000 recherches/jour |
+| Source                             | Verbe                                                         | Paramètre de volume                              | Défaut                                                                             | Plafond API                                         | Plafond app                                                             | Coût / quota             |
+| ---------------------------------- | ------------------------------------------------------------- | ------------------------------------------------ | ---------------------------------------------------------------------------------- | --------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------ |
+| **SearXNG** (tous les moteurs)     | `GET <instance>/search`                                       | _(aucun)_ — une page, tous les moteurs à la fois | 20 (`search(..., max_results=20)`)                                                 | la page 1 de chaque moteur (~10–20 selon le moteur) | `results_per_query` (24 / 24 / 30) ; 3 langues au plus, donc 3 requêtes | gratuit, instance locale |
+| **Decodo** (Google)                | `POST https://data.decodo.com/v1/search`                      | _(aucun)_ — `page` seulement                     | 10                                                                                 | 1 page (~10 organiques)                             | `results_per_query`, troncature sur le nombre de hits                   | 1 crédit par page        |
+| **Bright Data** (Baidu, canal `ⓑ`) | `POST https://api.brightdata.com/request` (zone)              | `num` **déprécié** — non envoyé                  | 10                                                                                 | 1 page (~10 organiques)                             | `results_per_query`                                                     | 1 requête facturée       |
+| **ReefAPI** (`bing`)               | `POST https://api.reefapi.com/bing/v1/search`                 | `count`                                          | 10                                                                                 | **1–50**                                            | `results_per_query`                                                     | 1 crédit                 |
+| **ReefAPI** (`brave`)              | `POST https://api.reefapi.com/brave/v1/search`                | _(aucun)_ — ni `count` ni `page` envoyés         | 1 page                                                                             | 1 page                                              | —                                                                       | 2 crédits                |
+| **Keenable**                       | `POST https://api.keenable.ai/v1/search` (`/public` sans clé) | `max_results`                                    | 10                                                                                 | 50 (`MAX_RESULTS_CAP`)                              | `results_per_query`, ramené à 50                                        | gratuit (IP) ou crédits  |
+| **SerpAPI** _(hors routage)_       | `GET https://serpapi.com/search`                              | `rn` (+ `pn`, `gpc`)                             | 10                                                                                 | **1–50**                                            | ramené dans 1–50, puis non routé                                        | 1 crédit                 |
+| **LangSearch**                     | `POST https://api.langsearch.com/v1/web-search`               | `count`                                          | **15** (`LANGSEARCH_COUNT`) sur la voie groupée ; `results_per_query` sur l'onglet | 50                                                  | `langsearch_count` s'il est réglé, sinon les défauts ci-contre          | gratuit, sans quota      |
+| **AnySearch**                      | `POST https://api.anysearch.com/v1/search`                    | `max_results`                                    | 10 (`DEFAULT_RESULTS`)                                                             | **10**                                              | `results_per_query`, ramené à 10                                        | 1 000 recherches/jour    |
 
 Notes :
 
@@ -77,18 +77,18 @@ Notes :
 Toutes en `GET`, sans clé obligatoire (OpenAlex et Stack Exchange acceptent une
 clé pour relever leur limite ; Semantic Scholar aussi).
 
-| API | Endpoint | Paramètre de volume | Défaut | Plafond (constante) | Demandé par l'app | Langue | Fraîcheur |
-|---|---|---|---|---|---|---|---|
-| `openalex` | `GET /works` | `per-page` | 10 | **200** | `results_per_query` | `filter=language:<code>` | `filter=from_publication_date:` |
-| `crossref` | `GET /works` | `rows` | 10 | **100** | `results_per_query` | non (index multilingue) | `filter=from-pub-date:` |
-| `hal` | `GET` Solr | `rows` | 10 | **100** | `results_per_query` | `fq=language_s:<code>` | `fq=producedDateY_i:[…]` |
-| `arxiv` | `GET` Atom | `max_results` | 10 | **100** | `results_per_query` | non (index anglophone) | `sortBy=submittedDate` |
-| `semantic scholar` | `GET /paper/search` | `limit` | 10 | **100** | `results_per_query` | non (index anglophone) | `publicationDateOrYear` |
-| `dblp` | `GET /search/publ/api` | `h` | 10 | **100** | `results_per_query` | non (index anglophone) | **non** (aucun filtre de date) |
-| `gdelt` | `GET /api/v2/doc/doc` | `maxrecords` | 10 | **250** | `results_per_query` | non (65 langues) | `timespan` |
-| `hackernews` | `GET` Algolia | `hitsPerPage` | 10 | **100** | `results_per_query` | non (index anglophone) | `numericFilters=created_at_i>…` |
-| `stackoverflow` | `GET /2.3/search/advanced` | `pagesize` | 10 | **100** | `results_per_query` | non (le `site` décide) | **non** (pas de filtre de date) |
-| `github` | `GET /search/repositories` | `per_page` | 10 | **100** | `results_per_query` | non (qualificatif, pas paramètre) | `pushed:>=…` dans `q` |
+| API                | Endpoint                   | Paramètre de volume | Défaut | Plafond (constante) | Demandé par l'app   | Langue                            | Fraîcheur                       |
+| ------------------ | -------------------------- | ------------------- | ------ | ------------------- | ------------------- | --------------------------------- | ------------------------------- |
+| `openalex`         | `GET /works`               | `per-page`          | 10     | **200**             | `results_per_query` | `filter=language:<code>`          | `filter=from_publication_date:` |
+| `crossref`         | `GET /works`               | `rows`              | 10     | **100**             | `results_per_query` | non (index multilingue)           | `filter=from-pub-date:`         |
+| `hal`              | `GET` Solr                 | `rows`              | 10     | **100**             | `results_per_query` | `fq=language_s:<code>`            | `fq=producedDateY_i:[…]`        |
+| `arxiv`            | `GET` Atom                 | `max_results`       | 10     | **100**             | `results_per_query` | non (index anglophone)            | `sortBy=submittedDate`          |
+| `semantic scholar` | `GET /paper/search`        | `limit`             | 10     | **100**             | `results_per_query` | non (index anglophone)            | `publicationDateOrYear`         |
+| `dblp`             | `GET /search/publ/api`     | `h`                 | 10     | **100**             | `results_per_query` | non (index anglophone)            | **non** (aucun filtre de date)  |
+| `gdelt`            | `GET /api/v2/doc/doc`      | `maxrecords`        | 10     | **250**             | `results_per_query` | non (65 langues)                  | `timespan`                      |
+| `hackernews`       | `GET` Algolia              | `hitsPerPage`       | 10     | **100**             | `results_per_query` | non (index anglophone)            | `numericFilters=created_at_i>…` |
+| `stackoverflow`    | `GET /2.3/search/advanced` | `pagesize`          | 10     | **100**             | `results_per_query` | non (le `site` décide)            | **non** (pas de filtre de date) |
+| `github`           | `GET /search/repositories` | `per_page`          | 10     | **100**             | `results_per_query` | non (qualificatif, pas paramètre) | `pushed:>=…` dans `q`           |
 
 Toutes reçoivent `results_per_query` (24 / 24 / 30 selon le profil, borné à
 1–100 par les réglages) ; c'est la constante de la colonne précédente qui
@@ -109,29 +109,29 @@ Le nombre de résultats demandés n'est pas le nombre d'URL lues : la
 présélection, le scraping et la fusion ont leurs propres plafonds, fixés par le
 **profil** (`config.PROFILES`).
 
-| Réglage | `fast` | `balanced` | `extended` | Bornes du réglage |
-|---|---|---|---|---|
-| `results_per_query` (par source, par ensemble) | 24 | 24 | 30 | 1–100 |
-| `max_urls` (pages lues, citables) | 8 | 8 | 10 | 1–50 |
-| `reserve_urls` (pages en réserve si une lecture échoue) | 4 | 4 | 6 | 0–20 |
-| `rag_top_k` (passages de l'index interne) | 15 | 15 | 27 | 1–100 |
-| `max_passages` (passages envoyés à sum_LLM) | 26 | 40 | 70 | 1–200 |
-| `max_passages_per_url` | 4 | 6 | 7 | 1–20 |
-| `max_tokens` (contexte de la synthèse) | 42 000 | 60 000 | 120 000 | 1 000–1 000 000 |
-| `max_keyword_sets` | 3 | 3 | 5 | 1–10 |
-| `deadline_s` | 29 | 75 | 135 | 5–600 |
+| Réglage                                                 | `fast` | `balanced` | `extended` | Bornes du réglage |
+| ------------------------------------------------------- | ------ | ---------- | ---------- | ----------------- |
+| `results_per_query` (par source, par ensemble)          | 24     | 24         | 30         | 1–100             |
+| `max_urls` (pages lues, citables)                       | 8      | 8          | 10         | 1–50              |
+| `reserve_urls` (pages en réserve si une lecture échoue) | 4      | 4          | 6          | 0–20              |
+| `rag_top_k` (passages de l'index interne)               | 15     | 15         | 27         | 1–100             |
+| `max_passages` (passages envoyés à sum_LLM)             | 26     | 40         | 70         | 1–200             |
+| `max_passages_per_url`                                  | 4      | 6          | 7          | 1–20              |
+| `max_tokens` (contexte de la synthèse)                  | 42 000 | 60 000     | 120 000    | 1 000–1 000 000   |
+| `max_keyword_sets`                                      | 3      | 3          | 5          | 1–10              |
+| `deadline_s`                                            | 29     | 75         | 135        | 5–600             |
 
 Plafonds globaux ou par domaine, réglés hors profil :
 
-| Limite | Valeur par défaut | Variable |
-|---|---|---|
-| URL retenues par domaine | **2** | `MAX_URLS_PER_DOMAIN` |
-| Passages par URL | **7** (profil : 4/6/7) | `MAX_PASSAGES_PER_URL` |
-| Passages par domaine | **10** | `MAX_PASSAGES_PER_DOMAIN` |
-| Langues de recherche par requête | **3** (`MAX_LANGUAGES`) | — (constante) |
-| Ensembles de mots-clés par requête | **10** (`MAX_KEYWORD_SETS`) | — (constante) |
-| Mots-clés par ensemble | **8** | — (schéma `WebQuery`) |
-| Longueur d'un extrait conservé | **1 000 caractères** | — (constante) ; 300 pour l'extrait de repli de Bright Data |
+| Limite                             | Valeur par défaut           | Variable                                                   |
+| ---------------------------------- | --------------------------- | ---------------------------------------------------------- |
+| URL retenues par domaine           | **2**                       | `MAX_URLS_PER_DOMAIN`                                      |
+| Passages par URL                   | **7** (profil : 4/6/7)      | `MAX_PASSAGES_PER_URL`                                     |
+| Passages par domaine               | **10**                      | `MAX_PASSAGES_PER_DOMAIN`                                  |
+| Langues de recherche par requête   | **3** (`MAX_LANGUAGES`)     | — (constante)                                              |
+| Ensembles de mots-clés par requête | **10** (`MAX_KEYWORD_SETS`) | — (constante)                                              |
+| Mots-clés par ensemble             | **8**                       | — (schéma `WebQuery`)                                      |
+| Longueur d'un extrait conservé     | **1 000 caractères**        | — (constante) ; 300 pour l'extrait de repli de Bright Data |
 
 ---
 

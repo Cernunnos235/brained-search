@@ -25,9 +25,10 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Callable, Optional
+from typing import Optional
 
 from .categories import SEARCH_CATEGORIES, WebQuery
+from .config import LLMCallable
 from .llm2 import call_llm, today_iso
 from .models import Claim, Contradiction, Passage
 
@@ -223,7 +224,7 @@ def build_passages_block(passages: list[Passage]) -> str:
 
 
 async def synthesize(
-    llm1: Callable[[str], str],
+    llm1: LLMCallable,
     brief: str,
     passages: list[Passage],
     *,

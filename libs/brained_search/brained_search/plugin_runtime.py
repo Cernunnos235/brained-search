@@ -33,7 +33,7 @@ import inspect
 import json
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
 from .config import resolve_profile
 
@@ -102,6 +102,11 @@ PLUGIN_MAX_DATA_CHARS = MAX_TEST_DATA_CHARS
 #: fourni » (appel direct hors ``_retrieve``) — le chemin charge alors les
 #: plugins lui-même. ``None`` veut dire « aucun plugin » et n'exécute rien.
 PLUGINS_UNSET: Any = object()
+
+
+async def _await_any(value: Awaitable[Any]) -> Any:
+    """Attend un awaitable quelconque : ``asyncio.run`` exige une coroutine."""
+    return await value
 
 
 def plugin_error_text(exc: BaseException) -> str:
@@ -270,7 +275,7 @@ class PluginRuntime:
         """Exécute un plugin ``blocking=True`` dans son propre fil et sa boucle."""
         result = plugin.search(ctx)
         if inspect.isawaitable(result):
-            return asyncio.run(result)
+            return asyncio.run(_await_any(result))
         return result
 
     @staticmethod

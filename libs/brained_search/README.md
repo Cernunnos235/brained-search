@@ -213,13 +213,13 @@ MCP (port 8765) reçoit toujours des mots-clés explicites de ses clients.
 
 ## Fournisseurs et plugins : deux mécanismes distincts
 
-| | **fournisseur de recherche** | **plugin de pipeline** |
-| --- | --- | --- |
-| module | `provider_plugins.py` (entry points `brained_search.providers`) | `search_plugins/` (dossier versionné) |
-| rend | des résultats web, comme SearXNG ou LangSearch | une étape : `hits` (`llm2`, `scraper`), `passages`/`documents` (`llm1`), `data` (`output`) |
-| installé par | `pip install` d'un paquet | copie / import ZIP / création sous la racine des plugins |
-| activé par | son nom dans la liste d'une catégorie | `enabled = true` **et** présence dans l'allowlist |
-| cycle de vie | paquet, monté à la recherche | dossier + snapshots `versions/vNNNN` |
+|              | **fournisseur de recherche**                                    | **plugin de pipeline**                                                                     |
+| ------------ | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| module       | `provider_plugins.py` (entry points `brained_search.providers`) | `search_plugins/` (dossier versionné)                                                      |
+| rend         | des résultats web, comme SearXNG ou LangSearch                  | une étape : `hits` (`llm2`, `scraper`), `passages`/`documents` (`llm1`), `data` (`output`) |
+| installé par | `pip install` d'un paquet                                       | copie / import ZIP / création sous la racine des plugins                                   |
+| activé par   | son nom dans la liste d'une catégorie                           | `enabled = true` **et** présence dans l'allowlist                                          |
+| cycle de vie | paquet, monté à la recherche                                    | dossier + snapshots `versions/vNNNN`                                                       |
 
 Les deux ne se remplacent pas et ne sont pas fusionnés : un fournisseur répond
 à la place de SearXNG, un plugin **ajoute une étape** au pipeline.

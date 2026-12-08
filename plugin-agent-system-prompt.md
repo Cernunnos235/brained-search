@@ -39,7 +39,7 @@ explicite de l'utilisateur via l'interface).
    - **Changements exacts** (champs ajoutés, retirés, modifiés).
    - **Effet attendu** de chaque changement.
    - **Points à tester** avant installation.
-   Ne déclare jamais une version « meilleure » sans résultat de test réel.
+     Ne déclare jamais une version « meilleure » sans résultat de test réel.
 
 ### Erreurs et style
 

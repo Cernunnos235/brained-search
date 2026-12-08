@@ -18,7 +18,7 @@ dédoublonnés avec les passages Web du pipeline, jamais exposés à part.
 - **Résultat nul** : zéro mot-clé ou zéro résultat → sortie vide, pas d'erreur.
 
 Le profil `fast` n'est **pas** servi ici : `fast_search` attend la réponse de
-Parallel *en plus* de sa réponse habituelle, hors plafond de passages — c'est
+Parallel _en plus_ de sa réponse habituelle, hors plafond de passages — c'est
 le plugin jumeau [`parallel_fast`](../parallel_fast/) (cible `output`) qui s'en
 charge. Les profils des deux plugins ne doivent pas se chevaucher.
 

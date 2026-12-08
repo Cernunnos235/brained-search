@@ -10,8 +10,7 @@ soumis au plafond de passages ni au reranking.
 - **Entrées** : le brief (objectif) et les ensembles de mots-clés de la
   recherche ; un seul appel par recherche, une requête par ensemble (3 à 6
   mots).
-- **Sortie** : un bloc `data` `{title, summary, items: [{title, url, date,
-  text}]}` (dédoublonné par URL et extrait), à présenter à côté des passages.
+- **Sortie** : un bloc `data` `{title, summary, items: [{title, url, date, text}]}` (dédoublonné par URL et extrait), à présenter à côté des passages.
 - **Erreurs** (limite de débit 429, délai, erreur MCP, réponse mal formée) :
   une entrée `partial_errors` (stage `plugin:parallel_fast`), aucune relance,
   la recherche continue.

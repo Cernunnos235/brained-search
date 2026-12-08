@@ -194,7 +194,7 @@ def test_activation_adds_to_the_list_and_enables_the_plugin(tab, monkeypatch):
 
 
 def test_activation_falls_back_to_allowlist_and_enabled(tab, monkeypatch):
-    calls = []
+    calls: list[tuple[object, ...]] = []
 
     def unavailable(payload):
         raise plugin_api.PluginApiUnavailable("apply_plugin_settings")
@@ -388,7 +388,7 @@ def test_test_plugin_shows_bounded_output_and_keeps_activation_state(tab, monkey
 
 
 def test_snapshot_activate_and_restore_call_the_agreed_api(tab, monkeypatch):
-    calls = []
+    calls: list[tuple[object, ...]] = []
 
     def _create_snapshot(root, name):
         calls.append(("snapshot", name))

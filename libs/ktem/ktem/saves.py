@@ -601,7 +601,8 @@ def dump_llms() -> list:
 
     rows = []
     with Session(engine) as session:
-        for (item,) in session.execute(select(LLMTable)):
+        items: list[LLMTable] = list(session.scalars(select(LLMTable)))
+        for item in items:
             rows.append(
                 {
                     "name": item.name,
@@ -622,7 +623,8 @@ def dump_embeddings() -> list:
 
     rows = []
     with Session(engine) as session:
-        for (item,) in session.execute(select(EmbeddingTable)):
+        items: list[EmbeddingTable] = list(session.scalars(select(EmbeddingTable)))
+        for item in items:
             rows.append(
                 {
                     "name": item.name,
@@ -641,7 +643,8 @@ def dump_rerankings() -> list:
 
     rows = []
     with Session(engine) as session:
-        for (item,) in session.execute(select(RerankingTable)):
+        items: list[RerankingTable] = list(session.scalars(select(RerankingTable)))
+        for item in items:
             rows.append(
                 {
                     "name": item.name,
@@ -660,7 +663,8 @@ def dump_indices() -> list:
 
     rows = []
     with Session(engine) as session:
-        for (item,) in session.execute(select(Index)):
+        items: list[Index] = list(session.scalars(select(Index)))
+        for item in items:
             rows.append(
                 {
                     "id": item.id,
@@ -711,7 +715,8 @@ def dump_mcp_servers() -> list:
 
     rows = []
     with Session(engine) as session:
-        for (item,) in session.execute(select(MCPTable)):
+        items: list[MCPTable] = list(session.scalars(select(MCPTable)))
+        for item in items:
             rows.append({"name": item.name, "config": mask_secrets(item.config)})
     return rows
 
@@ -734,7 +739,8 @@ def dump_conversations(user_id) -> list:
             .where(Conversation.user == user_id)
             .order_by(Conversation.date_created.desc())  # type: ignore
         )
-        for (item,) in session.execute(statement):
+        items: list[Conversation] = list(session.scalars(statement))
+        for item in items:
             rows.append(
                 {
                     "id": item.id,

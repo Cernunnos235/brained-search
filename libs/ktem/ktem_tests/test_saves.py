@@ -219,9 +219,7 @@ def test_save_item_masks_secrets(saves_directory):
         metadata={"jina_api_key": "jina-secret", "objective": "mesurer"},
     )
 
-    text = (saves_directory / "optimization" / "run-1.json").read_text(
-        encoding="utf-8"
-    )
+    text = (saves_directory / "optimization" / "run-1.json").read_text(encoding="utf-8")
     assert "sk-secret" not in text and "jina-secret" not in text and "abc" not in text
     envelope = saves.load_item("optimization", "run-1")
     assert envelope["payload"]["api_key"] == saves.MASK

@@ -145,7 +145,9 @@ def test_navigation_stops_at_both_ends_without_wrapping(isolated_dirs):
     message, indicator, index, *updates = BrainedSearchPage._previous_preset(page, 0)
     assert "Début de la liste" in message
     assert (indicator, index) == ("1/2 – second", 0)
-    assert all(update == gr.update() for update in updates), "le formulaire n'est pas touché"
+    assert all(
+        update == gr.update() for update in updates
+    ), "le formulaire n'est pas touché"
 
     message, indicator, index, *updates = BrainedSearchPage._next_preset(page, 1)
     assert "Fin de la liste" in message
@@ -183,7 +185,9 @@ def test_selecting_a_preset_fills_the_form_and_skips_masked_secrets(isolated_dir
     page = _page()
     _save(page, "preset", deadline=42.0, max_urls=7)
 
-    message, indicator, index, *updates = BrainedSearchPage._select_preset(page, "preset")
+    message, indicator, index, *updates = BrainedSearchPage._select_preset(
+        page, "preset"
+    )
 
     by_name = dict(zip(SAVE_FIELD_COMPONENTS, updates))
     assert by_name["deadline"]["value"] == 42.0

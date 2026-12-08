@@ -22,12 +22,12 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import date
-from typing import Callable, Optional
+from typing import Awaitable, Callable, Optional, cast
 from urllib.parse import urlsplit
 
 from .cascade import LLM_POOL, LLMCascade, is_async_callable
 from .categories import has_cjk
-from .config import DEFAULT_LLM_ATTEMPT_TIMEOUT_S
+from .config import DEFAULT_LLM_ATTEMPT_TIMEOUT_S, LLMCallable
 from .fusion import bm25_scores, freshness_bonus
 from .providers.base import SearchHit, normalize_url
 
@@ -45,7 +45,7 @@ def today_iso() -> str:
 
 
 async def call_llm(
-    llm: Optional[Callable[[str], str]],
+    llm: Optional[LLMCallable],
     prompt: str,
     timeout_s: float = DEFAULT_LLM_ATTEMPT_TIMEOUT_S,
     attempt_timeout_s: Optional[float] = None,
@@ -71,9 +71,11 @@ async def call_llm(
             llm(prompt, attempt_timeout_s=attempt_timeout_s), timeout=timeout_s
         )
     if is_async_callable(llm):
-        return await asyncio.wait_for(llm(prompt), timeout=timeout_s)
+        async_llm = cast(Callable[[str], Awaitable[str]], llm)
+        return await asyncio.wait_for(async_llm(prompt), timeout=timeout_s)
     loop = asyncio.get_running_loop()
-    future = loop.run_in_executor(LLM_POOL, llm, prompt)
+    sync_llm = cast(Callable[[str], str], llm)
+    future = loop.run_in_executor(LLM_POOL, sync_llm, prompt)
     return await asyncio.wait_for(future, timeout=timeout_s)
 
 
@@ -619,14 +621,14 @@ def reconcile_urls(
     pas, et le type est déduit de l'URL s'il manque.
     """
     by_key: dict[str, SearchHit] = {}
-    for hit in hits:
-        for key in _url_keys(hit.url):
-            by_key.setdefault(key, hit)
+    for known in hits:
+        for key in _url_keys(known.url):
+            by_key.setdefault(key, known)
     kept: list[dict] = []
     dropped: list[dict] = []
     seen: set[str] = set()
     for item in selected:
-        hit = None
+        hit: Optional[SearchHit] = None
         for key in _url_keys(item.get("url", "")):
             hit = by_key.get(key)
             if hit is not None:
@@ -684,7 +686,7 @@ def fit_hits_to_budget(
 
 
 async def select_urls(
-    llm2: Optional[Callable[[str], str]],
+    llm2: Optional[LLMCallable],
     brief: str,
     hits: list[SearchHit],
     k: int,
@@ -843,7 +845,7 @@ def clean_variant(variant: str) -> str:
 
 
 async def expand_queries(
-    llm2: Optional[Callable[[str], str]],
+    llm2: Optional[LLMCallable],
     brief: str,
     queries: list[str],
     max_variants: int,
@@ -912,7 +914,7 @@ GAP_QUERIES_PROMPT = (
 
 
 async def queries_for_gaps(
-    llm2: Optional[Callable[[str], str]],
+    llm2: Optional[LLMCallable],
     brief: str,
     missing: list[str],
     max_queries: int = 3,
@@ -990,7 +992,7 @@ CHINESE_QUERY_PROMPT = (
 
 
 async def chinese_keywords(
-    llm2: Optional[Callable[[str], str]],
+    llm2: Optional[LLMCallable],
     brief: str,
     queries: list[str],
     max_queries: int = 3,

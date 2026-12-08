@@ -39,11 +39,7 @@ def cell(category: str, lang: str) -> str:
 
 
 # ---- Tableau principal : catégories (lignes) × langues (colonnes)
-header = (
-    "| Catégorie | "
-    + " | ".join(f"{LABELS[l]} `{l}`" for l in LANGS)
-    + " |"
-)
+header = "| Catégorie | " + " | ".join(f"{LABELS[c]} `{c}`" for c in LANGS) + " |"
 sep = "|---|" + "---|" * len(LANGS)
 lines = [header, sep]
 for cat in C.SEARCH_CATEGORIES:
@@ -62,36 +58,32 @@ print(
     " Moteurs natifs | SERP à quota (1ᵉʳ ensemble) |"
 )
 print("|---|---|---|---|---|---|")
-for lang in R.LANGUAGES:
-    native = ", ".join(f"`{n}`" for n in lang.native) or "—"
-    serp = (
+for language in R.LANGUAGES:
+    native = ", ".join(f"`{n}`" for n in language.native) or "—"
+    serp_engine = (
         "`brightdata` → Baidu (catégories ⓑ)"
-        if lang.code == "zh"
+        if language.code == "zh"
         else "`decodo` → Google"
     )
     print(
-        f"| {lang.label} | `{lang.code}` | `{lang.country}` | `{lang.locale}` |"
-        f" {native} | {serp} |"
+        f"| {language.label} | `{language.code}` | `{language.country}` |"
+        f" `{language.locale}` | {native} | {serp_engine} |"
     )
 print()
 
 # ---- API × langue (même calcul que scripts/routing_matrix.py)
 print("### APIS")
-print("| API | " + " | ".join(LABELS[l] for l in LANGS) + " |")
+print("| API | " + " | ".join(LABELS[c] for c in LANGS) + " |")
 print("|---|" + "---|" * len(LANGS))
 rows = []
 rows.append(
-    "| pays du SERP (`gl`) | "
-    + " | ".join(f"`{COUNTRIES[l]}`" for l in LANGS)
-    + " |"
+    "| pays du SERP (`gl`) | " + " | ".join(f"`{COUNTRIES[c]}`" for c in LANGS) + " |"
 )
+rows.append("| langue du SERP (`hl`) | " + " | ".join(f"`{c}`" for c in LANGS) + " |")
+serp_engines = ["Baidu" if c == "zh" else "Google" for c in LANGS]
+rows.append("| SERP à quota | " + " | ".join(serp_engines) + " |")
 rows.append(
-    "| langue du SERP (`hl`) | " + " | ".join(f"`{l}`" for l in LANGS) + " |"
-)
-serp = ["Baidu" if l == "zh" else "Google" for l in LANGS]
-rows.append("| SERP à quota | " + " | ".join(serp) + " |")
-rows.append(
-    "| LangSearch | " + " | ".join("—" if l == "zh" else "oui" for l in LANGS) + " |"
+    "| LangSearch | " + " | ".join("—" if c == "zh" else "oui" for c in LANGS) + " |"
 )
 for name in C.API_ENGINES:
     vals = []
@@ -114,8 +106,10 @@ for cat in C.SEARCH_CATEGORIES:
     tag = C.ANYSEARCH_CATEGORY_TAGS.get(cat, "")
     params = C.ANYSEARCH_CATEGORY_PARAMS.get(cat, {})
     p = (
-        ", ".join(f"`{k}` = requête" if not v.strip() else f"`{k}`=`{v}`"
-                   for k, v in params.items())
+        ", ".join(
+            f"`{k}` = requête" if not v.strip() else f"`{k}`=`{v}`"
+            for k, v in params.items()
+        )
         or "—"
     )
     tag_cell = f"`{tag}`" if tag else "— (index général)"

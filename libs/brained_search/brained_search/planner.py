@@ -29,8 +29,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
-from typing import Callable, Optional
+from typing import Optional
 
+from .config import LLMCallable
 from .llm2 import _parse_payload, call_llm
 from .models import MAX_LANGUAGES, MAX_TERMS_PER_SET
 
@@ -270,7 +271,7 @@ def parse_plan(raw: str, *, max_queries: int = MAX_QUERIES) -> Optional[Research
 
 
 async def plan_research(
-    llm2: Optional[Callable[[str], str]],
+    llm2: Optional[LLMCallable],
     brief: str,
     *,
     timeout_s: float = 45.0,

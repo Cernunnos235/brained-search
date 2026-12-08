@@ -30,14 +30,14 @@ Trois principes valent pour toutes les fonctions :
 Le dépôt a deux sortes d'extensions tierces. Elles ne se chargent pas au même
 moment, ne s'activent pas de la même façon et **ne se remplacent pas** :
 
-| | **fournisseur de recherche** | **plugin de pipeline** |
-| --- | --- | --- |
-| module | `brained_search.provider_plugins` | `brained_search.search_plugins` |
-| paquetage | paquet Python installé, groupe d'entry points `brained_search.providers` | dossier sous la racine des plugins (`plugin.py` + `manifest.json` + `config.toml`) |
-| ce qu'il rend | des résultats web (comme SearXNG) | une étape du pipeline : `hits` (`llm2`, `scraper`), `passages`/`documents` (`llm1`), `data` (`output`) |
-| où on le règle | `Resources → Categories` (un fournisseur par catégorie d'application) | `Resources → Plugins` (installer, activer, autoriser) |
-| cycle de vie | installé avec `pip`, chargé à la recherche, **pas** de versionnement sur disque | installé/copié dans un dossier, versionné en snapshots `versions/vNNNN`, activé par `config.toml` + allowlist |
-| désactivation | retirer le nom de la liste de la catégorie | `enabled = false` **et/ou** retirer de `BRAINED_PIPELINE_PLUGINS` |
+|                | **fournisseur de recherche**                                                    | **plugin de pipeline**                                                                                        |
+| -------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| module         | `brained_search.provider_plugins`                                               | `brained_search.search_plugins`                                                                               |
+| paquetage      | paquet Python installé, groupe d'entry points `brained_search.providers`        | dossier sous la racine des plugins (`plugin.py` + `manifest.json` + `config.toml`)                            |
+| ce qu'il rend  | des résultats web (comme SearXNG)                                               | une étape du pipeline : `hits` (`llm2`, `scraper`), `passages`/`documents` (`llm1`), `data` (`output`)        |
+| où on le règle | `Resources → Categories` (un fournisseur par catégorie d'application)           | `Resources → Plugins` (installer, activer, autoriser)                                                         |
+| cycle de vie   | installé avec `pip`, chargé à la recherche, **pas** de versionnement sur disque | installé/copié dans un dossier, versionné en snapshots `versions/vNNNN`, activé par `config.toml` + allowlist |
+| désactivation  | retirer le nom de la liste de la catégorie                                      | `enabled = false` **et/ou** retirer de `BRAINED_PIPELINE_PLUGINS`                                             |
 
 D'où les noms employés partout (documentation et interface) :
 **« fournisseurs de recherche »** pour les entry points, **« plugins de

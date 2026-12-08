@@ -481,6 +481,11 @@ class LLMFallback(BaseModel):
     model: str = Field("", description="Nom précis du modèle de repli")
 
 
+def _default_sources() -> list[Literal["rag", "web"]]:
+    """Sections interrogées par défaut : documents internes puis Web."""
+    return ["rag", "web"]
+
+
 class SearchRequest(BaseModel):
     """Demande de recherche unifiée."""
 
@@ -509,7 +514,7 @@ class SearchRequest(BaseModel):
         default_factory=list,
         description="Collections documentaires (index) autorisées ; vide = toutes",
     )
-    sources: list[Literal["rag", "web"]] = Field(default_factory=lambda: ["rag", "web"])
+    sources: list[Literal["rag", "web"]] = Field(default_factory=_default_sources)
     # clé de ``config.PROFILES``, ou nom de l'outil MCP équivalent (cf.
     # ``config.PROFILE_TOOLS``) : l'interface envoie le nom de l'outil. Le
     # profil ``extended`` s'appelait ``deep`` puis ``long`` : les anciens noms
