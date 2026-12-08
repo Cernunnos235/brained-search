@@ -112,20 +112,25 @@ FALLBACK_MODELS = {
 FALLBACK_PROVIDERS = ("openrouter", "llmgateway", "ollama", "openai")
 
 
-def _cascade(chain: list[tuple[str, object]]):
+def _cascade(chain: list[tuple[str, object]], generation: Optional[dict] = None):
     """Cascade des modèles de ``chain``, essayés dans l'ordre, ou None.
 
     Chaque tentative est plafonnée par ``BRAINED_LLM_ATTEMPT_TIMEOUT_S`` (15 s) :
     un modèle lent ne consomme pas la part des suivants. L'enveloppe de l'appel,
     elle, s'allonge d'un pas par repli disponible — c'est l'orchestrateur qui la
     calcule (``_llm_budget``), la cascade lui annonçant son nombre de tentatives.
+
+    ``generation`` (preset de sel_LLM : niveau de raisonnement, plafond de
+    sortie) est passé **à chaque** modèle de la chaîne : un repli doit recevoir
+    les mêmes réglages que le modèle demandé, sinon le repli répondait avec
+    d'autres paramètres que ceux du preset.
     """
     if not chain:
         return None
 
     def _step(llm):
         def _call(prompt: str) -> str:
-            return llm(prompt).text
+            return llm(prompt, **(generation or {})).text
 
         return _call
 
@@ -223,7 +228,12 @@ def _resolve_pool_llm(name: Optional[str]):
     return None
 
 
-def _llm_callable(name: Optional[str] = None, role: str = "llm1", fallbacks=None):
+def _llm_callable(
+    name: Optional[str] = None,
+    role: str = "llm1",
+    fallbacks=None,
+    sel=None,
+):
     """Wrappe un LLM ktem en **cascade asynchrone** ``prompt: str -> str``.
 
     Le retour est une :class:`~brained_search.cascade.LLMCascade` : elle essaie
@@ -239,9 +249,14 @@ def _llm_callable(name: Optional[str] = None, role: str = "llm1", fallbacks=None
     fournisseur (404 « model unavailable ») ou saturé (429) reste dans le pool,
     et sans ce dernier étage la synthèse rendait une réponse vide alors que des
     modèles valides étaient configurés. Les doublons de modèle sont écartés.
+
+    ``sel`` porte les réglages d'appel du preset sel_LLM (niveau de
+    raisonnement, plafond de tokens de sortie) : ils sont passés à chaque appel,
+    donc aussi aux replis. Vides, rien n'est ajouté à l'appel du modèle.
     """
     from ktem.llms.manager import llms
 
+    generation = sel.generation_kwargs() if sel is not None else None
     chain: list[tuple[str, object]] = []
     seen_models: set[str] = set()
 
@@ -294,7 +309,9 @@ def _llm_callable(name: Optional[str] = None, role: str = "llm1", fallbacks=None
 
     if len(chain) > 1:
         logger.info("chaîne %s : %s", role, " -> ".join(label for label, _ in chain))
-    return _cascade(chain)
+    elif generation:
+        logger.info("chaîne %s : %s %s", role, chain[0][0], generation)
+    return _cascade(chain, generation)
 
 
 class KtemRAGBackend:

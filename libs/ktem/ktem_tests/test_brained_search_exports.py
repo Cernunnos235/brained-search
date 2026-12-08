@@ -15,6 +15,7 @@ import gradio as gr
 import pytest
 from brained_search.models import SearchOptions, SearchRequest, SearchResult, Trace
 from ktem.pages import brained_search as page
+from ktem.sel_llm_presets import default_presets
 
 
 def test_exports_are_written_under_gradio_temp_dir(tmp_path, monkeypatch):
@@ -154,6 +155,7 @@ def failing_orchestrator(monkeypatch):
 def test_run_shows_the_error_and_the_partial_trace(failing_orchestrator):
     page_obj = object.__new__(page.BrainedSearchPage)
     page_obj._app = object()
+    page_obj.sel_llm_presets = default_presets()
 
     outputs = asyncio.run(page.BrainedSearchPage._run(page_obj, **_run_kwargs()))
 
@@ -167,6 +169,7 @@ def test_error_paths_clear_the_answer_and_the_plugin_block(failing_orchestrator)
     """Un chemin d'erreur remet la réponse à ``""`` et purge le bloc plugin."""
     page_obj = object.__new__(page.BrainedSearchPage)
     page_obj._app = object()
+    page_obj.sel_llm_presets = default_presets()
 
     # brief trop court : retour immédiat, sans orchestrateur
     short = asyncio.run(
@@ -218,6 +221,7 @@ def test_run_appends_the_plugin_block(monkeypatch, tmp_path):
 
     page_obj = object.__new__(page.BrainedSearchPage)
     page_obj._app = object()
+    page_obj.sel_llm_presets = default_presets()
     outputs = asyncio.run(page.BrainedSearchPage._run(page_obj, **_run_kwargs()))
 
     # une sortie de plus par recherche : les index des champs du plan ne bougent

@@ -14,6 +14,11 @@ Organisation de la colonne de saisie :
   écrit le plan dans les champs pour le relire et le corriger. Les recherches
   venues du serveur MCP (port 8765) ne passent pas par ce plan ;
 - choix de sum_LLM et de sel_LLM directement dans l'onglet ;
+- **preset de sel_LLM** : le menu ne choisit qu'un nom ; la taille du modèle
+  (``little``/``medium``), les instructions ajoutées devant le prompt de
+  présélection, le niveau de raisonnement et les plafonds de tokens d'entrée et
+  de sortie se règlent dans ``saves/sel_LLM/presets.json`` (voir
+  ``ktem.sel_llm_presets``), pas dans l'interface ;
 - replis des LLM (2 par rôle) : fournisseur (openrouter, llmgateway, ollama,
   openai) + nom précis du modèle, essayés dans l'ordre en cas d'échec ;
 - options avancées : « Limites & budget », « Sources Web & scraping »,
@@ -74,6 +79,13 @@ from ktem.saves import (
     resolve_save_path,
     save_item,
     write_save,
+)
+from ktem.sel_llm_presets import (
+    get_preset,
+    load_presets,
+    preset_choices,
+    presets_path,
+    settings_of,
 )
 from ktem.utils import plugins as plugins_api
 from ktem.utils.plugin_results import plugin_results_html
@@ -150,7 +162,7 @@ SAVE_FIELD_COMPONENTS = (
     "collections",
     "llm1",
     "llm2",
-    "llm2_size",
+    "llm2_preset",
     "llm1_fb1_provider",
     "llm1_fb1_model",
     "llm1_fb2_provider",
@@ -540,21 +552,29 @@ class BrainedSearchPage(BasePage):
                             "automatic OpenRouter fallbacks."
                         ),
                     )
-                self.llm2_size = gr.Radio(
-                    label="sel_LLM size (candidates it ranks, general-plan caps)",
-                    choices=[
-                        ("little LLM — 4 × k candidates", "little"),
-                        ("medium LLM — 7 × k candidates", "medium"),
-                    ],
-                    value="little",
+                # Preset de sel_LLM : le menu ne choisit qu'un nom, tout le
+                # reste (taille, prompt, raisonnement, tokens) se règle dans
+                # le fichier — un preset décrit le modèle, pas la recherche.
+                presets, preset_default, preset_problems = load_presets()
+                self.sel_llm_presets = presets
+                self.sel_llm_preset_default = preset_default
+                self.llm2_preset = gr.Dropdown(
+                    label="sel_LLM preset",
+                    choices=preset_choices(
+                        self.sel_llm_presets, self.sel_llm_preset_default
+                    ),
+                    value=self.sel_llm_preset_default,
                     info=(
-                        "k = scraped URLs + reserve. A little model keeps the "
-                        "preselection prompt short (4 × k candidates); a medium "
-                        "model ranks a wider pool (7 × k). A medium model also "
-                        "raises the per-source caps of the MCP tools' general "
-                        "plan by half (15 → 23 results, and so on)."
+                        "Size (little / medium: candidates it ranks and "
+                        "general-plan caps), system prompt, reasoning level and "
+                        f"max input/output tokens come from `{presets_path()}` "
+                        "— edit that file, not this menu."
                     ),
                 )
+                self.llm2_preset_summary = gr.Markdown(
+                    self._preset_summary(self.sel_llm_preset_default, preset_problems)
+                )
+                self.btn_preset_reload = gr.Button("Reload presets", size="sm")
                 with gr.Accordion(
                     "LLM fallbacks (used when the chosen model fails)",
                     open=False,
@@ -1468,6 +1488,38 @@ class BrainedSearchPage(BasePage):
         except Exception:
             return []
 
+    def _preset_summary(self, name, problems=None) -> str:
+        """Résumé du preset sélectionné et état du fichier.
+
+        Le menu ne montre qu'un nom : cette ligne dit ce que le preset change
+        réellement (taille, prompt, raisonnement, plafonds) et signale un
+        fichier incomplet, pour qu'une faute de frappe dans le JSON se voie.
+        """
+        preset = get_preset(self.sel_llm_presets, name)
+        lines = [f"**{preset.title}** — {preset.summary()}"]
+        if preset.system_prompt:
+            lines.append(f"> {preset.system_prompt}")
+        if problems:
+            lines.append("⚠️ " + " · ".join(problems) + f" — check `{presets_path()}`.")
+        return "\n\n".join(lines)
+
+    def _preset_update(self, current):
+        """Relit le fichier des presets : le menu et le résumé suivent le disque.
+
+        Éditer le fichier ne suffit pas toujours (la page est construite une
+        fois) : ce bouton évite de redémarrer l'application. Le preset courant
+        est gardé s'il existe encore, sinon le défaut du fichier s'applique.
+        """
+        self.sel_llm_presets, default, problems = load_presets()
+        names = [preset.name for preset in self.sel_llm_presets]
+        chosen = current if current in names else default
+        return (
+            gr.update(
+                choices=preset_choices(self.sel_llm_presets, chosen), value=chosen
+            ),
+            self._preset_summary(chosen, problems),
+        )
+
     async def _load_categories(self):
         """Choix de catégories réellement proposés par l'instance SearXNG.
 
@@ -2168,11 +2220,22 @@ class BrainedSearchPage(BasePage):
             inputs=[self.lang],
             outputs=[self.lang],
         )
+        self.llm2_preset.change(
+            self._preset_summary,
+            inputs=[self.llm2_preset],
+            outputs=[self.llm2_preset_summary],
+        )
+        self.btn_preset_reload.click(
+            self._preset_update,
+            inputs=[self.llm2_preset],
+            outputs=[self.llm2_preset, self.llm2_preset_summary],
+        )
         self.plan_btn.click(
             self._plan_preview,
             inputs=[
                 self.brief,
                 self.llm2,
+                self.llm2_preset,
                 self.llm2_fb1_provider,
                 self.llm2_fb1_model,
                 self.llm2_fb2_provider,
@@ -2198,7 +2261,7 @@ class BrainedSearchPage(BasePage):
                 self.collections,
                 self.llm1,
                 self.llm2,
-                self.llm2_size,
+                self.llm2_preset,
                 self.llm1_fb1_provider,
                 self.llm1_fb1_model,
                 self.llm1_fb2_provider,
@@ -2581,6 +2644,7 @@ class BrainedSearchPage(BasePage):
         self,
         brief,
         llm2_name,
+        llm2_preset,
         llm2_fb1_provider,
         llm2_fb1_model,
         llm2_fb2_provider,
@@ -2613,6 +2677,9 @@ class BrainedSearchPage(BasePage):
                     (llm2_fb1_provider, llm2_fb1_model),
                     (llm2_fb2_provider, llm2_fb2_model),
                 ),
+                # preset choisi : même niveau de raisonnement et même plafond
+                # de sortie que la présélection qui suivra
+                settings_of(get_preset(self.sel_llm_presets, llm2_preset)),
             ),
             brief,
             timeout_s=float(orchestrator.config.plan_timeout_s),
@@ -2635,7 +2702,7 @@ class BrainedSearchPage(BasePage):
         collections,
         llm1_name,
         llm2_name,
-        llm2_size,
+        llm2_preset,
         llm1_fb1_provider,
         llm1_fb1_model,
         llm1_fb2_provider,
@@ -2741,6 +2808,11 @@ class BrainedSearchPage(BasePage):
         llm2_fallbacks = _fallback_specs(
             (llm2_fb1_provider, llm2_fb1_model), (llm2_fb2_provider, llm2_fb2_model)
         )
+        # preset de sel_LLM : le menu ne porte qu'un nom, le fichier porte la
+        # taille du modèle, les instructions ajoutées devant le prompt de
+        # présélection, le niveau de raisonnement et les plafonds de tokens
+        sel_preset = get_preset(self.sel_llm_presets, llm2_preset)
+        sel_settings = settings_of(sel_preset)
 
         progress(0.05, desc="Preparing the orchestrator...")
         try:
@@ -2830,7 +2902,9 @@ class BrainedSearchPage(BasePage):
         if auto_plan:
             progress(0.1, desc="sel_LLM is planning the search from the brief...")
             plan, plan_error = await plan_research(
-                orchestrator.resolve_llm2(llm2_name or None, llm2_fallbacks),
+                orchestrator.resolve_llm2(
+                    llm2_name or None, llm2_fallbacks, sel_settings
+                ),
                 brief,
                 # budget propre au plan (BRAINED_PLAN_TIMEOUT_S, 45 s) : le
                 # curseur « sel_LLM timeout » borne l'usage *pendant* la recherche
@@ -2888,7 +2962,14 @@ class BrainedSearchPage(BasePage):
                 strict_citations=bool(strict),
                 respect_robots=bool(robots),
                 use_llm2=bool(use_llm2),
-                llm2_size=llm2_size or None,
+                # preset de sel_LLM (fichier saves/sel_LLM/presets.json) : la
+                # taille du modèle et ses réglages d'appel voyagent avec la
+                # requête, comme les autres curseurs de l'onglet
+                llm2_size=sel_preset.size,
+                llm2_system_prompt=sel_preset.system_prompt or None,
+                llm2_reasoning=sel_preset.normalized_reasoning or None,
+                llm2_max_input_tokens=sel_preset.max_input_tokens,
+                llm2_max_output_tokens=sel_preset.max_output_tokens,
                 results_per_query=int(results_per_query),
                 query_variants=int(query_variants),
                 rag_top_k=int(rag_top_k),

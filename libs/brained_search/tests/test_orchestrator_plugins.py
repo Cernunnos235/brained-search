@@ -356,6 +356,106 @@ class Llm2SizeTests(_Base):
         self.assertEqual(await self._prompt_candidates(None), 4 * 12)
 
 
+class SelLLMPresetTests(_Base):
+    """Le preset de sel_LLM atteint le prompt réellement envoyé au modèle.
+
+    Chaîne complète : ``SearchOptions`` (taille, prompt système, plafond
+    d'entrée) -> ``_run_web`` -> prompt de présélection.
+    """
+
+    async def _prompt(self, **option_kwargs) -> str:
+        prompts: list[str] = []
+
+        def llm2(prompt: str) -> str:
+            prompts.append(prompt)
+            return json.dumps({"selected": [], "rejected": []})
+
+        provider = _HitsProvider(
+            _hits(*[f"https://site{index}.example/page" for index in range(100)])
+        )
+        config = BrainedSearchConfig(
+            search_provider=provider,
+            llm1=None,
+            llm2=llm2,
+            rag_backend=None,
+            langsearch_enabled=False,
+        )
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
+        orchestrator.plugin_loader = _loader()
+        request = self._request(
+            options=SearchOptions(
+                lang=["en"],
+                use_llm2=True,
+                use_cache=False,
+                use_jina_fallback=False,
+                deadline_s=20,
+                **option_kwargs,
+            )
+        )
+        settings = self._settings(orchestrator, request)
+        trace = Trace(queries=[])
+        with self._offline(orchestrator), mock.patch.object(
+            bs_orch, "scrape_urls", new=mock.AsyncMock(return_value=([], []))
+        ):
+            await orchestrator._run_web(request, settings, trace, lambda: 20.0)
+        return prompts[0]
+
+    async def test_system_prompt_is_prepended(self):
+        prompt = await self._prompt(llm2_system_prompt="Réponds en JSON strict.")
+
+        self.assertTrue(prompt.startswith("Réponds en JSON strict."))
+        self.assertIn("You are a web source preselection assistant", prompt)
+
+    async def test_max_input_tokens_shrinks_the_candidate_pool(self):
+        full = await self._prompt()
+        capped = await self._prompt(llm2_max_input_tokens=600)
+
+        self.assertGreater(full.count("- url: "), capped.count("- url: "))
+        # le contrat de sortie reste entier, seul le vivier est réduit
+        self.assertIn("Select at most", capped)
+
+    async def test_configuration_applies_without_options(self):
+        """Sans options, la configuration (env / MCP) fournit les réglages."""
+        prompts: list[str] = []
+
+        def llm2(prompt: str) -> str:
+            prompts.append(prompt)
+            return json.dumps({"selected": [], "rejected": []})
+
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(
+            BrainedSearchConfig(
+                search_provider=_HitsProvider(
+                    _hits(*[f"https://site{index}.example/page" for index in range(100)])
+                ),
+                llm1=None,
+                llm2=llm2,
+                rag_backend=None,
+                langsearch_enabled=False,
+                llm2_system_prompt="Consigne de la configuration.",
+                llm2_max_input_tokens=600,
+            )
+        )
+        orchestrator.plugin_loader = _loader()
+        request = self._request(
+            options=SearchOptions(
+                lang=["en"],
+                use_llm2=True,
+                use_cache=False,
+                use_jina_fallback=False,
+                deadline_s=20,
+            )
+        )
+        settings = self._settings(orchestrator, request)
+        trace = Trace(queries=[])
+        with self._offline(orchestrator), mock.patch.object(
+            bs_orch, "scrape_urls", new=mock.AsyncMock(return_value=([], []))
+        ):
+            await orchestrator._run_web(request, settings, trace, lambda: 20.0)
+
+        self.assertTrue(prompts[0].startswith("Consigne de la configuration."))
+        self.assertLess(prompts[0].count("- url: "), 4 * 12)
+
+
 class ScraperRoutingTests(_Base):
     """Les pages ``scraper`` sont lues hors sélection, quota et réserve."""
 

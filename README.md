@@ -400,6 +400,8 @@ accepted in existing settings.
 | `BRAINED_LLM1_TIMEOUT_S`, `BRAINED_LLM2_TIMEOUT_S`, `BRAINED_VERIFIER_TIMEOUT_S`                 | `60`, `15`, `20`                                                | LLM timeouts (capped by the remaining request deadline)                                                                                                                                                                                                                                            |
 | `BRAINED_LLM_ATTEMPT_TIMEOUT_S`                                                                  | `15`                                                            | Ceiling of **one attempt** of the sum_LLM/sel_LLM cascade (one model), and the step by which a call's envelope grows per available fallback: a slow model no longer consumes the budget of the next ones. Raise it if a synthesis needs more than 15 s on the first model                          |
 | `BRAINED_LLM2_SIZE`                                                                              | `little`                                                        | Preselection model size: `medium` widens the sel_LLM candidate pool and raises every per-provider cap of the `general` plan by half (Brave+DuckDuckGo and Decodo 15 → 23, AnySearch 12 → 18, Keenable 17 → 26, LangSearch 10 → 15) |
+| `BRAINED_LLM2_SYSTEM_PROMPT`, `BRAINED_LLM2_REASONING`                                          | empty                                                           | Defaults of a **sel_LLM preset** when the call brings none (MCP server): instructions prepended to the preselection prompt, and the reasoning level sent to the provider (`low`, `medium`, `high`…; empty = nothing sent). In the GUI these come from `saves/sel_LLM/presets.json` |
+| `BRAINED_LLM2_MAX_INPUT_TOKENS`, `BRAINED_LLM2_MAX_OUTPUT_TOKENS`                               | `0`                                                             | sel_LLM token caps (0 = no cap): the preselection prompt is brought down to the input cap by dropping the last candidates, and the output cap is sent to the provider with every call |
 | `BRAINED_PLAN_TIMEOUT_S`                                                                         | `45`                                                            | Budget of the GUI research plan (one sel*LLM call made \_before* the search): its own deadline, not `BRAINED_LLM2_TIMEOUT_S`, which the model often exceeds while writing a full plan                                                                                                              |
 | `BRAINED_CACHE_URL`                                                                              | empty (in-process memory)                                       | `redis://valkey:6379/1` in Docker                                                                                                                                                                                                                                                                  |
 | `BRAINED_SEARCH_CACHE_TTL_S`, `BRAINED_PAGE_CACHE_TTL_S`, `BRAINED_ROBOTS_CACHE_TTL_S`           | `86400`, `3600`, `21600`                                        | Cache lifetimes                                                                                                                                                                                                                                                                                    |
@@ -497,10 +499,16 @@ shared cache.
 
 - brief, keyword sets, sources (RAG and/or web), collections, sum_LLM and sel_LLM,
   and their fallbacks (2 per role: provider + exact model name);
-- _sel_LLM size_: **little LLM** (4 × k candidate URLs in the preselection
-  prompt) or **medium LLM** (7 × k), k being the scraped URLs plus the reserve;
-  only the pool the model ranks changes, not the number of URLs it returns or
-  the scraper reads;
+- _sel_LLM preset_: the menu only picks a name; everything else is set in
+  `saves/sel_LLM/presets.json` (a hand-edited file the application never
+  rewrites; "Reload presets" re-reads it without restarting). A preset carries
+  the **size** of sel_LLM (**little**: 4 × k candidate URLs in the preselection
+  prompt, unchanged `general`-plan caps; **medium**: 7 × k, caps raised by half
+  — k being the scraped URLs plus the reserve), the **system prompt** prepended
+  to the preselection prompt, the **reasoning level** sent to the provider
+  (`low`, `medium`, `high`…, empty = nothing sent) and the **token caps** for
+  input (the last candidates are dropped from the prompt) and output. The
+  little/medium choice is no longer in the GUI: it duplicated the preset;
 - _research plan_: with "Plan the search from the brief (sel_LLM)" checked (the
   default), sel_LLM writes 2 to 4 queries, the search languages, the recency and
   the SearXNG category from the brief, filling only the fields you left empty;

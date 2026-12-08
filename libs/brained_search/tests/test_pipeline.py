@@ -690,6 +690,87 @@ class LLM2Tests(unittest.TestCase):
         self.assertEqual(candidates(None), 8)
         self.assertEqual(candidates("inconnue"), 8)
 
+    def test_system_prompt_is_prepended_to_the_preselection_prompt(self):
+        """Le preset ajoute ses instructions devant le prompt, sans le remplacer."""
+        seen: list[str] = []
+
+        def llm2(prompt: str) -> str:
+            seen.append(prompt)
+            return json.dumps({"selected": [], "rejected": []})
+
+        asyncio.run(
+            select_urls(
+                llm2,
+                "rag hybride",
+                _hits(),
+                2,
+                llm2_timeout_s=2,
+                system_prompt="Réponds uniquement par le JSON demandé.",
+            )
+        )
+
+        self.assertTrue(seen[0].startswith("Réponds uniquement par le JSON demandé."))
+        # le contrat de sortie reste entier : c'est un ajout, pas un remplacement
+        self.assertIn("You are a web source preselection assistant", seen[0])
+        self.assertIn('"selected"', seen[0])
+
+    def test_max_input_tokens_drops_the_last_candidates_only(self):
+        """Plafond d'entrée : les derniers candidats partent, les consignes restent."""
+        hits = [
+            SearchHit(
+                title=f"T{i}",
+                url=f"https://d{i}.example/{i}",
+                snippet="rag hybride",
+                engine="bing",
+            )
+            for i in range(20)
+        ]
+        seen: list[str] = []
+
+        def llm2(prompt: str) -> str:
+            seen.append(prompt)
+            return json.dumps({"selected": [], "rejected": []})
+
+        asyncio.run(
+            select_urls(
+                llm2,
+                "rag hybride",
+                hits,
+                2,
+                llm2_timeout_s=2,
+                max_input_tokens=700,
+            )
+        )
+
+        prompt = seen[0]
+        self.assertLess(prompt.count("- url: "), 8)
+        self.assertGreaterEqual(prompt.count("- url: "), 1)
+        # les consignes et le schéma JSON ne sont jamais coupés
+        self.assertIn("Select at most", prompt)
+        self.assertIn('"selected"', prompt)
+        self.assertIn("https://d0.example/0", prompt)
+
+    def test_no_cap_keeps_the_whole_candidate_pool(self):
+        """``max_input_tokens=0`` : comportement inchangé, tout le vivier part."""
+        seen: list[str] = []
+
+        def llm2(prompt: str) -> str:
+            seen.append(prompt)
+            return json.dumps({"selected": [], "rejected": []})
+
+        asyncio.run(
+            select_urls(
+                llm2,
+                "rag hybride",
+                _hits(),
+                2,
+                llm2_timeout_s=2,
+                max_input_tokens=0,
+            )
+        )
+
+        self.assertEqual(seen[0].count("- url: "), len(_hits()))
+
     def test_rule_based_select_counts_www_and_bare_domain_together(self):
         """Régression : domain_count utilisait « www.alpha » alors que le filtre
         utilisait « alpha »."""

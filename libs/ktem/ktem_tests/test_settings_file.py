@@ -61,7 +61,7 @@ def _form_values(**overrides):
             "rag_top_k": 20,
             "second_pass": True,
             "use_llm2": True,
-            "llm2_size": "medium",
+            "llm2_preset": "medium",
             "output": "synthesis",
             "decodo_api_key": "sk-secret",
         }
@@ -126,7 +126,7 @@ def test_load_fills_the_form_and_skips_masked_values(tmp_path):
     by_name = dict(zip(SAVE_FIELD_COMPONENTS, updates))
     assert by_name["deadline"]["value"] == 90.0
     assert by_name["max_urls"]["value"] == 12
-    assert by_name["llm2_size"]["value"] == "medium"
+    assert by_name["llm2_preset"]["value"] == "medium"
     assert by_name["keyword_sets"]["value"] == "test\nrecherche"
     assert by_name["profile"]["value"] == "deep_brained_search"
     # une clé masquée ne recharge pas : le secret ne quitte pas la machine

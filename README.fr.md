@@ -402,6 +402,8 @@ conservé) et les anciens noms restent acceptés dans les réglages existants.
 | `BRAINED_LLM1_TIMEOUT_S`, `BRAINED_LLM2_TIMEOUT_S`, `BRAINED_VERIFIER_TIMEOUT_S`                 | `60`, `15`, `20`                                                | Délais LLM (plafonnés au temps restant de la requête)                                                                                                                                                                                                                                                                  |
 | `BRAINED_LLM_ATTEMPT_TIMEOUT_S`                                                                  | `15`                                                            | Plafond d'**une tentative** de la cascade sum_LLM/sel_LLM (un modèle), et pas dont l'enveloppe d'un appel s'allonge par repli disponible : un modèle lent ne consomme plus le budget des suivants. À relever si une synthèse demande plus de 15 s sur le premier modèle                                                |
 | `BRAINED_LLM2_SIZE`                                                                              | `little`                                                        | Taille du modèle de présélection : `medium` élargit le vivier de candidats de sel_LLM et relève de moitié les plafonds par fournisseur du plan de la catégorie `general` (Brave+DuckDuckGo et Decodo 15 → 23, AnySearch 12 → 18, Keenable 17 → 26, LangSearch 10 → 15) |
+| `BRAINED_LLM2_SYSTEM_PROMPT`, `BRAINED_LLM2_REASONING`                                          | vides                                                           | Défauts d'un **preset de sel_LLM** quand l'appel n'en apporte pas (serveur MCP) : instructions ajoutées devant le prompt de présélection, et niveau de raisonnement transmis au fournisseur (`low`, `medium`, `high`… ; vide = rien n'est envoyé). Dans l'interface, ces valeurs viennent de `saves/sel_LLM/presets.json` |
+| `BRAINED_LLM2_MAX_INPUT_TOKENS`, `BRAINED_LLM2_MAX_OUTPUT_TOKENS`                               | `0`                                                             | Plafonds de tokens de sel_LLM (0 = aucun plafond) : le prompt de présélection est ramené au plafond d'entrée en retirant les derniers candidats, et le plafond de sortie est envoyé au fournisseur à chaque appel |
 | `BRAINED_PLAN_TIMEOUT_S`                                                                         | `45`                                                            | Budget du plan de recherche de l'interface (un appel sel*LLM fait \_avant* la recherche) : budget propre, distinct de `BRAINED_LLM2_TIMEOUT_S` que le modèle dépasse souvent en rédigeant un plan complet                                                                                                              |
 | `BRAINED_CACHE_URL`                                                                              | vide (mémoire du processus)                                     | `redis://valkey:6379/1` sous Docker                                                                                                                                                                                                                                                                                    |
 | `BRAINED_SEARCH_CACHE_TTL_S`, `BRAINED_PAGE_CACHE_TTL_S`, `BRAINED_ROBOTS_CACHE_TTL_S`           | `86400`, `3600`, `21600`                                        | Durées de cache                                                                                                                                                                                                                                                                                                        |
@@ -502,10 +504,17 @@ réglage) :
 
 - brief, ensembles de mots-clés, sources (RAG et/ou web), collections, sum_LLM et
   sel_LLM, et leurs replis (2 par rôle : fournisseur + nom exact du modèle) ;
-- _taille de sel_LLM_ : **little LLM** (4 × k URL candidates dans le prompt de
-  présélection) ou **medium LLM** (7 × k), k étant les URL scrapées plus la
-  réserve ; seule la taille du vivier classé change, pas le nombre d'URL rendues
-  ni celui des pages lues ;
+- _preset de sel_LLM_ : le menu ne choisit qu'un nom ; tout le reste se règle
+  dans `saves/sel_LLM/presets.json` (fichier réglé à la main, jamais réécrit
+  par l'application ; « Reload presets » le relit sans redémarrer). Un preset
+  porte la **taille** de sel_LLM (**little** : 4 × k URL candidates dans le
+  prompt de présélection, plafonds du plan `general` inchangés ; **medium** :
+  7 × k, plafonds relevés de moitié — k étant les URL scrapées plus la
+  réserve), le **prompt système** ajouté devant le prompt de présélection, le
+  **niveau de raisonnement** transmis au fournisseur (`low`, `medium`, `high`…,
+  vide = rien n'est envoyé) et les **plafonds de tokens** d'entrée (les derniers
+  candidats sont retirés du prompt) et de sortie. Le choix little/medium n'est
+  plus dans l'interface : il fait doublon avec le preset ;
 - _plan de recherche_ : avec « Plan the search from the brief (sel_LLM) » coché
   (le défaut), sel_LLM écrit 2 à 4 requêtes, les langues de recherche, la fraîcheur
   et la catégorie SearXNG à partir du brief, en ne remplissant que les champs

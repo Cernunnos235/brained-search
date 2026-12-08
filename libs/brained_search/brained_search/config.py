@@ -1078,6 +1078,22 @@ class BrainedSearchConfig:
     # par fournisseur du plan ``general`` (``categories.general_specs``). Un
     # serveur MCP n'a pas de formulaire : cette valeur est son défaut.
     llm2_size: str = field(default_factory=lambda: _env_str("LLM2_SIZE", "little"))
+    # Réglages d'appel de sel_LLM, choisis dans l'onglet par un **preset**
+    # (``saves/sel_LLM/presets.json``) : instructions ajoutées devant le prompt
+    # de présélection, niveau de raisonnement demandé au fournisseur, plafond
+    # de tokens d'entrée (prompt ramené à cette taille) et de sortie. Un
+    # serveur MCP n'a pas de formulaire : ces valeurs sont ses défauts, vides
+    # et sans plafond par défaut — le comportement d'avant les presets.
+    llm2_system_prompt: str = field(
+        default_factory=lambda: _env_str("LLM2_SYSTEM_PROMPT", "")
+    )
+    llm2_reasoning: str = field(default_factory=lambda: _env_str("LLM2_REASONING", ""))
+    llm2_max_input_tokens: int = field(
+        default_factory=lambda: _env_int("LLM2_MAX_INPUT_TOKENS", 0)
+    )
+    llm2_max_output_tokens: int = field(
+        default_factory=lambda: _env_int("LLM2_MAX_OUTPUT_TOKENS", 0)
+    )
     # plafond d'une tentative d'une cascade sum_LLM/sel_LLM, et pas d'allongement de
     # l'enveloppe par repli (voir ``cascade.LLMCascade`` et
     # ``orchestrator._llm_budget``). Un modèle isolé n'utilise que ce plafond :
@@ -1099,8 +1115,9 @@ class BrainedSearchConfig:
         default_factory=lambda: _env_float("VERIFIER_TIMEOUT_S", 20.0)
     )
     # resolveur par requête : (nom demandé ou None, rôle "llm1"|"llm2",
-    # replis demandés) -> callable prompt->str (ou None). Permet de choisir le
-    # LLM et ses replis dans la GUI sans reconstruire l'orchestrateur.
+    # replis demandés, réglages d'appel de sel_LLM ou None) -> callable
+    # prompt->str (ou None). Permet de choisir le LLM, ses replis et les
+    # réglages du preset sel_LLM dans la GUI sans reconstruire l'orchestrateur.
     llm_resolver: Optional[Callable[..., Optional[Callable[[str], str]]]] = None
     # juge sémantique des affirmations : prompt -> réponse brute, interprétée
     # par ``citations.parse_verifier_verdict``. sel_LLM convient (petit modèle).

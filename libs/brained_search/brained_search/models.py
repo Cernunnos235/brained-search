@@ -400,6 +400,40 @@ class SearchOptions(BaseModel):
             "catégorie ``general`` (le nombre d'URL lues ne change pas)"
         ),
     )
+    # --- réglages d'appel de sel_LLM (presets de l'onglet) --------------
+    llm2_system_prompt: Optional[str] = Field(
+        None,
+        description=(
+            "Instructions placées devant le prompt de présélection de "
+            "sel_LLM (None : celles de la configuration). Elles ne remplacent "
+            "pas le prompt : le modèle doit toujours rendre le JSON attendu"
+        ),
+    )
+    llm2_reasoning: Optional[str] = Field(
+        None,
+        description=(
+            "Niveau de raisonnement demandé à sel_LLM (``low``, ``medium``, "
+            "``high``…), transmis tel quel au fournisseur ; None ou vide : "
+            "aucun réglage de raisonnement n'est envoyé"
+        ),
+    )
+    llm2_max_input_tokens: Optional[int] = Field(
+        None,
+        ge=0,
+        description=(
+            "Plafond approximatif de tokens d'entrée du prompt de "
+            "présélection : au-delà, les derniers candidats sont retirés du "
+            "prompt (0 : aucun plafond)"
+        ),
+    )
+    llm2_max_output_tokens: Optional[int] = Field(
+        None,
+        ge=0,
+        description=(
+            "Plafond de tokens de sortie de sel_LLM, envoyé au fournisseur à "
+            "chaque appel (0 : valeur du modèle)"
+        ),
+    )
     use_cache: bool = Field(
         True, description="Réutilise les caches de recherche et de pages"
     )

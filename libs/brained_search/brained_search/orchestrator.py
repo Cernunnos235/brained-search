@@ -85,6 +85,7 @@ from .llm1 import (
     to_claims,
 )
 from .llm2 import (
+    SelLLMSettings,
     call_llm,
     expand_queries,
     guess_page_type,
@@ -462,18 +463,51 @@ class UnifiedSearchOrchestrator:
         )
 
     # ------------------------------------------------------------------ sel_LLM
+    def sel_llm_settings(self, request: SearchRequest) -> SelLLMSettings:
+        """Réglages d'appel de sel_LLM : requête (preset), sinon configuration.
+
+        Une valeur laissée à ``None`` par la requête retombe sur la
+        configuration — c'est ce que reçoit un appel MCP, qui n'a pas de
+        formulaire. Des valeurs par défaut vides reproduisent le comportement
+        sans preset : aucun prompt ajouté, aucun raisonnement demandé, aucun
+        plafond de tokens.
+        """
+        opts = request.options
+        config = self.config
+
+        def _int(value, fallback) -> int:
+            return int(fallback if value is None else value)
+
+        return SelLLMSettings(
+            system_prompt=(opts.llm2_system_prompt or config.llm2_system_prompt or ""),
+            reasoning=(opts.llm2_reasoning or config.llm2_reasoning or ""),
+            max_input_tokens=_int(opts.llm2_max_input_tokens, config.llm2_max_input_tokens),
+            max_output_tokens=_int(
+                opts.llm2_max_output_tokens, config.llm2_max_output_tokens
+            ),
+        )
+
     def resolve_llm2(
-        self, name: Optional[str] = None, fallbacks: Optional[list] = None
+        self,
+        name: Optional[str] = None,
+        fallbacks: Optional[list] = None,
+        sel: Optional[SelLLMSettings] = None,
     ) -> Optional[Callable[[str], str]]:
         """sel_LLM effectif d'une requête : nom demandé, sinon la configuration.
 
         Public parce que l'interface l'utilise aussi **hors** du pipeline, pour
         le plan de recherche déduit du brief (``planner.plan_research``) : le
         modèle doit être le même que celui qui présélectionnera les URL.
+
+        ``sel`` porte les réglages d'appel du preset choisi dans l'onglet (niveau
+        de raisonnement, plafond de sortie) : le résolveur les applique à chaque
+        modèle de la chaîne, donc à chaque tentative de repli.
         """
         llm2 = self.config.llm2
         if name and self.config.llm_resolver is not None:
-            llm2 = self.config.llm_resolver(name, "llm2", fallbacks or []) or llm2
+            llm2 = (
+                self.config.llm_resolver(name, "llm2", fallbacks or [], sel) or llm2
+            )
         return llm2
 
     # ----------------------------------------------------------- enveloppes
@@ -2324,7 +2358,9 @@ class UnifiedSearchOrchestrator:
             return hits
 
         async def _variants(queries: list[str]) -> list[str]:
-            llm2 = self.resolve_llm2(request.llm2_name, request.llm2_fallbacks)
+            llm2 = self.resolve_llm2(
+            request.llm2_name, request.llm2_fallbacks, self.sel_llm_settings(request)
+        )
             if not (
                 settings.query_variants
                 and settings.use_llm2
@@ -2550,7 +2586,9 @@ class UnifiedSearchOrchestrator:
         lang_count = int(opts.langsearch_count or self.config.langsearch_count or 0)
         # sel_LLM résolu d'abord : il peut aussi réécrire les requêtes (variantes
         # synonymes, FR/EN, site:) avant/pendant la recherche
-        llm2 = self.resolve_llm2(request.llm2_name, request.llm2_fallbacks)
+        llm2 = self.resolve_llm2(
+            request.llm2_name, request.llm2_fallbacks, self.sel_llm_settings(request)
+        )
         queries = request.queries()
 
         def _targets(index: int) -> list:
@@ -2910,7 +2948,8 @@ class UnifiedSearchOrchestrator:
         # passage utile. L'enrichissement est borné (quelques DOI, temps
         # restant) et ne lève jamais : au pire, les URL d'origine sont lues.
         all_hits = await self._open_access_urls(request, trace, all_hits, remaining)
-        llm2 = self.resolve_llm2(request.llm2_name, request.llm2_fallbacks)
+        sel = self.sel_llm_settings(request)
+        llm2 = self.resolve_llm2(request.llm2_name, request.llm2_fallbacks, sel)
         selection_freshness = opts.freshness
         if request.web_queries:
             ranges = {
@@ -2987,6 +3026,11 @@ class UnifiedSearchOrchestrator:
                 # taille du vivier envoyé à sel_LLM : 4 × k (little) ou
                 # 7 × k (medium), choisi dans l'onglet
                 llm2_size=opts.llm2_size,
+                # preset de sel_LLM : instructions ajoutées devant le prompt et
+                # plafond de tokens d'entrée (les candidats en trop sont
+                # retirés, les consignes et le schéma JSON restent entiers)
+                system_prompt=sel.system_prompt,
+                max_input_tokens=sel.max_input_tokens,
             )
         except BaseException:
             # une présélection qui échoue ne doit pas laisser le scraping
@@ -3706,7 +3750,9 @@ class UnifiedSearchOrchestrator:
         absent, JSON illisible ou délai dépassé), l'heuristique d'origine
         s'applique : les huit premiers mots de chaque manque.
         """
-        llm2 = self.resolve_llm2(request.llm2_name, request.llm2_fallbacks)
+        llm2 = self.resolve_llm2(
+            request.llm2_name, request.llm2_fallbacks, self.sel_llm_settings(request)
+        )
         if settings.use_llm2 and llm2 is not None:
             try:
                 queries = await queries_for_gaps(
