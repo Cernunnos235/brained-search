@@ -1,0 +1,215 @@
+# Feuille de route — agents d'optimisation et de plugins
+
+Suivi de l'application des conseils de `agent 1 propositions.md` et
+`agent 2 réponse.md`. Ce fichier est mis à jour à chaque lot de travail : il dit
+ce qui est **fait et vérifié**, ce qui **reste**, et ce qui attend une décision.
+
+Dernière mise à jour : lot 1 (voir §1).
+
+## 0. Convention de statut
+
+| Statut      | Sens                                           |
+| ----------- | ---------------------------------------------- |
+| ✅ fait     | codé, testé, vérifié par une commande citée    |
+| 🔄 en cours | commencé, non vérifié                          |
+| ⬜ à faire  | décidé, pas commencé                           |
+| ❓ décision | dépend d'un choix de l'utilisateur             |
+| ✋ proposé  | recommandé, mais hors périmètre pour l'instant |
+
+---
+
+## 1. Lot 1 — terminé
+
+Ordre suivi : celui d'`agent 2 réponse.md` (« 1 à 3, puis 7 et 8 — sans mesure
+l'agent d'optimisation travaille à l'aveugle —, puis la sécurité des plugins »).
+
+### 1.1 Référence des réglages générée depuis le code ✅
+
+_Conseil : agent 2 §2 (le document écrit à la main dérive), agent 1 §1 (lecture
+typée et filtrée)._
+
+- `libs/brained_search/brained_search/settings_reference.py` : catalogue des
+  réglages lu dans `PROFILES`, `PROFILE_OVERRIDE_KEYS` et `SearchOptions`
+  (nom, type, bornes, défaut, effet, coût, fournisseur, variable
+  d'environnement), rendu Markdown, provenance par profil, empreintes
+  (`settings_fingerprint`, `profile_fingerprint`).
+- `docs/reglages-reference.md` : fichier **généré**
+  (`python scripts/generate_settings_reference.py`, `--check` pour la CI).
+- Test de dérive : `libs/brained_search/tests/test_settings_reference.py`
+  échoue si le fichier commité ne correspond plus au code, si une clé de profil
+  n'a pas d'effet documenté, si un champ de `SearchOptions` n'est pas décrit, ou
+  si une valeur secrète était rendue.
+- Les clés réservées au code (`stage_caps`, `stage_share`, `locks`) sont
+  **nommées et marquées non modifiables** au lieu d'être absentes — agent 2 §5.
+
+### 1.2 Configuration effective lisible par l'agent ✅
+
+_Conseil : agent 1 §1, agent 2 §4._
+
+- `libs/ktem/ktem/optimizer_kit.py` → `effective_config()` : pour chaque profil,
+  valeur effective + **provenance** (`profil` / `surcharge` de `profiles.json`),
+  bornes, modifiabilité ; `code_only` ; options de requête ; réglages
+  d'exécution ; **état de chaque fournisseur** `configured` / `available` ;
+  `quota_mode` ; chemin du journal ; empreintes `settings_fingerprint` et
+  `config_fingerprint` (cette dernière existait déjà dans le pont).
+- **Aucune clé n'est rendue** : un test vérifie qu'une variable d'environnement
+  secrète positionnée n'apparaît nulle part dans la sortie.
+- Outil `settings_reference(section)` : la même référence, filtrée.
+- Branchés dans `AgentOptimisationPipeline._local_tools`
+  (`libs/ktem/ktem/reasoning/brained_agents.py`), donc **locaux** : la surface
+  publique de l'endpoint MCP est inchangée.
+
+### 1.3 Journal des recherches (la mesure qui manquait) ✅
+
+_Conseil : agent 2 §7 (trace perdue), agent 1 §5–§6._
+
+- `libs/brained_search/brained_search/trace_journal.py` : une ligne compacte par
+  recherche, fichier JSONL **borné** (400 lignes, rotation), écriture tolérante
+  aux pannes (une recherche n'échoue jamais parce que son journal est
+  illisible), lecture `records()` / `summary()` (min, médiane, p90, max).
+- Contenu : profil, empreinte de config, `quota_mode`, langues, catégories,
+  durée totale et **par étape**, fournisseurs, **appels par fournisseur**,
+  compteurs (requêtes, URL retenues / rejetées / de réserve, pages en échec,
+  moteurs en échec, passages, manques), répartition des affirmations
+  (`verified` / `unverified` / `uncheckable` / `not_checked`), erreurs partielles
+  bornées, `second_pass`.
+- **Aucun contenu** : ni brief, ni extrait, ni réponse, ni affirmation.
+- **Les deux tours sont séparés** (`first_pass` / `second_pass`) : la seconde
+  synthèse écrasait la trace du premier tour, donc on ne pouvait pas savoir si
+  le second tour avait apporté quelque chose — agent 1 §6.
+- Branché dans `orchestrator.research` **et** `research_raw`, activé par
+  `brained_search_bridge.build_orchestrator` sur
+  `saves/optimization/search_traces.jsonl`.
+- Tests : `libs/brained_search/tests/test_trace_journal.py` (écriture réelle par
+  une recherche, absence de contenu, bornage, ligne corrompue) et
+  `ktem_tests/test_brained_agents.py` (les outils de l'agent lisent le journal).
+
+### 1.4 Compteurs d'appels par fournisseur ✅
+
+_Conseil : agent 2 §8 (aucun compteur local pour les fournisseurs facturés),
+agent 1 §4._
+
+- `libs/brained_search/brained_search/usage.py` : compteurs en mémoire par
+  fournisseur (appels, échecs, durée cumulée), `snapshot()` / `delta()`.
+- Posés **une seule fois** dans `SearchProvider.__init_subclass__`
+  (`providers/base.py`) : toute sous-classe qui définit `search` est comptée,
+  y compris un fournisseur de plugin — aucun site d'appel à instrumenter, donc
+  aucun oubli possible.
+- Le journal porte l'écart avant/après **de la recherche** (pas le cumul du
+  processus).
+- Limite assumée : compteurs du processus, remis à zéro au redémarrage ; ils
+  n'attribuent pas encore un **coût** (crédits) mais un **nombre d'appels**.
+
+### 1.5 Agent d'optimisation : prompt et outils de mesure ✅
+
+_Conseil : agent 1 §2–§3, §10 ; agent 2 §14 (contrat de réponse)._
+
+- `optimization-agent-system-prompt.md` réécrit : l'ancienne phrase « you cannot
+  read the live configuration » était devenue fausse. Le prompt impose
+  désormais : lire `effective_config` avant de conseiller, lire la référence
+  générée plutôt que citer une liste, établir la ligne de base avec
+  `search_metrics` **sans rien changer**, relier symptôme et levier, un seul
+  levier par expérience, conclure **gain / régression / non concluant**,
+  comparer uniquement des empreintes identiques, écrire « coût inconnu » sans
+  compteur, et terminer par le **contrat de réponse** en cinq points
+  (observé / exécuté ou modifié / preuves / non vérifié / action humaine).
+- Nouveaux outils : `recent_searches(limit)`, `search_metrics(limit)`.
+
+### 1.6 Agent plugins : autorisation de test hors conversation ✅
+
+_Conseil : agent 2 §17 et §16 (priorité sécurité), agent 1 §1 du volet plugins
+(« `confirmed=True` ne prouve rien »). C'était la priorité absolue des deux
+documents._
+
+- `libs/ktem/ktem/utils/plugins.py` : `issue_test_authorization()` et
+  `consume_test_authorization()`. Le jeton est tiré par `secrets.token_hex(16)`,
+  **lié à la racine résolue, au nom, à l'empreinte des fichiers effectivement
+  chargés et aux paramètres exacts du test** (brief, ensembles, langues),
+  **usage unique**, **expire en 15 minutes**, et il est **révoqué si les
+  fichiers changent** (empreinte différente).
+- `libs/ktem/ktem/plugin_agent_kit.py` : `test_plugin` exige `authorization`
+  (chaîne) au lieu de `confirmed` (booléen) — un booléen écrit par le modèle ne
+  prouve rien. Le message de refus dit quoi faire.
+- `libs/ktem/ktem/pages/resources/__init__.py` : bouton **« Autoriser un test
+  par l'agent »** dans _Valider et tester_, qui affiche le jeton à coller dans
+  la conversation (avec l'état du test et l'expiration).
+- `plugin-agent-system-prompt.md` : la boucle de travail décrit le geste
+  (paramètres exacts → jeton → `test_plugin`), distingue validation / test
+  réussi / test échoué / `stale`, et ajoute le contrat de réponse en cinq points.
+- Tests : `ktem_tests/test_plugin_test_authorization.py` (jeton inconnu,
+  fabriqué, paramètres différents, fichiers modifiés, expiré, réutilisé, refus
+  du kit, test réussi avec un vrai jeton) et
+  `ktem_tests/test_resources_plugins_zone.py` (seule l'interface délivre le
+  jeton).
+
+### 1.7 Changements de comportement à connaître
+
+- **Rupture** : `test_plugin` n'accepte plus `confirmed`. Un client qui
+  l'envoyait reçoit un refus explicite (`authorization` requis). Les tests
+  existants ont été mis à jour.
+- `pyproject.toml` : `formule` et `relie` ajoutés à `ignore-words-list` de
+  codespell (mots français des prompts, pas des fautes anglaises).
+- Nouveau journal sur disque : `saves/optimization/search_traces.jsonl`
+  (créé à la première recherche).
+
+---
+
+## 2. Lot 2 — reste à faire, dans l'ordre conseillé
+
+| #    | Élément                                                                                                                                                                                                                                                                                                                                                | Source                      | Statut |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------- | ------ |
+| 2.1  | **Cycle d'application sûr des réglages** : lecture → diff chiffré → confirmation → écriture par les fonctions validées (`save_profile_settings`, `apply_profile_overrides`, `set_plugin_config`) → relecture → retour arrière versionné, avec protection contre une modification concurrente                                                           | agent 2 §13, agent 1 §9     | ⬜     |
+| 2.2  | **Banc d'essai de requêtes** : 15–30 briefs issus de l'usage réel, par catégorie, mis à jour ; 3 répétitions ; conclusion « non concluant » quand la variance domine                                                                                                                                                                                   | agent 1 §3, agent 2 §11–§12 | ⬜     |
+| 2.3  | **Signal utilisateur** 👍/👎 et sources ouvertes, enregistrés dans le journal (le taux d'affirmations vérifiées ne mesure que la cohérence avec les sources, pas la pertinence)                                                                                                                                                                        | agent 2 §10, agent 1 §4     | ⬜     |
+| 2.4  | **Validation statique renforcée** de `validate_plugin` : `search` asynchrone, cohérence `target`/`uses`/gabarit/familles de sortie, imports non déclarés ou manifestement indisponibles, refus de `eval`/`exec`/`subprocess`. ⚠️ Ne prétend jamais prouver la disponibilité d'un import : c'est la limite de la proposition de l'agent 1 (agent 2 §19) | agent 1 §3, agent 2 §19     | ⬜     |
+| 2.5  | **Trace de test indexée par racine + nom + empreinte** : deux racines contenant un plugin de même nom partagent aujourd'hui la même entrée (`plugin_test_record(name)`), et un test lancé hors du pont ktem n'est pas tracé                                                                                                                            | agent 1 §6, agent 2 §6      | ⬜     |
+| 2.6  | **Brouillons orphelins** : choisir entre un chemin contrôlé brouillon → création désactivée → validation, ou retirer la fonctionnalité ; séparer dossiers de plugins et fichiers de brouillons dans la racine                                                                                                                                          | agent 1 §7                  | ❓     |
+| 2.7  | **Économie de tours de l'agent plugins** : faire rendre par `create_plugin` le squelette utile, validation implicite avant test, lectures groupées, plan court avant la première écriture ; n'augmenter `MAX_TOOL_STEPS` qu'après mesure                                                                                                               | agent 1 §2                  | ⬜     |
+| 2.8  | **Isolation de l'exécution des tests** (sous-processus, environnement vidé, réseau coupé si le manifeste n'en déclare pas, délai réel, sorties bornées)                                                                                                                                                                                                | agent 2 §16, agent 1 §P2    | ❓     |
+| 2.9  | **Rétention/confidentialité** : plafonds de coût explicites, confirmation avant `delete_run`, distinction orchestrateur hébergé / serveur MCP autonome (redémarrage)                                                                                                                                                                                   | agent 1 §P1 sécurité        | ⬜     |
+| 2.10 | **`effective_config` sur l'endpoint MCP** (visible d'un client externe, pas seulement de l'agent du chat)                                                                                                                                                                                                                                              | agent 2 §4                  | ✋     |
+
+---
+
+## 3. Décisions qui t'attendent
+
+1. **L'agent d'optimisation reste en lecture seule** tant que le cycle
+   diff → confirmation → application → retour arrière (2.1) n'existe pas.
+   C'est le choix fait dans ce lot : il lit et mesure, il n'écrit pas. Le
+   garder ainsi est-il ce que tu veux, ou veux-tu 2.1 en priorité ?
+2. **Jeton de test collé dans la conversation** (implémenté) ou **bouton
+   « Autoriser et tester »** qui exécute le test dans l'interface et ne transmet
+   que le verdict ? Le second est plus court pour l'utilisateur, le premier
+   laisse l'agent itérer avec un jeton à la fois. Les deux respectent
+   l'invariant « le modèle ne fabrique pas l'accord ».
+3. **Journal** : 400 lignes, sans brief ni extrait. Cette rétention suffit-elle,
+   ou faut-il un export par run ?
+4. **Isolation des tests de plugin** (2.8) : maintenant, ou seulement quand des
+   plugins tiers non fiables deviendront un cas d'usage ?
+
+---
+
+## 4. Vérifier soi-même
+
+```bash
+# depuis la racine du dépôt
+.venv/bin/python -m pytest libs/brained_search/tests -q      # 1086 tests
+.venv/bin/python -m pytest libs/ktem/ktem_tests -q           # 376 tests
+.venv/bin/python scripts/generate_settings_reference.py --check
+.venv/bin/pre-commit run --files <fichiers modifiés>
+```
+
+Les deux suites ensemble : `pytest libs/brained_search/tests libs/ktem/ktem_tests -q`
+→ 1462 tests au vert lors du lot 1.
+
+Ce qui est **vérifié** par ces commandes : référence des réglages synchrone avec
+le code, absence de secret dans la configuration effective et le journal,
+écriture réelle du journal par une recherche (compteurs de fournisseurs
+compris, deux tours séparés), bornage et robustesse du journal, autorisation de
+test (inconnue, fabriquée, expirée, réutilisée, paramètres différents, fichiers
+modifiés), refus du kit sans jeton, et interface qui délivre le jeton.
+
+Ce qui **n'est pas** vérifié ici : les gains de recherche eux-mêmes (aucun banc
+d'essai n'existe encore, cf. 2.2), le coût en crédits des fournisseurs facturés
+(les compteurs comptent les appels, pas les crédits), et l'isolation des tests
+de plugin (2.8, non implémentée).

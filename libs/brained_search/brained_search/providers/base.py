@@ -15,6 +15,8 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import urlsplit, urlunsplit
 
+from .. import usage
+
 _TRACKING_PARAMS = re.compile(
     r"^(utm_.+|fbclid|gclid|mc_cid|mc_eid|ref|ref_src|igshid|_hsenc|_hsmi|vero_id)$",
     re.IGNORECASE,
@@ -177,9 +179,24 @@ def freshness_cache_ttl(freshness: Optional[str]) -> Optional[int]:
 
 
 class SearchProvider(ABC):
-    """Fournisseur de recherche Web."""
+    """Fournisseur de recherche Web.
+
+    Chaque sous-classe qui définit ``search`` est **comptée** (appels, échecs,
+    durée cumulée) par :mod:`brained_search.usage` : c'est le compteur local qui
+    manquait aux fournisseurs facturés. Le comptage est posé ici, une fois, pour
+    qu'aucun appel ne puisse passer entre deux mesures — y compris depuis un
+    fournisseur de plugin.
+    """
 
     name: str = "abstract"
+
+    def __init_subclass__(cls, **kwargs) -> None:
+        super().__init_subclass__(**kwargs)
+        method = cls.__dict__.get("search")
+        if method is None or getattr(method, "__counted__", False):
+            return
+        counted = usage.counted(getattr(cls, "name", ""), method)
+        cls.search = counted  # type: ignore[assignment]
 
     @abstractmethod
     async def search(

@@ -580,6 +580,11 @@ def _tool_of(name) -> Optional[str]:
     return PROFILE_TOOLS.get(key)
 
 
+def profile_settings_path():
+    """Chemin du fichier de réglages des outils (``<données>/profiles.json``)."""
+    return _profile_settings_path()
+
+
 def load_profile_settings() -> dict:
     """Réglages des outils persistés (``profiles.json``), avec repli vide.
 
@@ -686,6 +691,18 @@ def default_profile_tool() -> str:
     return load_profile_settings()["default"] or "brained_search"
 
 
+def trace_journal_path() -> Path:
+    """Journal des recherches : ``saves/optimization/search_traces.jsonl``.
+
+    Il vit à côté des runs d'optimisation, pour qu'un run et les recherches de
+    sa période se lisent au même endroit. Il ne contient que des compteurs :
+    jamais un brief, un extrait de page ni une réponse.
+    """
+    from . import saves
+
+    return saves.kind_dir("optimization") / "search_traces.jsonl"
+
+
 def build_orchestrator(app, user_id) -> UnifiedSearchOrchestrator:
     """Construit l'orchestrateur pour un utilisateur donné de l'app ktem.
 
@@ -728,6 +745,14 @@ def build_orchestrator(app, user_id) -> UnifiedSearchOrchestrator:
         rag_backend=KtemRAGBackend(app, user_id),
         reranker=_make_reranker(),
         reranker_resolver=_make_reranker,
+        # Journal des recherches : c'est la mesure que lit l'agent
+        # d'optimisation (outils `recent_searches` et `search_metrics`). Sans
+        # lui, aucune distribution n'existe et un « gain » ne se prouve pas.
+        trace_journal_path=str(trace_journal_path()),
+        trace_journal_max_records=400,
+        # Empreinte non secrète de la configuration : deux runs comparables
+        # portent la même ; comparer deux empreintes différentes est invalide.
+        config_fingerprint=configuration_fingerprint(),
     )
     return UnifiedSearchOrchestrator(config)
 

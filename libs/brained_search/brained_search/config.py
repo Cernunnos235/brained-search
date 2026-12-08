@@ -13,6 +13,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional, Union
 
+from . import trace_journal
+
 logger = logging.getLogger(__name__)
 
 #: Valeurs admises du réglage d'usage (voir :attr:`BrainedSearchConfig.quota_mode`).
@@ -1177,6 +1179,22 @@ class BrainedSearchConfig:
     robots_cache_ttl_s: int = field(
         default_factory=lambda: _env_int("ROBOTS_CACHE_TTL_S", 21600)
     )
+    # --- Journal des recherches (observabilité pour l'agent d'optimisation) ---
+    # Une ligne compacte par recherche (compteurs, durées, statuts, empreinte de
+    # configuration) écrite dans ce fichier JSONL borné. Vide = aucun journal :
+    # le serveur MCP autonome reste muet tant que l'appelant ne l'active pas.
+    # Le contenu des pages, les briefs et les réponses n'y entrent jamais.
+    trace_journal_path: str = field(
+        default_factory=lambda: _env_str("TRACE_JOURNAL_PATH", "")
+    )
+    trace_journal_max_records: int = field(
+        default_factory=lambda: _env_int(
+            "TRACE_JOURNAL_MAX_RECORDS", trace_journal.DEFAULT_MAX_RECORDS
+        )
+    )
+    #: Empreinte non secrète de la configuration effective (calculée par
+    #: l'application). Un run comparé à un autre doit porter la même empreinte.
+    config_fingerprint: str = field(default_factory=lambda: "")
     extra: dict = field(default_factory=dict)
 
     def profile_settings(self, profile: str) -> dict:

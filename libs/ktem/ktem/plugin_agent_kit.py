@@ -15,9 +15,9 @@ Ce que le kit ne donne **jamais**, parce que c'est le geste de l'utilisateur :
 
 La séparation utile est entre **valider** (:func:`validate_plugin`, aucun code
 exécuté) et **tester** (:func:`test_plugin`, qui importe et exécute le code) :
-le second exige un accord explicite de l'utilisateur dans la conversation, et
-le test enregistre l'empreinte des fichiers testés pour que « modifié depuis
-le test » reste vrai.
+le second exige le jeton d'autorisation délivré par l'interface (un booléen
+écrit par le modèle ne prouve rien), et le test enregistre l'empreinte des
+fichiers testés pour que « modifié depuis le test » reste vrai.
 """
 
 from __future__ import annotations
@@ -192,13 +192,6 @@ def plugin_agent_tools() -> tuple[LocalTool, ...]:
         return _json(plugins_api.validate_plugin_folder(_root(), _name(arguments)))
 
     def test_plugin(arguments: dict) -> str:
-        if arguments.get("confirmed") is not True:
-            raise ValueError(
-                "Test refusé : le code du plugin serait importé et exécuté. "
-                "Demandez d'abord l'accord de l'utilisateur, puis rappelez "
-                "`test_plugin` avec `confirmed: true` (accord valable pour la "
-                "session tant que les fichiers ne changent pas de nature)."
-            )
         name = _name(arguments)
         brief = str(arguments.get("brief") or "").strip()[:MAX_BRIEF_CHARS]
         sets = arguments.get("keyword_sets")
@@ -212,16 +205,29 @@ def plugin_agent_tools() -> tuple[LocalTool, ...]:
         languages = arguments.get("languages") or []
         if not isinstance(languages, list):
             languages = [str(languages)]
+        sets = [
+            [str(term) for term in terms if str(term).strip()]
+            for terms in sets[:MAX_KEYWORD_SETS]
+            if isinstance(terms, (list, tuple))
+        ]
+        languages = [str(code) for code in languages]
+        # L'accord de l'utilisateur n'est pas un booléen du modèle : il faut le
+        # jeton délivré par l'interface (Resources → Plugins). Il est lié à ce
+        # plugin, à l'empreinte de ses fichiers et à ces paramètres exacts.
+        plugins_api.consume_test_authorization(
+            _root(),
+            name,
+            str(arguments.get("authorization") or ""),
+            brief,
+            sets,
+            languages,
+        )
         report = plugins_api.test_plugin(
             _root(),
             name,
             brief,
-            [
-                [str(term) for term in terms if str(term).strip()]
-                for terms in sets[:MAX_KEYWORD_SETS]
-                if isinstance(terms, (list, tuple))
-            ],
-            [str(code) for code in languages],
+            sets,
+            languages,
             services=None,
         )
         return _text(
@@ -448,9 +454,11 @@ def plugin_agent_tools() -> tuple[LocalTool, ...]:
             "test_plugin",
             "Run the plugin once with a brief and keyword sets. **This imports "
             "and executes the plugin code** (not sandboxed), so it requires "
-            "`confirmed: true`, to be used only after the user explicitly "
-            "agreed. Does not activate the plugin; records the tested files' "
-            "fingerprint.",
+            "`authorization`: the single-use token the user gets by clicking "
+            "« Autoriser un test par l'agent » in Resources → Plugins. The "
+            "token is bound to this plugin, its current files and these exact "
+            "test parameters; it cannot be invented. Does not activate the "
+            "plugin; records the tested files' fingerprint.",
             _schema(
                 {
                     "name": name_property,
@@ -471,15 +479,17 @@ def plugin_agent_tools() -> tuple[LocalTool, ...]:
                         "items": {"type": "string"},
                         "description": "BCP 47 language codes (default: none).",
                     },
-                    "confirmed": {
-                        "type": "boolean",
+                    "authorization": {
+                        "type": "string",
                         "description": (
-                            "true only after the user explicitly agreed to "
-                            "execute this plugin's code in this conversation."
+                            "Single-use token issued by the interface "
+                            "(Resources → Plugins → « Autoriser un test par "
+                            "l'agent »). Never invent one: it must come from "
+                            "the user."
                         ),
                     },
                 },
-                ["name", "confirmed"],
+                ["name", "authorization"],
             ),
             test_plugin,
         ),

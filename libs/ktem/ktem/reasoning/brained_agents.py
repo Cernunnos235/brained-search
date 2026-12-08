@@ -1182,12 +1182,18 @@ class AgentOptimisationPipeline(_MCPAgent):
         )
 
     def _local_tools(self) -> tuple[LocalTool, ...]:
-        """Runs sauvegardés : des fichiers locaux, donc des outils locaux.
+        """Runs sauvegardés et lecture de l'état réel : des outils locaux.
 
         Les exposer sur l'endpoint MCP en ferait des outils visibles par tout
         client externe et changerait la surface publique de l'endpoint.
+        ``effective_config``, ``settings_reference``, ``recent_searches`` et
+        ``search_metrics`` sont en **lecture seule** : sans eux, l'agent ne
+        pouvait que réciter la documentation, sans jamais lire la configuration
+        appliquée ni mesurer quoi que ce soit.
         """
-        return _runs_local_tools()
+        from ktem.optimizer_kit import optimizer_local_tools
+
+        return optimizer_local_tools() + _runs_local_tools()
 
     @classmethod
     def get_user_settings(cls) -> dict:

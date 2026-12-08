@@ -65,6 +65,7 @@ import hashlib
 import html
 import json
 import re
+import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -164,6 +165,19 @@ MAX_OUTPUT_CHARS = 4000
 FINGERPRINT_FILES = ("plugin.py", "manifest.json", "config.toml")
 #: Trace des tests, sous ``saves/`` : une entrée par plugin.
 TESTS_FILE_NAME = "plugin_tests.json"
+
+#: Autorisations de test délivrées par l'interface, sous ``saves/``.
+#:
+#: Un test importe et exécute le code du plugin : l'accord ne peut pas être un
+#: booléen que le modèle écrit lui-même (`confirmed: true` ne prouve rien).
+#: L'interface **délivre** un jeton à usage unique, lié à la racine, au nom, à
+#: l'empreinte des fichiers et aux paramètres exacts du test ; le modèle ne
+#: peut que le présenter, jamais le fabriquer.
+AUTHORIZATION_FILE_NAME = "plugin_test_authorizations.json"
+#: Durée de vie d'une autorisation (secondes) : courte par construction.
+AUTHORIZATION_TTL_S = 900
+#: Nombre d'autorisations conservées (les plus anciennes sont oubliées).
+AUTHORIZATION_MAX_ENTRIES = 20
 #: États de test affichés par l'interface et l'assistant.
 TEST_STATE_LABELS = {
     "never": "jamais testé",
@@ -531,6 +545,184 @@ def test_plugin(
     if isinstance(report, dict):
         record_plugin_test(root, name, report)
     return report
+
+
+# ---------------------------------------------------------------------------
+# Autorisation de test délivrée par l'interface (jamais par le modèle)
+# ---------------------------------------------------------------------------
+def _authorizations_path() -> Path:
+    """Fichier des autorisations de test, sous ``saves/``."""
+    return saves.saves_dir() / AUTHORIZATION_FILE_NAME
+
+
+def _read_authorizations() -> dict[str, Any]:
+    """Autorisations lisibles ; un fichier absent ou corrompu vaut ``{}``."""
+    try:
+        data = json.loads(_authorizations_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_authorizations(data: dict[str, Any]) -> None:
+    """Écrit les autorisations (échec silencieux : rien n'est délivré alors)."""
+    path = _authorizations_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+
+
+def _test_scope(
+    brief: Any, keyword_sets: Iterable[Iterable[str]], languages: Iterable[str]
+) -> str:
+    """Empreinte des paramètres du test (brief, ensembles, langues).
+
+    L'autorisation porte sur **ce** test, pas sur « un test » : un jeton obtenu
+    pour un brief ne permet pas d'en exécuter un autre.
+    """
+    payload = json.dumps(
+        {
+            "brief": str(brief or ""),
+            "sets": [[str(term) for term in terms] for terms in keyword_sets],
+            "langs": [str(code) for code in languages],
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def issue_test_authorization(
+    root: str | Path,
+    name: str,
+    brief: str,
+    keyword_sets: Iterable[Iterable[str]],
+    languages: Iterable[str],
+) -> dict[str, Any]:
+    """Délivre un jeton de test à usage unique — **geste de l'interface**.
+
+    Le jeton est lié à la racine résolue, au nom du plugin, à l'empreinte des
+    fichiers **effectivement chargés** et aux paramètres du test. Il expire au
+    bout de :data:`AUTHORIZATION_TTL_S` secondes et ne sert qu'une fois. Aucun
+    modèle ne peut le produire : il est tiré ici, avec :mod:`secrets`, et seul
+    le fichier d'autorisations le connaît.
+    """
+    sets = [[str(term) for term in terms] for terms in keyword_sets]
+    langs = [str(code) for code in languages]
+    fingerprint = plugin_fingerprint(root, name)
+    if not fingerprint:
+        raise ValueError(
+            f"Plugin `{name}` introuvable dans la racine : rien à autoriser."
+        )
+    token = secrets.token_hex(16)
+    now = datetime.now(timezone.utc)
+    expires = now.timestamp() + AUTHORIZATION_TTL_S
+    record = {
+        "token": token,
+        "root": str(plugins_root(root)),
+        "name": str(name),
+        "fingerprint": fingerprint,
+        "scope": _test_scope(brief, sets, langs),
+        "brief": bounded_text(brief, 200),
+        "keyword_sets": len(sets),
+        "languages": langs,
+        "created_at": now.isoformat(timespec="seconds"),
+        "expires_at": datetime.fromtimestamp(expires, timezone.utc).isoformat(
+            timespec="seconds"
+        ),
+        "used_at": None,
+    }
+    data = {
+        key: value
+        for key, value in _read_authorizations().items()
+        if isinstance(value, dict) and not value.get("used_at")
+    }
+    data[token] = record
+    while len(data) > AUTHORIZATION_MAX_ENTRIES:
+        oldest = min(data, key=lambda item: str(data[item].get("created_at") or ""))
+        data.pop(oldest, None)
+    _write_authorizations(data)
+    return {
+        "token": token,
+        "name": record["name"],
+        "root": record["root"],
+        "fingerprint": fingerprint,
+        "expires_at": record["expires_at"],
+        "ttl_s": AUTHORIZATION_TTL_S,
+        "hint": (
+            "Collez ce jeton dans la conversation, pour l'agent : il ne vaut "
+            "que pour ce plugin, ces fichiers et ces paramètres de test, une "
+            "seule fois."
+        ),
+    }
+
+
+def consume_test_authorization(
+    root: str | Path,
+    name: str,
+    token: str,
+    brief: str,
+    keyword_sets: Iterable[Iterable[str]],
+    languages: Iterable[str],
+) -> dict[str, Any]:
+    """Consomme un jeton de test, ou refuse par un message court.
+
+    Un jeton inconnu, déjà utilisé, expiré, d'un autre plugin, d'une autre
+    racine, obtenu pour d'autres paramètres ou pour un code depuis modifié est
+    refusé : l'accord de l'utilisateur porte sur un test précis, pas sur
+    « exécuter ce plugin » en général.
+    """
+    wanted = str(token or "").strip()
+    if not wanted:
+        raise ValueError(
+            "Test refusé : `authorization` est requis. L'utilisateur doit "
+            "cliquer « Autoriser un test par l'agent » dans Resources → "
+            "Plugins, puis vous donner le jeton."
+        )
+    data = _read_authorizations()
+    record = data.get(wanted)
+    if not isinstance(record, dict):
+        raise ValueError("Test refusé : jeton d'autorisation inconnu.")
+    if record.get("used_at"):
+        raise ValueError("Test refusé : jeton déjà utilisé (usage unique).")
+    expires = str(record.get("expires_at") or "")
+    try:
+        expired = (
+            datetime.fromisoformat(expires).timestamp()
+            < datetime.now(timezone.utc).timestamp()
+        )
+    except ValueError:
+        expired = True
+    if expired:
+        data.pop(wanted, None)
+        _write_authorizations(data)
+        raise ValueError("Test refusé : jeton expiré, demandez-en un autre.")
+    if str(record.get("name")) != str(name) or str(record.get("root")) != str(
+        plugins_root(root)
+    ):
+        raise ValueError(
+            "Test refusé : ce jeton autorise un autre plugin ou une autre racine."
+        )
+    current = plugin_fingerprint(root, name)
+    if not current or current != str(record.get("fingerprint") or ""):
+        data.pop(wanted, None)
+        _write_authorizations(data)
+        raise ValueError(
+            "Test refusé : les fichiers du plugin ont changé depuis " "l'autorisation."
+        )
+    sets = [[str(term) for term in terms] for terms in keyword_sets]
+    langs = [str(code) for code in languages]
+    if _test_scope(brief, sets, langs) != str(record.get("scope") or ""):
+        raise ValueError(
+            "Test refusé : les paramètres diffèrent de ceux autorisés (brief, "
+            "ensembles de mots-clés ou langues)."
+        )
+    record["used_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    data[wanted] = record
+    _write_authorizations(data)
+    return record
 
 
 # ---------------------------------------------------------------------------
@@ -1085,6 +1277,9 @@ def compare_plugin_drafts(
 
 
 __all__ = [
+    "AUTHORIZATION_FILE_NAME",
+    "AUTHORIZATION_MAX_ENTRIES",
+    "AUTHORIZATION_TTL_S",
     "DRAFTS_KIND",
     "FINGERPRINT_FILES",
     "MAX_OUTPUT_CHARS",
@@ -1102,6 +1297,7 @@ __all__ = [
     "bounded_text",
     "create_plugin",
     "compare_plugin_drafts",
+    "consume_test_authorization",
     "create_url_plugin",
     "delete_plugin_draft",
     "derive_url_plugin_name",
@@ -1113,6 +1309,7 @@ __all__ = [
     "find_plugin",
     "format_key_values",
     "import_plugin_archive",
+    "issue_test_authorization",
     "list_plugin_drafts",
     "load_plugin_draft",
     "page_link_html",

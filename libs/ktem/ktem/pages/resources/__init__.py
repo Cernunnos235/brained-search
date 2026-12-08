@@ -510,6 +510,20 @@ class ResourcesTab(BasePage):
                 self.btn_plugin_test = gr.Button("Tester le plugin", size="sm")
             self.plugin_validate_output = gr.Markdown()
             self.plugin_test_output = gr.Markdown()
+            gr.Markdown(
+                "**Autoriser un test par l'agent** : le chat ne peut pas "
+                "exécuter le code d'un plugin sans votre accord. Ce bouton "
+                "délivre un jeton à usage unique, lié à ce plugin, aux fichiers "
+                "actuels et aux paramètres ci-dessus ; collez-le dans la "
+                "conversation. Il expire au bout de "
+                f"{plugins_api.AUTHORIZATION_TTL_S // 60} minutes et ne sert "
+                "qu'une fois."
+            )
+            with gr.Row():
+                self.btn_plugin_authorize = gr.Button(
+                    "Autoriser un test par l'agent", size="sm"
+                )
+            self.plugin_authorization_output = gr.Markdown()
 
         with gr.Accordion("Versions", open=False):
             gr.Markdown(
@@ -1011,6 +1025,45 @@ class ResourcesTab(BasePage):
             "et exécuté, sans bac à sable). L'état d'activation est inchangé ; "
             f"état du test : **{tested}**.\n\n```text\n"
             f"{output}\n```"
+        )
+
+    def authorize_plugin_test(self, name, brief, keyword_sets, languages):
+        """Délivre le jeton qui autorise l'agent à exécuter **ce** test.
+
+        C'est le geste humain qui manquait : le chat ne peut pas exécuter le
+        code d'un plugin sur un booléen qu'il écrit lui-même. Le jeton porte sur
+        la racine, le plugin, l'empreinte des fichiers et ces paramètres exacts.
+        """
+        if not name:
+            return "Sélectionnez d'abord un plugin."
+        sets = [
+            [term.strip() for term in line.split(",") if term.strip()]
+            for line in str(keyword_sets or "").splitlines()
+            if line.strip()
+        ]
+        sets = [terms for terms in sets if terms]
+        if not sets:
+            return "❌ Au moins un ensemble de mots-clés est nécessaire au test."
+        try:
+            granted = plugins_api.issue_test_authorization(
+                self._plugin_root_value(),
+                name,
+                str(brief or ""),
+                sets,
+                plugins_api.parse_csv(languages),
+            )
+        except Exception as exc:  # noqa: BLE001 - l'UI affiche, elle ne lève pas
+            return f"❌ Autorisation refusée : {type(exc).__name__}: {exc}"
+        state = plugins_api.TEST_STATE_LABELS.get(
+            plugins_api.plugin_test_state(self._plugin_root_value(), name),
+            "inconnu",
+        )
+        return (
+            f"Jeton d'autorisation pour **{name}** (valable une fois, expire à "
+            f"`{granted['expires_at']}`, état du test : *{state}*) :\n\n"
+            f"```text\n{granted['token']}\n```\n\n"
+            "Collez-le dans la conversation. Toute modification des fichiers "
+            "du plugin annule l'autorisation."
         )
 
     def test_url_plugin(self, name):
@@ -1575,6 +1628,17 @@ class ResourcesTab(BasePage):
                 self.plugin_test_languages,
             ],
             outputs=[self.plugin_test_output],
+            show_progress="hidden",
+        )
+        self.btn_plugin_authorize.click(
+            self.authorize_plugin_test,
+            inputs=[
+                self.plugin_select,
+                self.plugin_test_brief,
+                self.plugin_test_keywords,
+                self.plugin_test_languages,
+            ],
+            outputs=[self.plugin_authorization_output],
             show_progress="hidden",
         )
         self.btn_plugin_snapshot.click(

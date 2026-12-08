@@ -20,6 +20,7 @@ from brained_search.mcp_server import create_server
 from brained_search.models import Claim, Passage, SearchResult, Trace
 from ktem.brained_search_tools import ChatToolbox
 from ktem.reasoning import brained_agents as ba
+from ktem.utils import plugins as plugins_api
 
 from kotaemon.base import LLMInterface, ToolMessage
 
@@ -540,6 +541,12 @@ def test_the_optimizer_agent_exposes_the_run_tools(saves_directory):
     tools = {tool.spec.name: tool for tool in pipeline._local_tools()}
 
     assert set(tools) == {
+        # lecture de l'état réel et des mesures (aucune écriture)
+        "effective_config",
+        "settings_reference",
+        "recent_searches",
+        "search_metrics",
+        # runs enregistrés
         "save_run",
         "list_runs",
         "load_run",
@@ -565,9 +572,98 @@ def test_the_optimizer_agent_exposes_the_run_tools(saves_directory):
 def test_the_optimizer_prompt_documents_the_run_tools():
     prompt = ba.optimizer_system_prompt()
 
-    for name in ("save_run", "list_runs", "load_run", "compare_runs", "delete_run"):
+    for name in (
+        "save_run",
+        "list_runs",
+        "load_run",
+        "compare_runs",
+        "delete_run",
+        "effective_config",
+        "settings_reference",
+        "recent_searches",
+        "search_metrics",
+    ):
         assert name in prompt
     assert "overwrite" in prompt, "la règle anti-écrasement est écrite noir sur blanc"
+
+
+def test_effective_config_shows_provenance_and_never_a_secret(
+    saves_directory, monkeypatch
+):
+    """La configuration effective porte sa provenance ; aucune clé ne sort."""
+    from ktem import optimizer_kit
+
+    monkeypatch.setenv("LANGSEARCH_API_KEY", "sk-langsearch-secret")
+    monkeypatch.setenv("DECODO_API_KEY", "sk-decodo-secret")
+    (saves_directory.parent / "app_data").mkdir(parents=True, exist_ok=True)
+    (saves_directory.parent / "app_data" / "profiles.json").write_text(
+        json.dumps({"profiles": {"brained_search": {"max_urls": 12}}}),
+        encoding="utf-8",
+    )
+
+    payload = optimizer_kit.effective_config()
+    text = json.dumps(payload, ensure_ascii=False)
+    assert "sk-langsearch-secret" not in text
+    assert "sk-decodo-secret" not in text
+
+    providers = {item["name"]: item for item in payload["providers"]}
+    assert providers["langsearch"]["configured"] is True
+    assert providers["decodo"]["configured"] is True
+    assert providers["anysearch"]["configured"] is False
+
+    balanced = payload["profiles"]["balanced"]
+    assert balanced["values"]["max_urls"]["value"] == 8
+    assert balanced["values"]["max_urls"]["source"] == "profil"
+    assert balanced["code_only"]["stage_share"]["search"] == 0.16
+    assert balanced["values"]["max_urls"]["editable"] is True
+
+
+def test_the_search_journal_feeds_the_optimizer_tools(saves_directory):
+    """Le journal écrit par l'orchestrateur se lit dans les deux outils."""
+    from brained_search.trace_journal import TraceJournal, build_record
+    from ktem import optimizer_kit
+
+    journal = TraceJournal(optimizer_kit.journal_path(), 50)
+    journal.append(
+        build_record(
+            None,
+            profile="balanced",
+            config_fingerprint="abc",
+            provider_calls={"searxng": {"calls": 2, "errors": 0, "duration_s": 1.5}},
+            lang=["fr"],
+        )
+    )
+
+    metrics = optimizer_kit.search_metrics()
+    assert metrics["records"] == 1
+    assert metrics["provider_calls"] == {"searxng": 2}
+    assert metrics["profiles"] == {"balanced": 1}
+
+    latest = optimizer_kit.recent_searches()
+    assert latest["count"] == 1
+    assert latest["searches"][0]["profile"] == "balanced"
+
+
+def test_the_settings_reference_is_generated_from_the_code():
+    """La référence des réglages suit le code : bornes, profils et secrets."""
+    from brained_search import settings_reference as ref
+
+    markdown = ref.render_markdown()
+    for profile in ref.PROFILES:
+        assert f"## Profil `{profile}`" in markdown
+    assert "stage_share" in markdown and "locks" in markdown
+    assert "1 – 50" in markdown, "les bornes viennent de SearchOptions"
+    # un champ secret est nommé mais sa valeur par défaut n'est jamais écrite
+    assert "`anysearch_api_key`" in markdown
+    secrets = {
+        item["name"] for item in ref.request_settings_catalog() if item["secret"]
+    }
+    assert "anysearch_api_key" in secrets
+    assert all(
+        item["default"] == "secret"
+        for item in ref.request_settings_catalog()
+        if item["secret"]
+    )
 
 
 def test_the_plugin_agent_exposes_the_creation_kit_and_never_activates(
@@ -631,21 +727,46 @@ def test_the_plugin_agent_exposes_the_creation_kit_and_never_activates(
         )
     assert "class Plugin(:" not in (root / "mon_plugin" / "plugin.py").read_text()
 
-    # le test exige un accord explicite : sans `confirmed`, rien n'est exécuté
-    with pytest.raises(Exception):
+    # le test exige un jeton venu de l'interface : sans lui, rien n'est exécuté
+    with pytest.raises(Exception, match="authorization"):
         tools["test_plugin"].handler({"name": "mon_plugin", "brief": "un brief"})
+    with pytest.raises(Exception, match="inconnu"):
+        tools["test_plugin"].handler(
+            {
+                "name": "mon_plugin",
+                "brief": "un brief",
+                "authorization": "0" * 32,
+            }
+        )
+
+    brief = "un brief suffisant pour le contrat"
+    granted = plugins_api.issue_test_authorization(
+        str(root), "mon_plugin", brief, [["test"]], []
+    )
     report = json.loads(
         tools["test_plugin"].handler(
             {
                 "name": "mon_plugin",
-                "brief": "un brief suffisant pour le contrat",
-                "confirmed": True,
+                "brief": brief,
+                "keyword_sets": [["test"]],
+                "authorization": granted["token"],
             }
         )
     )
     assert report["ok"] is True, report["errors"]
     assert report["test_state"] == "tested"
     assert (saves_directory / "plugin_tests.json").is_file()
+
+    # usage unique : le même jeton ne sert pas deux fois
+    with pytest.raises(Exception, match="déjà utilisé"):
+        tools["test_plugin"].handler(
+            {
+                "name": "mon_plugin",
+                "brief": brief,
+                "keyword_sets": [["test"]],
+                "authorization": granted["token"],
+            }
+        )
 
     # aucune activation n'a eu lieu
     state = json.loads(tools["list_plugins"].handler({}))
@@ -668,5 +789,6 @@ def test_the_plugin_prompt_documents_the_creation_kit():
         "snapshot_plugin",
     ):
         assert name in prompt
-    assert "confirmed" in prompt, "le test exige un accord explicite"
+    assert "authorization" in prompt, "le test exige un jeton, pas un booléen"
+    assert "confirmed" not in prompt, "un booléen du modèle ne prouve aucun accord"
     assert "Resources → Plugins" in prompt, "l'activation reste un geste utilisateur"

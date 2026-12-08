@@ -61,8 +61,9 @@ Documentation = "https://cinnamon.github.io/kotaemon/"
 
 [tool.codespell]
 skip = "*.js,*.css,*.map"
-# `llm` abbreviation for large language models
-ignore-words-list = "llm,fo"
+# `llm` abbreviation for large language models ; `formule` et `relie` sont
+# des mots français (prompts des agents), pas des fautes anglaises.
+ignore-words-list = "llm,fo,formule,relie"
 quiet-level = 3
 check-filenames = ""
 

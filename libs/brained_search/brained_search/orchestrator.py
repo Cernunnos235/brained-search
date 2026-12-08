@@ -29,6 +29,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+from . import usage
 from .cascade import attempts_of
 from .categories import (
     ANYSEARCH_PROVIDER,
@@ -67,7 +68,12 @@ from .citations import (
     supported_segments,
     verify_claim,
 )
-from .config import BrainedSearchConfig, LLMCallable, normalize_quota_mode
+from .config import (
+    BrainedSearchConfig,
+    LLMCallable,
+    normalize_quota_mode,
+    resolve_profile,
+)
 from .fusion import (
     bm25_scores,
     cap_passages,
@@ -145,6 +151,8 @@ from .rag import RAGHit, build_rag_queries
 from .routing import serves_language
 from .scrape import scrape_urls
 from .search_plugins import SearchPlugin
+from .trace_journal import DEFAULT_MAX_RECORDS as JOURNAL_DEFAULT_MAX_RECORDS
+from .trace_journal import TraceJournal, build_record
 
 logger = logging.getLogger(__name__)
 
@@ -461,6 +469,55 @@ class UnifiedSearchOrchestrator:
         self.category_sources = CategorySourceRegistry(
             self.config, plugin_registry=self.config.provider_plugins
         )
+
+    # ------------------------------------------------------- journal des traces
+    def journal(self) -> Optional[TraceJournal]:
+        """Journal des recherches, ou ``None`` quand il n'est pas configuré."""
+        path = str(getattr(self.config, "trace_journal_path", "") or "").strip()
+        if not path:
+            return None
+        max_records = int(
+            getattr(self.config, "trace_journal_max_records", 0)
+            or JOURNAL_DEFAULT_MAX_RECORDS
+        )
+        return TraceJournal(path, max_records)
+
+    def record_search(
+        self,
+        result: SearchResult,
+        *,
+        request: SearchRequest,
+        profile: str,
+        provider_calls: Optional[dict] = None,
+        first_pass: Optional[dict] = None,
+    ) -> Optional[dict]:
+        """Écrit la ligne de journal d'une recherche (**jamais bloquant**).
+
+        Retourne l'enregistrement écrit, ou ``None`` quand aucun journal n'est
+        configuré ou que l'écriture a échoué : une recherche ne doit pas
+        échouer parce que son journal n'a pas pu être écrit.
+        """
+        journal = self.journal()
+        if journal is None:
+            return None
+        try:
+            record = build_record(
+                result,
+                profile=profile,
+                config_fingerprint=str(
+                    getattr(self.config, "config_fingerprint", "") or ""
+                ),
+                provider_calls=provider_calls,
+                first_pass=first_pass,
+                quota_mode=self.quota_mode(request.options),
+                lang=list(request.options.lang or []),
+                categories=list(request.options.categories or []),
+            )
+            journal.append(record)
+        except Exception as exc:  # noqa: BLE001 - le journal ne casse pas la recherche
+            logger.info("journal des recherches indisponible: %s", exc)
+            return None
+        return record
 
     # ------------------------------------------------------------------ sel_LLM
     def sel_llm_settings(self, request: SearchRequest) -> SelLLMSettings:
@@ -3673,6 +3730,7 @@ class UnifiedSearchOrchestrator:
         self.last_trace = trace
         errors: list[PartialError] = []
         search_id = uuid.uuid4().hex[:12]
+        usage_before = usage.snapshot()
 
         def _remaining() -> float:
             return max(1.0, settings.deadline_s - (time.monotonic() - start))
@@ -3683,7 +3741,7 @@ class UnifiedSearchOrchestrator:
         trace.duration_s = round(time.monotonic() - start, 2)
         trace.tokens = {"synthesis": "skipped (raw)"}
         self.register_passages(search_id, passages)
-        return SearchResult(
+        result = SearchResult(
             search_id=search_id,
             answer=_format_raw_answer(request.brief, passages),
             passages=passages,
@@ -3708,6 +3766,13 @@ class UnifiedSearchOrchestrator:
                 },
             },
         )
+        self.record_search(
+            result,
+            request=request,
+            profile=resolve_profile(str(request.profile or "")),
+            provider_calls=usage.delta(usage_before, usage.snapshot()),
+        )
+        return result
 
     async def _second_pass_plan(
         self,
@@ -3809,6 +3874,9 @@ class UnifiedSearchOrchestrator:
         self.last_trace = trace
         errors: list[PartialError] = []
         search_id = uuid.uuid4().hex[:12]
+        # compteurs de fournisseurs avant la recherche : le journal ne garde que
+        # les appels réellement partis pendant cette recherche (usage.snapshot)
+        usage_before = usage.snapshot()
 
         def _remaining() -> float:
             return max(1.0, deadline - (time.monotonic() - start))
@@ -3841,6 +3909,24 @@ class UnifiedSearchOrchestrator:
         # brief et, sinon, a écrit les ensembles de mots-clés (4.md §4.34).
         # Repli : les manques repartent chez sel_LLM, comme avant.
         second_pass: dict = {}
+        # instantané du premier tour : la seconde synthèse réinitialise
+        # ``trace.tokens`` (et remplace la réponse), donc sans cette copie le
+        # journal ne dirait plus ce que le premier tour avait trouvé — ni si le
+        # second a apporté quoi que ce soit
+        first_pass = {
+            "stages": dict(trace.stages),
+            "tokens": {
+                key: trace.tokens[key]
+                for key in ("llm1_input_tokens_est", "coverage", "strict_answer")
+                if key in trace.tokens
+            },
+            "claims_total": len(claims),
+            "claims_verified": sum(
+                1 for claim in claims if claim.verification == "verified"
+            ),
+            "missing": len(missing),
+            "duration_s": round(time.monotonic() - start, 2),
+        }
         if settings.second_pass and "web" in request.sources and _remaining() > 10.0:
             mode = self.quota_mode(request.options)
             web_queries, followup_sets, origin = await self._second_pass_plan(
@@ -3947,7 +4033,7 @@ class UnifiedSearchOrchestrator:
             trace.tokens["second_pass"] = second_pass
         trace.duration_s = round(time.monotonic() - start, 2)
         self.register_passages(search_id, passages)
-        return SearchResult(
+        result = SearchResult(
             search_id=search_id,
             answer=answer,
             claims=claims,
@@ -3977,6 +4063,14 @@ class UnifiedSearchOrchestrator:
                 },
             },
         )
+        self.record_search(
+            result,
+            request=request,
+            profile=resolve_profile(str(request.profile or "")),
+            provider_calls=usage.delta(usage_before, usage.snapshot()),
+            first_pass=first_pass,
+        )
+        return result
 
     def research_sync(self, request: SearchRequest) -> SearchResult:
         """Version synchrone (pour Gradio) : exécute la boucle async dans un thread."""

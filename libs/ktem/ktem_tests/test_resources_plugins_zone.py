@@ -387,6 +387,33 @@ def test_test_plugin_shows_bounded_output_and_keeps_activation_state(tab, monkey
     assert len(long) < 6_000
 
 
+def test_the_agent_authorization_is_issued_by_the_interface_only(tab, plugins_root):
+    """Le jeton du chat ne s'obtient que par un clic, jamais dans la conversation."""
+    message = tab.authorize_plugin_test(
+        "demo", "un brief suffisamment long", "python, version\njournal", "fr, en"
+    )
+
+    assert "Jeton d'autorisation" in message
+    token = message.split("```text\n", 1)[1].split("```", 1)[0].strip()
+    assert len(token) == 32
+
+    record = plugin_api._read_authorizations()[token]
+    assert record["name"] == "demo"
+    assert record["fingerprint"] == plugin_api.plugin_fingerprint(plugins_root, "demo")
+    assert record["languages"] == ["fr", "en"]
+
+    # le même jeton ouvre exactement ce test, une fois
+    plugin_api.consume_test_authorization(
+        plugins_root,
+        "demo",
+        token,
+        "un brief suffisamment long",
+        [["python", "version"], ["journal"]],
+        ["fr", "en"],
+    )
+    assert "Sélectionnez" in tab.authorize_plugin_test(None, "brief", "python", "fr")
+
+
 def test_snapshot_activate_and_restore_call_the_agreed_api(tab, monkeypatch):
     calls: list[tuple[object, ...]] = []
 

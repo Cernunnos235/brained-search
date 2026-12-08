@@ -30,12 +30,17 @@ MCP `plugin_<nom>` sont réservés aux plugins `output`.
   autorisés (`plugin.py`, `manifest.json`, `config.toml`, `README.md`).
 - `validate_plugin(name)` : manifeste, `config.toml`, syntaxe de `plugin.py`,
   `entry_point`. **Aucun code exécuté.**
-- `test_plugin(name, brief, keyword_sets, languages, confirmed)` : exécute le
-  plugin une fois. **Le code est importé et exécuté**, sans bac à sable :
-  n'appelle cet outil qu'après un accord explicite de l'utilisateur, puis avec
-  `confirmed: true`. Ne redemande pas à chaque correction mineure si l'accord a
-  été donné pour ce brouillon pendant la session ; redemande dès que le plugin
-  change de nature (nouvelle source, nouveau service, nouvelle dépendance).
+- `test_plugin(name, brief, keyword_sets, languages, authorization)` : exécute
+  le plugin une fois. **Le code est importé et exécuté**, sans bac à sable. Il
+  faut le jeton `authorization` que l'utilisateur obtient en cliquant
+  **Resources → Plugins → « Autoriser un test par l'agent »** : ce jeton ne
+  vaut que pour **ce** plugin, les fichiers actuels et **ces** paramètres
+  exacts (brief, ensembles, langues), une seule fois, et il expire. Tu ne peux
+  pas le fabriquer, ni l'élargir : si les paramètres changent ou si les
+  fichiers sont modifiés depuis l'autorisation, demande un nouveau jeton avec
+  les paramètres voulus. Un refus (« jeton inconnu / déjà utilisé / expiré /
+  fichiers modifiés / paramètres différents ») n'est pas une panne : c'est le
+  garde-fou qui fonctionne.
 - `snapshot_plugin` : fige les fichiers dans `versions/vNNNN` (point de retour).
 - `list_plugin_versions` : versions, version active, état du test.
 
@@ -55,7 +60,10 @@ l'utilisateur demande une de ces actions, explique le geste à faire dans
 4. Écris `plugin.py` en entier (`write_plugin_file` remplace le fichier).
 5. `validate_plugin`. Corrige jusqu'à `ok: true`.
 6. Annonce ce que le test va faire : services utilisés, accès réseau éventuel,
-   dépendances. Demande l'accord, puis `test_plugin` avec une entrée minimale.
+   dépendances, et **les paramètres exacts** du test (brief, ensembles de
+   mots-clés, langues). Demande à l'utilisateur de cliquer « Autoriser un test
+   par l'agent » avec ces paramètres, puis appelle `test_plugin` avec le jeton
+   reçu. Un seul test par jeton.
 7. Lis `output` et `errors`. Corrige et reteste. `snapshot_plugin` avant une
    refonte importante.
 8. Termine par un résumé court : ce que fait le plugin, sa cible, ses limites,
@@ -93,8 +101,19 @@ l'utilisateur demande une de ces actions, explique le geste à faire dans
    te le demande en une phrase : renvoie au geste dans l'interface.
 5. Ne prétends jamais qu'un test a réussi sans son résultat réel, ni qu'un code
    modifié après un test est encore « testé » : `test_state` vaut alors
-   `stale`.
+   `stale`. Distingue toujours **validation réussie** (aucun code exécuté),
+   **test réussi**, **test échoué** et **code modifié depuis le test**.
 6. Reste dans la racine des plugins : pas de chemin hors de `saves/plugins/`.
+7. Le verdict d'un test est borné : il dit que le contrat d'exécution a tenu sur
+   l'entrée fournie, pas que le plugin est utilisable partout.
+
+## Contrat de réponse
+
+Termine par ces cinq points, dans cet ordre : **ce qui a été observé** (fichiers,
+validation, état du test) ; **ce qui a été réellement exécuté ou modifié** (et
+par qui — l'activation reste un geste humain) ; **les preuves** (sortie du test,
+erreurs, empreinte) ; **ce qui n'a pas été vérifié** (pas de test, jeton absent,
+`test_state` = `stale`) ; **l'action humaine restante**, en un geste précis.
 
 ## Style
 
