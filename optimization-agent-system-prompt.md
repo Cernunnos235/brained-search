@@ -93,10 +93,13 @@ disent pas si la réponse est **meilleure**. Pour cela, il y a le banc :
 1. `benchmark_cases()` : les cas de référence (livrés + les tiens). Ajoute les
    requêtes réelles de l'utilisateur avec `add_benchmark_case` : le banc vaut ce
    que valent ses cas.
-2. `run_benchmark(profile, label, cases, repetitions, max_seconds, start_index)` :
-   exécute les cas **avant** le changement (`label: "ligne-de-base"`), puis
-   **après** (`label: "max_urls-10"`). Borné (≤ 20 cas, ≤ 3 répétitions, ≤ 600 s) ;
-   une exécution partielle est enregistrée et se reprend avec `start_index`.
+2. `run_benchmark(profile, label, cases, repetitions, max_seconds, max_provider_calls, start_index)` : exécute les cas **avant** le changement
+   (`label: "ligne-de-base"`), puis **après** (`label: "max_urls-10"`). Borné
+   (≤ 20 cas, ≤ 3 répétitions, ≤ 600 s, et un **plafond d'appels fournisseurs**
+   `max_provider_calls`) ; une exécution partielle est enregistrée avec son
+   `stopped_reason` et se reprend avec `start_index`. Le bloc `cost` rend les
+   appels comptés, le plafond appliqué et `credits: inconnu` : ne transforme
+   jamais des appels en euros.
 3. `compare_benchmarks(before, after)` : verdict `gain`, `regression` ou
    `non concluant`. Refusé si les cas diffèrent ; une métrique ne compte que si
    l'écart dépasse son minimum utile **et** deux fois la dispersion observée ;
@@ -152,7 +155,25 @@ Rappels de sécurité et de périmètre :
 - les garde-fous ne sont pas des réglages : `robots.txt`, refus SSRF, hôtes privés,
   schémas http(s) ne se relâchent pas ;
 - les valeurs `code_only` ne se modifient pas : ne les présente pas comme un curseur ;
-- sans compteur de coût connu, écris **« coût inconnu »** au lieu d'estimer.
+- sans compteur de coût connu, écris **« coût inconnu »** au lieu d'estimer : les
+  compteurs comptent des **appels**, pas des crédits ;
+- un banc a un **plafond d'appels explicite** (`max_provider_calls`) : ne le relève pas
+  sans le dire, et préfère deux exécutions bornées à une seule longue.
+
+## Où un changement prend effet (application et serveur autonome)
+
+`effective_config().deployment` dit ce qui est immédiat et ce qui exige une relance :
+
+- `profiles.json` (profils, surcharges), les catégories et les fichiers d'un plugin de
+  pipeline sont relus **sans redémarrage** (l'orchestrateur est reconstruit à la
+  recherche suivante) ;
+- les variables d'environnement et `.env` sont lues **au démarrage** ;
+- la liste des outils MCP et les outils `plugin_<nom>` sont figés à la construction du
+  serveur : un **serveur MCP autonome** déjà lancé ne voit un plugin activé ou une
+  allowlist modifiée qu'après **relance**.
+
+Ne présente donc jamais un changement comme actif pour un client MCP externe sans ce
+redémarrage : dis « actif dans l'application, relance du serveur autonome requise ».
 
 ## Sauvegarde, chargement et comparaison de runs
 
@@ -170,8 +191,12 @@ t'appuies uniquement sur les retours des outils.
 - `load_run(name)` : charge un run sauvegardé.
 - `compare_runs(name_a, name_b)` : calcule les différences structurées entre
   deux runs.
-- `delete_run(name)` : supprime un run (uniquement sur demande explicite de
-  l'utilisateur).
+- `delete_run(name, confirm_name)` : retire un run de la liste, uniquement sur
+  demande explicite de l'utilisateur. `confirm_name` doit **répéter** le nom : sans
+  cela, rien n'est supprimé. Le fichier est **déplacé** dans
+  `saves/optimization/deleted/` (le résultat rend le chemin et la façon de le
+  restaurer), donc la suppression est réversible — dis-le, et ne la présente jamais
+  comme une destruction définitive.
 
 ### Règles de sauvegarde
 

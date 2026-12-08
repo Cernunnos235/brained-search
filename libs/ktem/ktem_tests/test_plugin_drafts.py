@@ -1,11 +1,13 @@
-"""Tests des brouillons de plugin (``saves/plugins/``) et de leur onglet.
+"""Tests des brouillons de plugin (``saves/plugin_drafts/``) et de leur onglet.
 
 Un brouillon est une **donnée** : la même définition que « Créer » installerait
 (URL validée, nom dérivé, manifeste, configuration), écrite sous
-``saves/plugins/``. Ce qui doit être vrai : aucun dossier de plugin n'est créé,
-aucune allowlist n'est touchée, un brouillon existant n'est remplacé qu'après
-confirmation, un secret ne sort jamais en clair, et la comparaison ne charge
-jamais le code d'un plugin installé.
+``saves/plugin_drafts/`` — donc **hors** de la racine des plugins. Ce qui doit
+être vrai : aucun dossier de plugin n'est créé, aucune allowlist n'est touchée,
+un brouillon existant n'est remplacé qu'après confirmation, un secret ne sort
+jamais en clair, la comparaison ne charge jamais le code d'un plugin installé,
+et le chemin contrôlé brouillon → création désactivée → validation passe par
+les mêmes garde-fous que « Créer ».
 """
 
 from __future__ import annotations
@@ -106,7 +108,11 @@ def test_a_draft_is_saved_masked_and_listed_with_its_url(isolated_dirs):
 
     path = plugin_api.save_plugin_draft("page_exemple", definition)
 
-    assert path == isolated_dirs.parent / "saves" / "plugins" / "page_exemple.json"
+    # le brouillon ne cohabite plus avec les dossiers de plugins
+    assert (
+        path == isolated_dirs.parent / "saves" / "plugin_drafts" / "page_exemple.json"
+    )
+    assert not (isolated_dirs.parent / "saves" / "plugins").exists()
     text = path.read_text(encoding="utf-8")
     assert "sk-secret" not in text, "un brouillon ne contient jamais de secret"
     rows = plugin_api.list_plugin_drafts()
@@ -189,6 +195,93 @@ def test_deleting_a_draft_never_touches_an_installed_plugin(isolated_dirs):
     assert (isolated_dirs / "page_exemple" / "plugin.py").is_file()
 
 
+def test_a_draft_written_at_the_old_place_is_still_read_and_listed(isolated_dirs):
+    """Un brouillon d'une version antérieure reste lisible, sans être réécrit."""
+    legacy = isolated_dirs.parent / "saves" / "plugins"
+    legacy.mkdir(parents=True)
+    definition = plugin_api.plugin_draft_definition(
+        None, "page_exemple", "https://exemple.org/page"
+    )
+    (legacy / "page_exemple.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "kind": "plugins",
+                "name": "page_exemple",
+                "created_at": "2024-01-01T00:00:00+00:00",
+                "updated_at": "2024-01-01T00:00:00+00:00",
+                "metadata": {"url": "https://exemple.org/page"},
+                "payload": definition,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    rows = plugin_api.list_plugin_drafts()
+    assert [(row["name"], row.get("legacy")) for row in rows] == [
+        ("page_exemple", True)
+    ]
+    assert plugin_api.load_plugin_draft("page_exemple")["legacy"] is True
+
+    # un enregistrement du même nom passe au nouveau dossier : l'ancien fichier
+    # n'est plus listé et le plugin installé du même nom reste intact
+    plugin_api.save_plugin_draft("page_exemple", definition, overwrite=True)
+    rows = plugin_api.list_plugin_drafts()
+    assert [(row["name"], bool(row.get("legacy"))) for row in rows] == [
+        ("page_exemple", False)
+    ]
+    assert (isolated_dirs.parent / "saves" / "plugin_drafts").is_dir()
+
+
+def test_a_draft_installs_as_a_disabled_validated_plugin(isolated_dirs):
+    """Chemin contrôlé : brouillon → création désactivée → validation."""
+    definition = plugin_api.plugin_draft_definition(
+        None, "page_exemple", "https://exemple.org/page", "Ma source"
+    )
+    plugin_api.save_plugin_draft("page_exemple", definition)
+
+    result = plugin_api.install_plugin_draft("page_exemple", isolated_dirs)
+
+    assert result["installed"]["name"] == "page_exemple"
+    assert result["installed"]["enabled"] is False, "l'installation n'active jamais"
+    assert result["validation"]["ok"] is True, result["validation"]["errors"]
+    assert result["test_state"] == "never"
+    config = (isolated_dirs / "page_exemple" / "config.toml").read_text()
+    assert config.startswith("enabled = false\n"), config
+    # le brouillon reste un brouillon : il n'est ni consommé ni supprimé
+    assert [row["name"] for row in plugin_api.list_plugin_drafts()] == ["page_exemple"]
+    # rien n'est activé : le plugin n'est pas dans l'allowlist
+    assert plugin_api.safe_dashboard_state(isolated_dirs)["allowlist"] == []
+
+
+def test_installing_a_draft_never_overwrites_a_plugin_folder(isolated_dirs):
+    _install_plugin(isolated_dirs, "page_exemple")
+    plugin_api.save_plugin_draft(
+        "page_exemple",
+        plugin_api.plugin_draft_definition(
+            None, "page_exemple", "https://exemple.org/autre"
+        ),
+    )
+
+    with pytest.raises(ValueError, match="existe déjà"):
+        plugin_api.install_plugin_draft("page_exemple", isolated_dirs)
+
+    # le dossier installé n'a pas bougé
+    assert (
+        "exemple.org/autre"
+        not in (isolated_dirs / "page_exemple" / "config.toml").read_text()
+    )
+
+
+def test_installing_a_draft_without_url_is_refused(isolated_dirs):
+    plugin_api.save_plugin_draft("orphelin", {"name": "orphelin", "target": "output"})
+
+    with pytest.raises(ValueError, match="sans URL"):
+        plugin_api.install_plugin_draft("orphelin", isolated_dirs)
+
+    assert not (isolated_dirs / "orphelin").exists()
+
+
 # ---------------------------------------------------------------------------
 # Onglet Resources → Plugins
 # ---------------------------------------------------------------------------
@@ -265,3 +358,28 @@ def test_the_tab_refreshes_its_draft_menu(isolated_dirs):
     )
 
     assert tab.refresh_plugin_drafts()["choices"] == ["page_exemple"]
+
+
+def test_the_tab_installs_a_draft_as_a_disabled_plugin(isolated_dirs):
+    """« Installer ce brouillon » crée un dossier désactivé, jamais actif."""
+    tab = _build_tab()
+    tab.save_url_plugin_draft("page_exemple", "https://exemple.org/page", "", False)
+
+    message, name_field = tab.install_url_plugin_draft("page_exemple")
+
+    assert "désactivé" in message
+    assert "Validation statique réussie" in message
+    assert name_field["value"] == "page_exemple"
+    config = (isolated_dirs / "page_exemple" / "config.toml").read_text()
+    assert config.startswith("enabled = false\n"), config
+    state = plugin_api.safe_dashboard_state(isolated_dirs)
+    assert state["allowlist"] == [], "installer n'ajoute pas à la liste d'autorisation"
+
+
+def test_the_tab_refuses_to_install_without_a_draft(isolated_dirs):
+    tab = _build_tab()
+
+    message, name_field = tab.install_url_plugin_draft("")
+
+    assert "Choisissez" in message
+    assert name_field == gr.update()

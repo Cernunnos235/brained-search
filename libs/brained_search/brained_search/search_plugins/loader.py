@@ -946,9 +946,36 @@ def test_plugin(
     services: PluginServices | None = None,
     timeout_s: float | None = 5.0,
     include_disabled: bool = True,
+    isolate: bool | None = None,
 ) -> dict[str, Any]:
-    """UI wrapper that may test disabled plugins without enabling them."""
-    return run_plugin_once(
+    """Essai d'un plugin, **désactivé compris**, dans un bac à sable par défaut.
+
+    ``isolate=None`` (défaut) exécute l'essai dans un sous-processus vidé de
+    son environnement (:func:`sandbox.run_isolated`) dès que le plugin est
+    désigné par son nom et sans services injectés — c'est le cas d'un essai
+    depuis l'interface ou depuis l'agent, où le code du plugin est du code
+    fraîchement écrit. Un objet ``plugin`` déjà chargé ou des ``services``
+    fournis par l'appelant gardent le chemin en processus (le pipeline, qui a
+    un orchestrateur à passer) ; ``isolate=False`` force ce chemin.
+
+    Les deux chemins rendent le **même rapport** ; celui du bac à sable porte en
+    plus un bloc ``sandbox`` (réseau coupé ou déclaré, processus tué ou non).
+    """
+    if isolate is None:
+        isolate = plugin is None and services is None
+    if isolate and plugin is None:
+        from .sandbox import run_isolated
+
+        return run_isolated(
+            name or "",
+            root=root,
+            brief=brief,
+            keyword_sets=keyword_sets,
+            languages=languages,
+            timeout_s=timeout_s,
+            include_disabled=include_disabled,
+        )
+    report = run_plugin_once(
         name=name,
         root=root,
         plugin=plugin,
@@ -959,3 +986,16 @@ def test_plugin(
         timeout_s=timeout_s,
         include_disabled=include_disabled,
     )
+    if isinstance(report, dict):
+        report.setdefault(
+            "sandbox",
+            {
+                "isolated": False,
+                "reason": (
+                    "plugin fourni en mémoire"
+                    if plugin is not None
+                    else "services injectés par l'appelant"
+                ),
+            },
+        )
+    return report

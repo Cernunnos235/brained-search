@@ -27,6 +27,7 @@ from .contract import (
     _NAME_RE,
     API_VERSION,
     DEFAULT_PLUGIN_LOCAL,
+    DEFAULT_PLUGIN_NETWORK,
     DEFAULT_PLUGIN_RESULTS,
     MAX_DESCRIPTION_CHARS,
     MAX_PLUGIN_RESULTS,
@@ -683,6 +684,18 @@ def _manifest_metadata(
         else:
             meta["timeout_s"] = number
 
+    # ``network`` est une **déclaration de besoin**, pas un droit : un test de
+    # plugin s'exécute dans un sous-processus au réseau coupé, sauf si le
+    # manifeste dit que le plugin lit des pages (gabarit ``fetch``, plugin créé
+    # depuis une URL). C'est la seule clé qui change l'environnement d'un test.
+    network = manifest.get("network")
+    if network is None:
+        meta["network"] = DEFAULT_PLUGIN_NETWORK
+    elif isinstance(network, bool):
+        meta["network"] = network
+    else:
+        errors.append("manifest.json : network doit être un booléen")
+
     return meta, errors
 
 
@@ -920,6 +933,7 @@ def _describe_dir(root: Path, child: Path) -> dict[str, Any]:
         "local": DEFAULT_PLUGIN_LOCAL,
         "weight": None,
         "timeout_s": None,
+        "network": DEFAULT_PLUGIN_NETWORK,
         "errors": [],
     }
     versions_dir = child / "versions"
@@ -957,6 +971,7 @@ def _describe_dir(root: Path, child: Path) -> dict[str, Any]:
     ):
         if key in meta:
             entry[key] = meta[key]
+    entry["network"] = bool(meta.get("network", DEFAULT_PLUGIN_NETWORK))
     active = meta["active_version"]
     entry["active_version"] = active
     entry["profiles"] = list(meta.get("profiles", PIPELINE_PROFILES))
@@ -1198,6 +1213,38 @@ def _contract_checks(
     return errors, warnings
 
 
+#: Modules dont l'import trahit un accès réseau direct (interdit par le
+#: contrat, et coupé pendant un test isolé).
+_NETWORK_MODULES: tuple[str, ...] = (
+    "socket",
+    "ssl",
+    "http",
+    "urllib",
+    "urllib3",
+    "requests",
+    "httpx",
+    "aiohttp",
+    "ftplib",
+    "smtplib",
+    "telnetlib",
+    "xmlrpc",
+    "websocket",
+    "websockets",
+)
+
+
+def _imported_roots(tree: "ast.Module") -> set[str]:
+    """Modules importés par un AST, à leur racine (``http.client`` → ``http``)."""
+    roots: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                roots.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            roots.add(node.module.split(".")[0])
+    return roots
+
+
 def _module_names(tree: "ast.Module") -> set[str]:
     """Noms définis au niveau du module (classes, fonctions, affectations)."""
     names: set[str] = set()
@@ -1214,6 +1261,16 @@ def _module_names(tree: "ast.Module") -> set[str]:
             for alias in node.names:
                 names.add(alias.asname or alias.name.split(".")[0])
     return names
+
+
+def _manifest_keys(effective: Path) -> set[str]:
+    """Clés présentes dans le manifeste d'un dossier (vide s'il est illisible)."""
+    path = effective / "manifest.json"
+    try:
+        manifest = _read_manifest(path)
+    except (OSError, ValueError):
+        return set()
+    return set(manifest) if isinstance(manifest, dict) else set()
 
 
 def validate_plugin_folder(
@@ -1271,6 +1328,12 @@ def validate_plugin_folder(
         )
     if not entry.get("has_config"):
         result["warnings"].append("config.toml absent : `enabled` vaut true par défaut")
+    if "network" not in _manifest_keys(effective):
+        result["warnings"].append(
+            "manifest.json ne déclare pas `network` : le test s'exécute réseau "
+            'coupé. Ajoutez `"network": true` si le plugin lit des pages '
+            "(gabarits `fetch` et plugins créés depuis une URL)"
+        )
 
     plugin_path = effective / "plugin.py"
     source = ""
@@ -1311,6 +1374,15 @@ def validate_plugin_folder(
             )
             errors.extend(contract_errors)
             result["warnings"].extend(contract_warnings)
+        network_imports = sorted(_imported_roots(tree) & set(_NETWORK_MODULES))
+        if network_imports and not entry.get("network"):
+            result["warnings"].append(
+                "plugin.py importe "
+                + ", ".join(f"`{name}`" for name in network_imports)
+                + " sans que le manifeste déclare `network: true` : le test "
+                "s'exécute réseau coupé, et un accès direct sort du contrat "
+                "(la lecture d'une page passe par `services.fetch_url`)"
+            )
 
     result["errors"] = errors
     result["ok"] = not errors
@@ -1661,8 +1733,14 @@ def _check_template(
     return template, target, uses, name
 
 
-def _manifest_for(name: str, target: str, uses: str) -> dict[str, Any]:
-    """Manifeste par défaut d'un plugin créé depuis l'interface."""
+def _manifest_for(
+    name: str, target: str, uses: str, network: bool = DEFAULT_PLUGIN_NETWORK
+) -> dict[str, Any]:
+    """Manifeste par défaut d'un plugin créé depuis l'interface.
+
+    ``network`` suit le gabarit : seul ``fetch`` lit des pages, donc seul lui
+    déclare un besoin de réseau (sans quoi son test s'exécuterait réseau coupé).
+    """
     return {
         "name": name,
         "api_version": API_VERSION,
@@ -1672,6 +1750,7 @@ def _manifest_for(name: str, target: str, uses: str) -> dict[str, Any]:
         "max_results": DEFAULT_PLUGIN_RESULTS,
         "profiles": list(PIPELINE_PROFILES),
         "local": DEFAULT_PLUGIN_LOCAL,
+        "network": bool(network),
         "active_version": None,
         "version": 0,
     }
@@ -1734,7 +1813,10 @@ def create_plugin(
         _write_text_atomic(
             base / "plugin.py", _plugin_skeleton(name, target, uses, template)
         )
-        _write_json(base / "manifest.json", _manifest_for(name, target, uses))
+        _write_json(
+            base / "manifest.json",
+            _manifest_for(name, target, uses, network=template == "fetch"),
+        )
         _write_text_atomic(base / "config.toml", _toml_dumps({"enabled": False}))
         _write_text_atomic(
             base / "README.md", _plugin_readme(name, target, uses, template)
@@ -2510,6 +2592,7 @@ def url_plugin_definition(name: str, url: str, title: str = "") -> dict[str, Any
         "max_results": DEFAULT_PLUGIN_RESULTS,
         "profiles": list(PIPELINE_PROFILES),
         "local": False,
+        "network": True,
         "active_version": None,
         "version": 0,
         "description": description,

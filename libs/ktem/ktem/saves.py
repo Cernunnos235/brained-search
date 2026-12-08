@@ -30,6 +30,13 @@ porte l'allowlist et cette racine (voir
 :mod:`brained_search.search_plugins.settings`). Déplacer le dossier des
 sauvegardes (``BRAINED_SAVES_DIR``) déplace donc aussi les plugins.
 
+Les **brouillons de plugin** sont des données, pas des plugins : ils
+s'enregistrent sous ``saves/plugin_drafts/<nom>.json`` et ne partagent donc
+plus le dossier des dossiers de plugins. Un brouillon écrit par une version
+précédente sous ``saves/plugins/<nom>.json`` reste lisible
+(:func:`ktem.utils.plugins.list_plugin_drafts` le liste), mais toute écriture
+va dans le nouveau dossier.
+
 Les secrets (clés d'API, jetons) sont **masqués** (``"***"``) : un fichier de
 sauvegarde doit pouvoir être déplacé sans faire fuiter une clé. Au
 chargement, une valeur ``"***"`` est ignorée : le champ garde sa valeur
@@ -201,7 +208,12 @@ def mask_secrets(value):
 SCHEMA_VERSION = 1
 
 #: Sous-dossiers de ``saves/`` qui portent des sauvegardes nommées.
-KINDS = ("unified_search", "optimization", "plugins")
+#:
+#: ``plugins`` est **aussi** la racine par défaut des plugins de pipeline
+#: (``saves/plugins/<nom>/``). Les brouillons de plugin ont donc leur propre
+#: dossier, ``plugin_drafts`` : un fichier de brouillon ne cohabite plus avec
+#: les dossiers de plugins, qui sont les seuls à piloter l'application.
+KINDS = ("unified_search", "optimization", "plugins", "plugin_drafts")
 
 #: Longueur maximale d'un nom (les systèmes de fichiers en acceptent 255).
 MAX_NAME_CHARS = 120

@@ -4,25 +4,29 @@ Suivi de l'application des conseils de `agent 1 propositions.md` et
 `agent 2 réponse.md`. Ce fichier est mis à jour à chaque lot de travail : il dit
 ce qui est **fait et vérifié**, ce qui **reste**, et ce qui attend une décision.
 
-Dernière mise à jour : lot 5 (voir §1.11) — validation statique et trace de test par racine.
+Dernière mise à jour : lot 6 (voir §1.12) — brouillons avec une suite, agent
+plugins économe en tours, tests de plugin isolés, coûts et rétention bornés.
 
 ## Reprise rapide (pour une nouvelle session)
 
-- Branche `feat/plugin-creation-kit`, **rien n'est poussé**. Cinq commits locaux :
+- Branche `feat/plugin-creation-kit`, **rien n'est poussé**. Commits locaux :
   `9104cba` (état réel, journal, autorisation de test), `83157d7` (écriture
   contrôlée), `b7736e5` (banc d'essai), `799c00b` (signal 👍/👎), `4fc3a46`
-  (validation statique, trace par racine).
+  (validation statique, trace par racine), et le lot 6 (§1.12).
 - Vérifier avant de toucher quoi que ce soit :
   `.venv/bin/python -m pytest libs/brained_search/tests libs/ktem/ktem_tests -q`
-  (attendu : 1502 passed) et `.venv/bin/pre-commit run --files <modifiés>`.
+  (attendu : 1528 passed) et `.venv/bin/pre-commit run --files <modifiés>`.
 - Contrainte de fond : application **pour particuliers**. Un ajout doit se
   justifier par son utilité concrète ; pas d'isolation par conteneur, pas de
   moteur de workflow.
-- Prochaine étape proposée : 2.7 (économie des tours de l'agent plugins).
+- Prochaine étape : une première paire de bancs sur tes propres requêtes (les
+  chiffres, pas la mécanique), puis 2.10 si un client externe doit voir
+  `effective_config`.
 - Fichiers à ouvrir d'abord : ce document (§1 et §2), puis
   `libs/ktem/ktem/optimizer_kit.py` (outils de l'agent d'optimisation),
-  `libs/brained_search/brained_search/trace_journal.py` et `benchmark.py`, et
-  `libs/ktem/ktem/plugin_agent_kit.py` (kit de l'agent plugins).
+  `libs/brained_search/brained_search/trace_journal.py` et `benchmark.py`,
+  `libs/brained_search/brained_search/search_plugins/sandbox.py` (isolation des
+  tests) et `libs/ktem/ktem/plugin_agent_kit.py` (kit de l'agent plugins).
 
 ## 0. Convention de statut
 
@@ -275,6 +279,112 @@ prouver un import), agent 1 §6 / agent 2 §6 (trace par racine)._
 - Prompt de l'agent plugins mis à jour (ce que `validate_plugin` couvre, et ce
   qu'il ne prouve pas).
 
+### 1.12 Lot 6 — brouillons avec une suite, agent économe, tests isolés, coûts bornés (items 2.6 à 2.9) ✅
+
+_Conseils : agent 1 §7 (brouillons orphelins, séparation des dossiers), agent 1
+§2 (économie des tours), agent 2 §16 / agent 1 §P2 (isolation des tests),
+agent 1 §P1 sécurité (plafonds de coût, `delete_run`, hébergé vs autonome)._
+
+**2.6 Brouillons — décision : les garder et leur donner une suite.**
+
+- Un brouillon s'écrit désormais dans `saves/plugin_drafts/<nom>.json`, **hors**
+  de la racine des plugins (`saves/plugins/<nom>/`) : un fichier de brouillon ne
+  cohabite plus avec les dossiers qui pilotent l'application. Les brouillons
+  écrits par une version précédente restent listés (`legacy: true`) et lisibles ;
+  l'enregistrement du même nom passe au nouveau dossier.
+- Chemin contrôlé **brouillon → création désactivée → validation** :
+  `install_plugin_draft(name, root)` charge la définition, la réinstalle par
+  `create_url_plugin` (mêmes validations d'URL, de nom et de manifeste),
+  refuse d'écraser un dossier existant, et rend la validation statique avec
+  l'état du test. Bouton **« Installer ce brouillon (désactivé) »** dans
+  _Créer un plugin depuis une URL_ ; le brouillon n'est ni consommé ni supprimé.
+- Côté agent : **aucun outil de brouillon ajouté**, volontairement. Son parcours
+  est créer → valider → tester ; un brouillon est un geste d'interface, et la
+  création par l'agent est déjà désactivée + validée en un appel.
+- Tests : `ktem_tests/test_plugin_drafts.py` (séparation des dossiers, relecture
+  d'un ancien brouillon, installation désactivée, refus d'écraser, brouillon
+  sans URL, bouton de l'onglet).
+
+**2.7 Économie des tours de l'agent plugins (budget inchangé).**
+
+- `create_plugin` et `create_url_plugin` rendent maintenant le **squelette
+  utile** : les quatre fichiers créés (bornés) et la validation statique. Le
+  modèle n'a plus besoin de `plugin_template` puis `read_plugin_file` puis
+  `validate_plugin` pour voir son point de départ.
+- `read_plugin_file` accepte `filenames` : une seule lecture pour corriger
+  (`plugin.py` + `manifest.json`), donc un tour au lieu de deux.
+- `test_plugin` fait la **validation implicite** avant de consommer le jeton :
+  validation en échec ⇒ aucun code exécuté, jeton **non consommé** (il reste
+  valable pour les mêmes fichiers et paramètres).
+- Prompt : phrase de plan court avant la première écriture, `list_plugins` une
+  seule fois, pas de `validate_plugin` de confort entre l'écriture et le test,
+  parcours nominal annoncé en six tours.
+- `MAX_TOOL_STEPS` reste **6**, et un test le fige : il ne bougera qu'après une
+  mesure du nombre réel d'allers-retours (le parcours ci-dessus tient dans le
+  budget).
+- Tests : `ktem_tests/test_plugin_test_authorization.py` (squelette rendu avec
+  sa validation, lecture groupée, refus par validation sans consommer le jeton)
+  et `ktem_tests/test_brained_agents.py` (prompt et budget).
+
+**2.8 Isolation des tests de plugin — décision : sous-processus, pas de conteneur.**
+
+- `libs/brained_search/brained_search/search_plugins/sandbox.py` : l'essai
+  tourne dans un **sous-processus** (`sys.executable -I`), avec une requête JSON
+  sur l'entrée standard et un rapport JSON en sortie (borné à 200 000 octets).
+  L'enfant rend **le même rapport** que le chemin en processus, plus un bloc
+  `sandbox` (isolé, réseau, processus tué, code de sortie).
+- **Environnement vidé** : `PATH`, locale, `TMPDIR`/`HOME` (un dossier jetable)
+  et rien d'autre — ni clé, ni `.env`, ni `BRAINED_*`.
+- **Réseau coupé** sauf déclaration : le manifeste porte un champ `network`
+  (défaut `false`). Les gabarits `fetch` et les plugins créés depuis une URL
+  déclarent `network: true` (ils lisent des pages par `services.fetch_url`).
+  Réseau autorisé ou non, `os.system`, `os.popen`, `os.exec*` et
+  `subprocess.Popen` sont refusés dans l'enfant.
+- **Délai réel** : au-delà du délai du plugin (+ 3 s de marge de démarrage) le
+  processus est **tué** (`killed: true`). Un plugin bloqué à l'import est tué ;
+  un `search` qui bloque laisse son fil derrière lui, mais dans un processus qui
+  sort — donc plus jamais dans celui de l'application.
+- **Sorties bornées** : rapport tronqué côté enfant, lecture plafonnée côté
+  parent ; un JSON illisible devient un échec nommé, pas une exception.
+- Le test de l'interface et celui de l'agent passent **toujours** par le bac à
+  sable (`isolate=True` dans `ktem.utils.plugins.test_plugin`), même quand
+  l'application fournit des services : le bac à sable reconstruit les services
+  par défaut (`fetch_url` gardé, sans clé). Le pipeline, lui, garde le chemin en
+  processus et son rapport le dit (`sandbox.isolated: false`).
+- `validate_plugin` avertit désormais quand `plugin.py` importe un module réseau
+  sans que le manifeste déclare `network`, et quand la clé `network` est absente
+  (un ancien plugin de page doit l'ajouter pour être testable réseau ouvert).
+- Tests : `brained_search/tests/test_plugin_sandbox.py` (pid différent donc
+  processus séparé, environnement sans secret, `HOME` jetable, réseau coupé puis
+  autorisé, blocage tué au délai, processus interdit, rapport borné, lecture du
+  champ `network`, gabarits et plugin URL, chemin en processus annoncé) et
+  `ktem_tests/test_resources_plugins_zone.py` (l'onglet isole toujours).
+
+**2.9 Rétention, coût et hôtes.**
+
+- **Plafond de coût explicite** : `benchmark.run(..., max_provider_calls)` compte
+  les appels aux fournisseurs après chaque cas et **s'arrête** au plafond
+  (`stopped_reason: "provider_calls"`, exécution partielle reprenable). L'outil
+  `run_benchmark` expose `max_provider_calls` (1 à 1000, défaut 200) et rend un
+  bloc `cost` : appels comptés, plafond appliqué, `credits: "inconnu"` — les
+  compteurs comptent des appels, pas des crédits.
+- **Confirmation avant `delete_run`** : la signature devient
+  `delete_run(name, confirm_name)` ; sans le nom **répété**, rien n'est
+  supprimé. Le fichier est **déplacé** dans `saves/optimization/deleted/` (le
+  résultat donne le chemin et la façon de le restaurer) : la suppression est
+  réversible, et c'est dit au modèle.
+- **Hébergé vs autonome** : `effective_config().deployment` nomme les deux
+  hôtes, ce qui prend effet **sans redémarrage** (profils et surcharges,
+  catégories, fichiers d'un plugin de pipeline) et ce qui exige une **relance**
+  (variables d'environnement et `.env`, liste des outils MCP et outils
+  `plugin_<nom>`, serveur autonome), avec les fichiers partagés. Le prompt en
+  fait une section : un changement n'est jamais présenté comme actif pour un
+  client MCP externe sans ce redémarrage.
+- Tests : `brained_search/tests/test_benchmark.py` (arrêt au plafond,
+  `summarize` qui porte la raison, absence de plafond) et
+  `ktem_tests/test_brained_agents.py` (bloc `deployment`, suppression refusée
+  sans nom répété puis réversible, prompt qui nomme les trois règles).
+
 ### 1.8 Changements de comportement à connaître
 
 - **Rupture** : `test_plugin` n'accepte plus `confirmed`. Un client qui
@@ -284,6 +394,29 @@ prouver un import), agent 1 §6 / agent 2 §6 (trace par racine)._
   codespell (mots français des prompts, pas des fautes anglaises).
 - Nouveau journal sur disque : `saves/optimization/search_traces.jsonl`
   (créé à la première recherche).
+
+Lot 6 (§1.12) :
+
+- **Brouillons déplacés** : `saves/plugin_drafts/<nom>.json` (au lieu de
+  `saves/plugins/<nom>.json`). Les anciens fichiers restent lus et listés
+  (`legacy: true`) ; l'enregistrement d'un nom déjà pris passe au nouveau
+  dossier.
+- **Rupture** : `delete_run` exige `confirm_name` (le nom répété) et **déplace**
+  le run dans `saves/optimization/deleted/` au lieu de l'effacer.
+- **Rupture** : un essai de plugin s'exécute dans un sous-processus isolé par
+  défaut (`loader.test_plugin`). Un appelant qui passe un objet `plugin` ou des
+  `services` garde le chemin en processus, et `isolate=False` le force.
+  Conséquence pratique : les services de l'application ne traversent pas la
+  frontière du processus (le bac à sable reconstruit `fetch_url`, sans clé), et
+  les tests qui simulent un service doivent demander `isolate=False`.
+- **Nouveau champ de manifeste** `network` (défaut `false`) : sans lui, le test
+  s'exécute réseau coupé. Les plugins créés avant ce lot n'ont pas la clé — un
+  plugin de page doit ajouter `"network": true` pour être testable réseau
+  ouvert ; `validate_plugin` le signale.
+- `MAX_TOOL_STEPS` ne change pas (6) : l'économie de tours passe par les outils,
+  pas par le budget.
+- Un essai de plugin coûte désormais le démarrage d'un interpréteur (quelques
+  dixièmes de seconde) : la suite de tests de l'onglet passe de ~4 s à ~18 s.
 
 ---
 
@@ -296,10 +429,10 @@ prouver un import), agent 1 §6 / agent 2 §6 (trace par racine)._
 | 2.3  | **Signal utilisateur** — _fait au lot 4_ : boutons 👍/👎 dans l'onglet, journal borné, jointure par `search_id`, bloc `feedback` dans `search_metrics`, aucun outil d'écriture pour l'agent (voir §1.10)                                                       | agent 2 §10, agent 1 §4     | ✅     |
 | 2.4  | **Validation statique renforcée** — _fait au lot 5_ : `search` asynchrone, appels interdits refusés, doute si aucune `PluginOutput` ; les imports ne sont pas jugés (le test tranche) (voir §1.11)                                                             | agent 1 §3, agent 2 §19     | ✅     |
 | 2.5  | **Trace de test par racine** — _fait au lot 5_ : `plugin_test_record(name, root)` compare la racine ; deux racines de même nom ne partagent plus un verdict (voir §1.11)                                                                                       | agent 1 §6, agent 2 §6      | ✅     |
-| 2.6  | **Brouillons orphelins** : choisir entre un chemin contrôlé brouillon → création désactivée → validation, ou retirer la fonctionnalité ; séparer dossiers de plugins et fichiers de brouillons dans la racine                                                  | agent 1 §7                  | ❓     |
-| 2.7  | **Économie de tours de l'agent plugins** : faire rendre par `create_plugin` le squelette utile, validation implicite avant test, lectures groupées, plan court avant la première écriture ; n'augmenter `MAX_TOOL_STEPS` qu'après mesure                       | agent 1 §2                  | ⬜     |
-| 2.8  | **Isolation de l'exécution des tests** (sous-processus, environnement vidé, réseau coupé si le manifeste n'en déclare pas, délai réel, sorties bornées)                                                                                                        | agent 2 §16, agent 1 §P2    | ❓     |
-| 2.9  | **Rétention/confidentialité** : plafonds de coût explicites, confirmation avant `delete_run`, distinction orchestrateur hébergé / serveur MCP autonome (redémarrage)                                                                                           | agent 1 §P1 sécurité        | ⬜     |
+| 2.6  | **Brouillons orphelins** — _fait au lot 6, décision « garder + chemin contrôlé »_ : `saves/plugin_drafts/`, `install_plugin_draft` (désactivé puis validé), bouton d'onglet, anciens brouillons lisibles (voir §1.12)                                             | agent 1 §7                  | ✅     |
+| 2.7  | **Économie de tours de l'agent plugins** — _fait au lot 6_ : squelette et validation rendus par `create_plugin`, validation implicite avant test, `read_plugin_file(filenames)`, plan court ; `MAX_TOOL_STEPS` inchangé et figé (voir §1.12)                         | agent 1 §2                  | ✅     |
+| 2.8  | **Isolation de l'exécution des tests** — _fait au lot 6, sous-processus (pas de conteneur)_ : environnement vidé, réseau coupé sauf `network: true`, processus enfant interdit, délai qui tue, sorties bornées (voir §1.12)                                          | agent 2 §16, agent 1 §P2    | ✅     |
+| 2.9  | **Rétention/confidentialité** — _fait au lot 6_ : plafond `max_provider_calls` + bloc `cost` (`credits: inconnu`), `delete_run` confirmé et réversible, bloc `deployment` hébergé/autonome (voir §1.12)                                                              | agent 1 §P1 sécurité        | ✅     |
 | 2.10 | **`effective_config` sur l'endpoint MCP** (visible d'un client externe, pas seulement de l'agent du chat)                                                                                                                                                      | agent 2 §4                  | ✋     |
 
 ---
@@ -320,8 +453,21 @@ prouver un import), agent 1 §6 / agent 2 §6 (trace par racine)._
    l'invariant « le modèle ne fabrique pas l'accord ».
 3. **Journal** : 400 lignes, sans brief ni extrait. Cette rétention suffit-elle,
    ou faut-il un export par run ?
-4. **Isolation des tests de plugin** (2.8) : maintenant, ou seulement quand des
-   plugins tiers non fiables deviendront un cas d'usage ?
+4. ~~Isolation des tests de plugin (2.8) : maintenant, ou plus tard ?~~
+   **Tranché : maintenant**, en sous-processus (lot 6, §1.12) — pas de conteneur,
+   conformément à la contrainte « application pour particuliers ». Ce qui reste
+   ouvert : **le réseau est coupé par défaut**, et un plugin de page créé avant
+   ce lot doit déclarer `network: true` pour être testable réseau ouvert. Faut-il
+   un bouton « autoriser le réseau pour ce test » dans l'interface plutôt que la
+   clé du manifeste ?
+5. **Plafond d'appels du banc** : 200 par défaut, 1000 au maximum. Ce chiffre
+   est arbitraire — il borne ce qui est mesurable (des appels), pas une facture.
+   Le relève-t-on quand un fournisseur facturé est configuré, ou reste-t-il fixe
+   avec un message explicite quand il coupe l'exécution ?
+6. **Suppression d'un run** : `confirm_name` protège d'une suppression décidée
+   en passant, et le fichier va dans `deleted/`. Faut-il un outil de restauration
+   dans l'agent, ou un simple bouton dans l'interface (aujourd'hui : déplacer le
+   fichier à la main, comme le dit le message) ?
 
 ---
 
@@ -329,16 +475,17 @@ prouver un import), agent 1 §6 / agent 2 §6 (trace par racine)._
 
 ```bash
 # depuis la racine du dépôt
-.venv/bin/python -m pytest libs/brained_search/tests -q      # 1086 tests
-.venv/bin/python -m pytest libs/ktem/ktem_tests -q           # 385 tests
-.venv/bin/python -m pytest libs/brained_search/tests/test_benchmark.py -q  # 13 tests
-.venv/bin/python -m pytest libs/brained_search/tests/test_feedback.py -q   # 7 tests
+.venv/bin/python -m pytest libs/brained_search/tests -q      # 1125 tests
+.venv/bin/python -m pytest libs/ktem/ktem_tests -q           # 403 tests
+.venv/bin/python -m pytest libs/brained_search/tests/test_benchmark.py -q  # 15 tests
+.venv/bin/python -m pytest libs/brained_search/tests/test_plugin_sandbox.py -q  # 12 tests
+.venv/bin/python -m pytest libs/ktem/ktem_tests/test_plugin_drafts.py -q   # 17 tests
 .venv/bin/python scripts/generate_settings_reference.py --check
 .venv/bin/pre-commit run --files <fichiers modifiés>
 ```
 
 Les deux suites ensemble : `pytest libs/brained_search/tests libs/ktem/ktem_tests -q`
-→ 1502 tests au vert après le lot 5.
+→ 1528 tests au vert après le lot 6.
 
 Ce qui est **vérifié** par ces commandes : référence des réglages synchrone avec
 le code, absence de secret dans la configuration effective et le journal,
@@ -354,10 +501,19 @@ de comparer deux jeux de cas différents), et signal utilisateur (rattachement
 par `search_id`, refus d'un avis non rattachable, rotation, agrégats, jointure,
 boutons de l'onglet, absence d'outil d'écriture côté agent).
 
+Ce que le lot 6 ajoute à cette liste : isolation réelle de l'exécution des tests
+de plugin (processus séparé, environnement vidé, réseau coupé sauf déclaration,
+processus tué au délai), refus du test quand la validation statique échoue sans
+consommer le jeton, squelette et validation rendus par la création, brouillon
+installable en plugin désactivé, arrêt d'un banc au plafond d'appels, et
+suppression d'un run confirmée et réversible.
+
 Ce qui **n'est pas** vérifié ici : **aucun banc n'a encore été exécuté sur un
 déploiement réel** — la mécanique (cas, bornes, agrégats, verdict) est testée,
 les chiffres restent à produire par toi ; le coût en crédits des fournisseurs
-facturés (les compteurs comptent les appels, pas les crédits) ; et l'isolation
-des tests de plugin (2.8, non implémentée). Autrement dit : un réglage appliqué
-est prouvé **appliqué**, pas encore **meilleur** — il manque une première paire
-de bancs sur tes propres requêtes.
+facturés (les compteurs comptent les appels, pas des crédits, et le plafond borne
+des appels) ; l'isolation n'empêche pas un plugin malveillant d'écrire dans le
+dossier temporaire du bac à sable ni de consommer du CPU dans son propre
+processus (il n'a ni réseau, ni secret, ni processus enfant). Autrement dit : un
+réglage appliqué est prouvé **appliqué**, pas encore **meilleur** — il manque une
+première paire de bancs sur tes propres requêtes.

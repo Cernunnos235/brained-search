@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -519,7 +520,18 @@ def test_a_run_goes_round_the_whole_cycle(saves_directory):
     assert "moins" not in diff["summary_md"]
     assert diff["summary_md"]
 
-    ba.delete_run("run-2")
+    # la suppression exige le nom répété : un nom qui ne correspond pas ne
+    # supprime rien
+    with pytest.raises(Exception, match="non confirmée"):
+        ba.delete_run("run-2")
+    assert [row["name"] for row in ba.list_runs()] == ["run-2", "run-1"]
+
+    removed = ba.delete_run("run-2", confirm_name="run-2")
+    assert removed["deleted"] == "run-2"
+    # le fichier est déplacé, pas effacé : la suppression est réversible
+    assert Path(removed["trash"]).is_file()
+    assert Path(removed["trash"]).parent.name == "deleted"
+    assert "restore" in removed
     assert [row["name"] for row in ba.list_runs()] == ["run-1"]
     with pytest.raises(Exception, match="introuvable"):
         ba.load_run("run-2")
@@ -580,6 +592,29 @@ def test_the_optimizer_agent_exposes_the_run_tools(saves_directory):
     assert "introuvable" in result.text
 
 
+def test_delete_run_needs_the_name_repeated_and_keeps_the_file(saves_directory):
+    """Supprimer un run exige une confirmation et reste réversible."""
+    pipeline = ba.AgentOptimisationPipeline.get_pipeline(SETTINGS, STATES)
+    toolbox = ChatToolbox(server=object(), specs=(), local=pipeline._local_tools())
+    ba.save_run("run-1", {"objective": "mesurer"})
+
+    refused = toolbox.call("delete_run", {"name": "run-1"})
+    assert refused.is_error
+    assert "confirm_name" in refused.text
+    assert [row["name"] for row in ba.list_runs()] == ["run-1"]
+
+    wrong = toolbox.call("delete_run", {"name": "run-1", "confirm_name": "run-2"})
+    assert wrong.is_error
+    assert [row["name"] for row in ba.list_runs()] == ["run-1"]
+
+    removed = json.loads(
+        toolbox.call("delete_run", {"name": "run-1", "confirm_name": "run-1"}).text
+    )
+    assert removed["deleted"] == "run-1"
+    assert Path(removed["trash"]).is_file(), "le fichier est déplacé, pas effacé"
+    assert ba.list_runs() == []
+
+
 def test_the_optimizer_prompt_documents_the_run_tools():
     prompt = ba.optimizer_system_prompt()
 
@@ -604,6 +639,9 @@ def test_the_optimizer_prompt_documents_the_run_tools():
     ):
         assert name in prompt
     assert "overwrite" in prompt, "la règle anti-écrasement est écrite noir sur blanc"
+    assert "max_provider_calls" in prompt, "le plafond de coût est nommé"
+    assert "confirm_name" in prompt, "la confirmation de suppression est nommée"
+    assert "serveur MCP autonome" in prompt, "l'autre hôte et sa relance sont dits"
 
 
 def test_effective_config_shows_provenance_and_never_a_secret(
@@ -642,6 +680,29 @@ def test_effective_config_shows_provenance_and_never_a_secret(
     assert payload["overrides_applied"] == ["balanced"]
     assert balanced["code_only"]["stage_share"]["search"] == 0.16
     assert balanced["values"]["max_urls"]["editable"] is True
+
+
+def test_effective_config_says_what_needs_a_restart(saves_directory):
+    """L'agent sait ce qui est immédiat et ce qui exige une relance.
+
+    L'application et le serveur MCP autonome lisent les mêmes fichiers, mais
+    seul le premier relit les réglages à chaud : sans cette distinction, un
+    changement est annoncé actif pour un client externe qui ne le voit pas.
+    """
+    from ktem import optimizer_kit
+
+    deployment = optimizer_kit.effective_config()["deployment"]
+
+    assert "application" in deployment["process"]
+    assert "autonome" in deployment["other_host"]
+    immediate = " ".join(deployment["applies_without_restart"])
+    assert "profiles.json" in immediate
+    assert "plugin" in immediate
+    restart = deployment["restart_required"]
+    assert "environment" in restart and ".env" in restart["environment"]
+    assert "mcp_endpoint" in restart and "standalone_server" in restart
+    assert "pipeline_plugins.json" in " ".join(deployment["shared_files"])
+    assert "relance" in deployment["note"]
 
 
 def test_the_search_journal_feeds_the_optimizer_tools(saves_directory):
@@ -818,3 +879,7 @@ def test_the_plugin_prompt_documents_the_creation_kit():
     assert "authorization" in prompt, "le test exige un jeton, pas un booléen"
     assert "confirmed" not in prompt, "un booléen du modèle ne prouve aucun accord"
     assert "Resources → Plugins" in prompt, "l'activation reste un geste utilisateur"
+    # économie de tours : plan court, lectures groupées, budget inchangé
+    assert "six tours" in prompt
+    assert "filenames" in prompt
+    assert ba.MAX_TOOL_STEPS == 6, "le budget ne bouge pas sans mesure du parcours"

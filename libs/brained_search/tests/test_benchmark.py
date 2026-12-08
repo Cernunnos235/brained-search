@@ -55,14 +55,11 @@ def _orchestrator() -> bs_orch.UnifiedSearchOrchestrator:
 
 @contextlib.contextmanager
 def _offline(orchestrator):
-    with mock.patch.object(
-        orchestrator, "langsearch_provider", return_value=None
-    ), mock.patch.object(
-        orchestrator, "anysearch_provider", return_value=None
-    ), mock.patch.object(
-        orchestrator, "api_providers", return_value={}
-    ), mock.patch.object(
-        orchestrator, "paid_allowed", return_value=False
+    with (
+        mock.patch.object(orchestrator, "langsearch_provider", return_value=None),
+        mock.patch.object(orchestrator, "anysearch_provider", return_value=None),
+        mock.patch.object(orchestrator, "api_providers", return_value={}),
+        mock.patch.object(orchestrator, "paid_allowed", return_value=False),
     ):
         yield
 
@@ -104,8 +101,11 @@ def test_a_broken_cases_file_falls_back_to_the_shipped_set(tmp_path):
 
 def test_running_the_benchmark_records_one_row_per_search(tmp_path):
     orchestrator = _orchestrator()
-    with _offline(orchestrator), mock.patch.object(
-        bs_orch, "scrape_urls", new=mock.AsyncMock(return_value=([], []))
+    with (
+        _offline(orchestrator),
+        mock.patch.object(
+            bs_orch, "scrape_urls", new=mock.AsyncMock(return_value=([], []))
+        ),
     ):
         outcome = bench.run(
             orchestrator,
@@ -158,6 +158,60 @@ def test_a_run_stops_at_the_time_budget_and_can_be_resumed():
     assert resumed["completed"] == 2
 
 
+def test_a_run_stops_at_the_provider_call_ceiling():
+    """Le plafond d'appels est un **coût** borné, vérifié entre deux cas."""
+    orchestrator = _orchestrator()
+    with (
+        _offline(orchestrator),
+        mock.patch.object(
+            bs_orch, "scrape_urls", new=mock.AsyncMock(return_value=([], []))
+        ),
+    ):
+        outcome = bench.run(
+            orchestrator,
+            [_case("a"), _case("b", "Un autre brief de test.")],
+            profile="balanced",
+            repetitions=1,
+            max_seconds=60,
+            max_provider_calls=1,
+        )
+
+    assert outcome["stopped_reason"] == "provider_calls"
+    assert outcome["partial"] is True
+    assert (
+        outcome["completed"] == 1
+    ), "l'exécution s'arrête au cas qui atteint le plafond"
+    assert outcome["provider_calls"] >= 1
+    assert outcome["provider_calls_ceiling"] == 1
+    summary = bench.summarize(outcome)
+    assert summary["stopped_reason"] == "provider_calls"
+    assert summary["provider_calls"] == outcome["provider_calls"]
+    assert summary["provider_calls_ceiling"] == 1
+
+
+def test_without_a_ceiling_the_run_goes_to_the_end():
+    orchestrator = _orchestrator()
+    with (
+        _offline(orchestrator),
+        mock.patch.object(
+            bs_orch, "scrape_urls", new=mock.AsyncMock(return_value=([], []))
+        ),
+    ):
+        outcome = bench.run(
+            orchestrator,
+            [_case("a")],
+            profile="balanced",
+            repetitions=1,
+            max_seconds=60,
+            max_provider_calls=None,
+        )
+
+    assert outcome["completed"] == 1
+    assert outcome["partial"] is False
+    assert outcome["stopped_reason"] is None
+    assert outcome["provider_calls_ceiling"] is None
+
+
 def test_a_failing_case_does_not_stop_the_benchmark():
     orchestrator = _orchestrator()
 
@@ -180,8 +234,11 @@ def test_a_failing_case_does_not_stop_the_benchmark():
 
 def test_the_summary_reports_median_and_p90():
     orchestrator = _orchestrator()
-    with _offline(orchestrator), mock.patch.object(
-        bs_orch, "scrape_urls", new=mock.AsyncMock(return_value=([], []))
+    with (
+        _offline(orchestrator),
+        mock.patch.object(
+            bs_orch, "scrape_urls", new=mock.AsyncMock(return_value=([], []))
+        ),
     ):
         outcome = bench.run(orchestrator, [_case("a")], repetitions=1, max_seconds=60)
 

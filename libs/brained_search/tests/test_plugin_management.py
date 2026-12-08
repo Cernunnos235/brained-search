@@ -1618,9 +1618,17 @@ class UrlPluginServiceTests(UrlPluginTests):
             seen.update(kwargs)
             return "Titre", "Un texte de page.", None
 
+        # ``isolate=False`` : ce test vérifie le câblage des services en
+        # processus (le chemin du pipeline). Un essai isolé reconstruit ses
+        # propres services dans le sous-processus, donc ce mock ne le verrait
+        # pas — c'est le test suivant qui couvre le bac à sable.
         with mock.patch("brained_search.fetch_service.extract_page_content", fake):
             report = sp.test_plugin(
-                name="veille", root=self.root, brief="x", include_disabled=True
+                name="veille",
+                root=self.root,
+                brief="x",
+                include_disabled=True,
+                isolate=False,
             )
 
         self.assertTrue(report["ok"], report["errors"])

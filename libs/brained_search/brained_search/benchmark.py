@@ -38,6 +38,11 @@ DEFAULT_REPETITIONS = 2
 #: exploitable et se reprend, plutôt que de bloquer une conversation.
 DEFAULT_MAX_SECONDS = 120.0
 
+#: Plafond d'appels aux fournisseurs pour une exécution. C'est le seul coût
+#: que l'application sait compter (des appels, pas des crédits) : il borne donc
+#: ce qui est mesurable, et le rapport dit « crédits inconnus » pour le reste.
+DEFAULT_MAX_PROVIDER_CALLS = 200
+
 #: Jeu de cas livré : des briefs variés, chacun avec un identifiant stable.
 #:
 #: Ce ne sont pas des cas « de laboratoire » : ils couvrent ce que la recherche
@@ -369,26 +374,42 @@ def run(
     profile: str = "balanced",
     repetitions: int = DEFAULT_REPETITIONS,
     max_seconds: float = DEFAULT_MAX_SECONDS,
+    max_provider_calls: int | None = DEFAULT_MAX_PROVIDER_CALLS,
     start_index: int = 0,
     clock: Callable[[], float] = time.monotonic,
     config_fingerprint: str = "",
 ) -> dict[str, Any]:
-    """Exécute les cas × répétitions, borné en durée, reprenable.
+    """Exécute les cas × répétitions, borné en durée **et en appels**.
 
     Rend ``results`` (une entrée par recherche : cas, répétition, métriques),
-    ``completed`` / ``total`` et ``partial`` (vrai quand la durée maximale a
-    coupé l'exécution). ``start_index`` reprend après une interruption : un banc
-    long ne bloque jamais une conversation, il se continue.
+    ``completed`` / ``total``, ``partial`` (vrai quand un plafond a coupé
+    l'exécution), ``provider_calls`` (total compté) et ``stopped_reason``
+    (``duration``, ``provider_calls`` ou ``None``). ``start_index`` reprend
+    après une interruption : un banc long ne bloque jamais une conversation, il
+    se continue.
+
+    ``max_provider_calls`` est un **plafond explicite** : les appels aux
+    fournisseurs sont comptés après chaque cas, et l'exécution s'arrête dès que
+    le plafond est atteint. C'est le seul coût mesurable localement (des appels,
+    pas des crédits) ; le plafond évite qu'un banc parti de travers consomme un
+    quota sans que personne ne l'ait décidé.
     """
     reps = max(1, int(repetitions))
     total = len(cases) * reps
+    ceiling = None if max_provider_calls is None else max(1, int(max_provider_calls))
     started = clock()
     results: list[dict[str, Any]] = []
     index = max(0, int(start_index))
+    calls_total = 0
+    stopped_reason: Optional[str] = None
     while index < total:
-        # le budget est vérifié **entre** les recherches : une recherche en
+        # les budgets sont vérifiés **entre** les recherches : une recherche en
         # cours n'est pas interrompue de force (elle est bornée par sa deadline)
         if clock() - started >= max_seconds:
+            stopped_reason = "duration"
+            break
+        if ceiling is not None and calls_total >= ceiling:
+            stopped_reason = "provider_calls"
             break
         case_index, repetition = divmod(index, reps)
         case = cases[case_index]
@@ -426,6 +447,7 @@ def run(
             "duration_s": record.get("duration_s"),
         }
         results.append(row)
+        calls_total += int((row["metrics"] or {}).get("provider_calls") or 0)
         index += 1
     return {
         "results": results,
@@ -433,6 +455,9 @@ def run(
         "total": total,
         "partial": index < total,
         "elapsed_s": round(clock() - started, 2),
+        "provider_calls": calls_total,
+        "provider_calls_ceiling": ceiling,
+        "stopped_reason": stopped_reason,
         "cases": [case["id"] for case in cases],
         "profile": profile,
         "repetitions": reps,
@@ -474,6 +499,9 @@ def summarize(run_result: dict[str, Any]) -> dict[str, Any]:
         "profile": run_result.get("profile"),
         "repetitions": run_result.get("repetitions"),
         "partial": bool(run_result.get("partial")),
+        "provider_calls": int(run_result.get("provider_calls") or 0),
+        "provider_calls_ceiling": run_result.get("provider_calls_ceiling"),
+        "stopped_reason": run_result.get("stopped_reason"),
         "metrics": {},
     }
     for name in METRICS:

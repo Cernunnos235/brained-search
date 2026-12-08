@@ -387,6 +387,30 @@ def test_test_plugin_shows_bounded_output_and_keeps_activation_state(tab, monkey
     assert len(long) < 6_000
 
 
+def test_the_tab_test_always_runs_in_the_sandbox(tab, plugins_root, monkeypatch):
+    """L'essai de l'interface est isolé, même quand les services sont fournis.
+
+    C'est le point de 2.8 : un test exécute du code fraîchement écrit, donc il
+    tourne dans un sous-processus, sans les services (ni les clés) de
+    l'application.
+    """
+    seen: dict = {}
+
+    def fake_test(**kwargs):
+        seen.update(kwargs)
+        return {"ok": True, "output": {"hits": 0}, "errors": []}
+
+    # le pont tient une référence au socle, importée une fois : c'est elle
+    # qu'un essai traverse
+    monkeypatch.setattr(plugin_api, "_test_plugin", fake_test)
+
+    message = tab.test_plugin("demo", "un brief", "python", "fr")
+
+    assert seen["isolate"] is True
+    assert seen["include_disabled"] is True
+    assert "testé" in message
+
+
 def test_the_agent_authorization_is_issued_by_the_interface_only(tab, plugins_root):
     """Le jeton du chat ne s'obtient que par un clic, jamais dans la conversation."""
     message = tab.authorize_plugin_test(

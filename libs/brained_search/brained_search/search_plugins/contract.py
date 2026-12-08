@@ -78,6 +78,12 @@ PROFILE_ALIASES: dict[str, str] = {
 #: ne déclare pas le contraire.
 DEFAULT_PLUGIN_LOCAL = False
 
+#: Valeur par défaut de ``network`` : un test de plugin s'exécute réseau coupé
+#: tant que le manifeste ne déclare pas que le plugin lit des pages. C'est une
+#: **déclaration de besoin**, pas un droit : elle ne change rien au pipeline,
+#: seulement l'environnement du test isolé.
+DEFAULT_PLUGIN_NETWORK = False
+
 
 #: Noms qu'un plugin de pipeline ne peut pas prendre : ceux déjà réservés par
 #: les fournisseurs Web, plus les cibles et les étapes du pipeline (un plugin

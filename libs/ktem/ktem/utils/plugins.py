@@ -524,10 +524,16 @@ def test_plugin(
 ):
     """Exécute le plugin une fois, **désactivé compris**, sans l'activer.
 
-    Seul écart avec le chemin de production : ``include_disabled=True``, pour
-    qu'un plugin créé (donc désactivé) reste testable depuis l'interface. Le
-    code du plugin est **importé et exécuté** : c'est ce qui distingue un test
-    d'une validation (:func:`validate_plugin_folder`).
+    Écarts avec le chemin de production, tous voulus : ``include_disabled=True``
+    pour qu'un plugin créé (donc désactivé) reste testable, et
+    ``isolate=True`` parce qu'un essai exécute du code fraîchement écrit —
+    il tourne dans un sous-processus à l'environnement vidé, au réseau coupé
+    sauf déclaration du manifeste, tué à l'expiration du délai
+    (:mod:`brained_search.search_plugins.sandbox`). Les ``services`` de
+    l'application ne traversent donc pas : le bac à sable reconstruit les
+    services par défaut (``fetch_url`` gardé, sans clé). Le code du plugin est
+    **importé et exécuté** : c'est ce qui distingue un test d'une validation
+    (:func:`validate_plugin_folder`).
 
     Le verdict est enregistré (:func:`record_plugin_test`) avec l'empreinte des
     fichiers testés, ce qui permet ensuite de signaler « modifié depuis le
@@ -541,6 +547,7 @@ def test_plugin(
         languages=[str(code) for code in languages],
         services=services,
         include_disabled=True,
+        isolate=True,
     )
     if isinstance(report, dict):
         record_plugin_test(root, name, report)
@@ -839,13 +846,15 @@ def record_plugin_test(
         "root": str(plugins_root(root)),
         "ok": bool(result.get("ok")) if isinstance(result, dict) else False,
         "duration_ms": duration if isinstance(duration, (int, float)) else None,
-        "errors": [
-            bounded_text(item, 300)
-            for item in (result.get("errors") or [])[:5]
-            if str(item).strip()
-        ]
-        if isinstance(result, dict)
-        else [],
+        "errors": (
+            [
+                bounded_text(item, 300)
+                for item in (result.get("errors") or [])[:5]
+                if str(item).strip()
+            ]
+            if isinstance(result, dict)
+            else []
+        ),
     }
     data = _read_tests()
     data[str(name).strip()] = record
@@ -1161,10 +1170,17 @@ def run_direct_plugin(
 
 
 # ---------------------------------------------------------------------------
-# Brouillons de plugin : ``saves/plugins/<nom>.json``
+# Brouillons de plugin : ``saves/plugin_drafts/<nom>.json``
 # ---------------------------------------------------------------------------
-#: Sous-dossier de ``saves/`` qui porte les brouillons.
-DRAFTS_KIND = "plugins"
+#: Sous-dossier de ``saves/`` qui porte les brouillons. Il est **distinct** de
+#: la racine des plugins (``saves/plugins/``) : un brouillon est une donnée,
+#: jamais un dossier de plugin, et les deux ne se mélangent plus dans un même
+#: dossier.
+DRAFTS_KIND = "plugin_drafts"
+
+#: Ancien emplacement des brouillons (dans la racine des plugins). Lu, jamais
+#: écrit : une version précédente y écrivait ``<nom>.json``.
+LEGACY_DRAFTS_KIND = "plugins"
 
 #: Champs publics d'un plugin installé, seuls comparables sans charger son code.
 _INSTALLED_FIELDS = (
@@ -1208,11 +1224,13 @@ def plugin_draft_definition(
 
 
 def save_plugin_draft(name, definition, overwrite: bool = False) -> Path:
-    """Enregistre un brouillon dans ``saves/plugins/``, sans l'installer.
+    """Enregistre un brouillon dans ``saves/plugin_drafts/``, sans l'installer.
 
     Le brouillon est une **donnée** : aucun dossier de plugin n'est créé,
     aucune allowlist n'est touchée et aucun code n'est exécuté. Un brouillon
-    existant n'est remplacé qu'avec ``overwrite=True``.
+    existant n'est remplacé qu'avec ``overwrite=True``. Le dossier est distinct
+    de la racine des plugins : on ne peut plus confondre un fichier de
+    brouillon avec un plugin installé.
     """
     if not isinstance(definition, dict):
         raise ValueError("La définition d'un brouillon doit être un objet JSON.")
@@ -1232,18 +1250,97 @@ def save_plugin_draft(name, definition, overwrite: bool = False) -> Path:
 
 
 def list_plugin_drafts() -> list[dict[str, Any]]:
-    """Brouillons enregistrés, les plus récents d'abord (nom, date, résumé)."""
-    return saves.list_items(DRAFTS_KIND)
+    """Brouillons enregistrés, les plus récents d'abord (nom, date, résumé).
+
+    Les brouillons écrits par une version précédente dans la racine des
+    plugins (``saves/plugins/<nom>.json``) restent listés, marqués
+    ``legacy: true`` : ils ne disparaissent pas d'une mise à jour, et un
+    enregistrement du même nom écrit la version à jour dans
+    ``saves/plugin_drafts/`` (l'ancien fichier n'est alors plus listé).
+    """
+    rows = saves.list_items(DRAFTS_KIND)
+    known = {str(row.get("name")) for row in rows}
+    for row in saves.list_items(LEGACY_DRAFTS_KIND):
+        name = str(row.get("name") or "")
+        if not name or name in known:
+            continue
+        rows.append({**row, "legacy": True})
+    rows.sort(key=lambda row: row.get("updated_at") or "", reverse=True)
+    return rows
 
 
 def load_plugin_draft(name) -> dict[str, Any]:
-    """Enveloppe d'un brouillon : ``payload`` = la définition enregistrée."""
-    return saves.load_item(DRAFTS_KIND, name)
+    """Enveloppe d'un brouillon : ``payload`` = la définition enregistrée.
+
+    Le nouveau dossier est prioritaire ; à défaut, l'ancien emplacement sous
+    ``saves/plugins/`` est lu (brouillons d'une version antérieure).
+    """
+    try:
+        return saves.load_item(DRAFTS_KIND, name)
+    except saves.SaveError:
+        envelope = saves.load_item(LEGACY_DRAFTS_KIND, name)
+        return {**envelope, "legacy": True}
 
 
 def delete_plugin_draft(name) -> Path:
     """Supprime un brouillon (jamais le plugin installé du même nom)."""
-    return saves.delete_item(DRAFTS_KIND, name)
+    try:
+        return saves.delete_item(DRAFTS_KIND, name)
+    except saves.SaveError:
+        return saves.delete_item(LEGACY_DRAFTS_KIND, name)
+
+
+def install_plugin_draft(
+    name,
+    root: str | Path | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Installe un brouillon comme plugin **désactivé**, puis le valide.
+
+    C'est le chemin contrôlé qui manquait : un brouillon n'était jusqu'ici
+    qu'un formulaire relisible, sans suite. L'installation passe par
+    :func:`create_url_plugin` — donc par les mêmes validations d'URL, de nom
+    et de manifeste que le formulaire —, le plugin est créé ``enabled = false``,
+    et la validation statique (aucun code exécuté) est rendue avec le résultat.
+
+    Rien n'est écrasé : un dossier de plugin existant est refusé tant que
+    ``overwrite`` n'est pas accordé, et un brouillon sans URL est refusé (il a
+    été écrit par autre chose que le formulaire).
+    """
+    envelope = load_plugin_draft(name)
+    payload = envelope.get("payload") or {}
+    url = str(payload.get("url") or "").strip()
+    if not url:
+        raise ValueError(
+            f"Brouillon `{name}` sans URL : il n'a pas été écrit par le "
+            "formulaire « Créer un plugin depuis une URL »."
+        )
+    label = str(payload.get("name") or name).strip()
+    root_path = plugins_root(root)
+    if (root_path / label).exists() and not overwrite:
+        raise ValueError(
+            f"Un dossier `{label}` existe déjà dans `{root_path}` : rien n'a "
+            "été écrasé. Choisissez un autre nom ou relancez le « Créer » de "
+            "l'interface pour le remplacer explicitement."
+        )
+    created = create_url_plugin(root_path, label, url, str(payload.get("title") or ""))
+    validation = validate_plugin_folder(root_path, label)
+    return {
+        "installed": {
+            "name": created.get("name") or label,
+            "target": created.get("target"),
+            "uses": created.get("uses"),
+            "enabled": bool(created.get("enabled")),
+            "path": created.get("path") or created.get("effective_path"),
+        },
+        "draft": str(envelope.get("name") or name),
+        "validation": validation,
+        "test_state": plugin_test_state(root_path, label),
+        "next": (
+            "Testez le plugin (jeton d'autorisation), puis activez-le dans "
+            "Resources → Plugins : l'installation ne l'active jamais."
+        ),
+    }
 
 
 def _installed_definition(root: str | Path | None, name: str) -> dict[str, Any]:
@@ -1299,6 +1396,7 @@ __all__ = [
     "AUTHORIZATION_TTL_S",
     "DRAFTS_KIND",
     "FINGERPRINT_FILES",
+    "LEGACY_DRAFTS_KIND",
     "MAX_OUTPUT_CHARS",
     "PLUGIN_FILES",
     "TEMPLATES",
@@ -1326,6 +1424,7 @@ __all__ = [
     "find_plugin",
     "format_key_values",
     "import_plugin_archive",
+    "install_plugin_draft",
     "issue_test_authorization",
     "list_plugin_drafts",
     "load_plugin_draft",

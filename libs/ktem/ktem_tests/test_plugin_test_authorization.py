@@ -182,3 +182,86 @@ def test_the_prompt_documents_the_interface_token():
     assert "authorization" in prompt
     assert "Autoriser un test par l'agent" in prompt
     assert "confirmed" not in prompt
+
+
+# ---------------------------------------------------------------------------
+# Économie de tours : le squelette utile, la validation implicite, les lectures
+# groupées (aucun outil de plus, un tour de moins)
+# ---------------------------------------------------------------------------
+def test_create_plugin_returns_the_skeleton_and_its_validation(plugins_root):
+    """Créer rend les quatre fichiers et la validation : pas de lecture en plus."""
+    tools = {tool.spec.name: tool for tool in plugin_agent_tools()}
+
+    created = json.loads(
+        tools["create_plugin"].handler(
+            {
+                "name": "demo",
+                "target": "output",
+                "uses": "both",
+                "template": "data",
+            }
+        )
+    )
+
+    assert created["created"]["enabled"] is False
+    assert set(created["files"]) == set(plugin_api.PLUGIN_FILES)
+    assert "class Plugin" in created["files"]["plugin.py"]
+    assert json.loads(created["files"]["manifest.json"])["target"] == "output"
+    assert created["validation"]["ok"] is True, created["validation"]["errors"]
+    assert created["test_state"] == "never"
+
+    # ce que la création a rendu est exactement ce que le disque contient
+    read = json.loads(tools["read_plugin_file"].handler({"name": "demo"}))
+    assert read["content"] == created["files"]["plugin.py"]
+
+
+def test_read_plugin_file_returns_several_files_in_one_call(plugins_root):
+    _create(plugins_root)
+    tools = {tool.spec.name: tool for tool in plugin_agent_tools()}
+
+    payload = json.loads(
+        tools["read_plugin_file"].handler(
+            {"name": "demo", "filenames": ["plugin.py", "manifest.json"]}
+        )
+    )
+
+    assert set(payload["files"]) == {"plugin.py", "manifest.json"}
+    assert "PluginOutput" in payload["files"]["plugin.py"]
+    assert "filename" not in payload, "plusieurs fichiers : pas de champ unique"
+
+    single = json.loads(
+        tools["read_plugin_file"].handler({"name": "demo", "filename": "config.toml"})
+    )
+    assert single["filename"] == "config.toml"
+    assert single["content"].startswith("enabled = false")
+
+
+def test_a_test_is_refused_by_static_validation_without_burning_the_token(
+    plugins_root,
+):
+    """Une validation en échec n'exécute rien et ne consomme pas le jeton."""
+    _create(plugins_root)
+    # syntaxe valide, contrat incomplet : `search` manque
+    plugin_api.write_plugin_file(
+        plugins_root,
+        "demo",
+        "plugin.py",
+        "class Plugin:\n    name = 'demo'\n",
+    )
+    tools = {tool.spec.name: tool for tool in plugin_agent_tools()}
+    params = {"name": "demo", "brief": "un brief", "keyword_sets": [["python"]]}
+    granted = plugin_api.issue_test_authorization(
+        plugins_root, "demo", params["brief"], [["python"]], []
+    )
+
+    report = json.loads(
+        tools["test_plugin"].handler({**params, "authorization": granted["token"]})
+    )
+
+    assert report["ok"] is False
+    assert "validation statique" in report["refused"]
+    assert report["validation"]["errors"]
+    assert "non consommée" in report["authorization"]
+    # le jeton est toujours là : le prochain essai avec les mêmes fichiers et
+    # paramètres le trouvera utilisable (une correction, elle, le révoquera)
+    assert _authorizations(plugins_root)[granted["token"]]["used_at"] is None

@@ -213,6 +213,49 @@ def _runtime_values(config: BrainedSearchConfig) -> dict[str, Any]:
     return values
 
 
+def _deployment() -> dict[str, Any]:
+    """Où un changement prend effet, et ce qui exige un redémarrage.
+
+    Deux hôtes lisent les mêmes fichiers : l'**application** (orchestrateur
+    hébergé, où vit cet agent) et le **serveur MCP autonome**
+    (``python -m brained_search.mcp_server``). Un réglage de profil est relu à
+    la recherche suivante ; la liste des outils MCP, elle, est figée à la
+    construction du serveur. Confondre les deux fait annoncer comme actif un
+    changement qu'un client externe ne verra jamais.
+    """
+    return {
+        "process": "application (orchestrateur hébergé)",
+        "other_host": (
+            "serveur MCP autonome (`python -m brained_search.mcp_server`) : "
+            "mêmes fichiers `saves/pipeline_plugins.json`, `saves/plugins/` et "
+            "`profiles.json`, mais il ne les relit qu'à sa relance"
+        ),
+        "applies_without_restart": [
+            "profils et surcharges (`profiles.json`) : l'orchestrateur est "
+            "reconstruit à la recherche suivante",
+            "réglages de catégories (`category_engines.json`)",
+            "fichiers d'un plugin de pipeline (code, `config.toml`)",
+        ],
+        "restart_required": {
+            "environment": "variables d'environnement et `.env` : lues au "
+            "démarrage du processus",
+            "mcp_endpoint": "sélection d'outils MCP et outils `plugin_<nom>` "
+            "exposés : figés à la construction de l'endpoint hébergé",
+            "standalone_server": "même liste côté autonome : relance du serveur",
+        },
+        "shared_files": [
+            str(bridge.profile_settings_path()),
+            "saves/pipeline_plugins.json",
+            "saves/plugins/",
+        ],
+        "note": (
+            "Un réglage appliqué ici n'est pas visible d'un serveur autonome "
+            "déjà lancé : il faut le relancer. Ne présente jamais un "
+            "changement comme actif pour un client externe sans ce redémarrage."
+        ),
+    }
+
+
 def effective_config() -> dict[str, Any]:
     """Configuration effective, provenance comprise, **sans aucune clé**.
 
@@ -248,6 +291,7 @@ def effective_config() -> dict[str, Any]:
         "overrides_applied": sorted(overrides),
         "request_options": settings_reference.request_settings_catalog(),
         "runtime": _runtime_values(config),
+        "deployment": _deployment(),
         "providers": _provider_states(config),
         "quota_mode": getattr(config, "quota_mode", ""),
         "journal": str(journal_path()),
@@ -255,6 +299,8 @@ def effective_config() -> dict[str, Any]:
             "Aucune valeur secrète n'est rendue : `configured` dit seulement si "
             "une clé est présente.",
             "`code_only` (budgets d'étape, verrous) n'est pas modifiable.",
+            "`deployment` dit ce qui prend effet sans redémarrage et ce qui exige "
+            "une relance (serveur MCP autonome, variables d'environnement).",
             "Une valeur `source: surcharge` vient de profiles.json et s'applique "
             "à la recherche suivante.",
         ],
@@ -790,6 +836,12 @@ MAX_BENCH_SECONDS = 600.0
 DEFAULT_BENCH_CASES = 5
 DEFAULT_BENCH_SECONDS = 120.0
 
+#: Plafond d'appels aux fournisseurs d'un banc lancé depuis la conversation.
+#: Les compteurs de l'application comptent des **appels**, pas des crédits :
+#: c'est le seul coût bornable localement, donc le seul plafond honnête.
+DEFAULT_BENCH_PROVIDER_CALLS = benchmark.DEFAULT_MAX_PROVIDER_CALLS
+MAX_BENCH_PROVIDER_CALLS = 1000
+
 
 def use_app(app: Any, user_id: Any = None) -> None:
     """Retient l'application et l'utilisateur pour les recherches du banc."""
@@ -865,15 +917,21 @@ def run_benchmark(
     cases: Optional[list[str]] = None,
     repetitions: int = benchmark.DEFAULT_REPETITIONS,
     max_seconds: float = DEFAULT_BENCH_SECONDS,
+    max_provider_calls: int = DEFAULT_BENCH_PROVIDER_CALLS,
     start_index: int = 0,
 ) -> dict[str, Any]:
     """Exécute des cas de référence et enregistre le résultat.
 
     Borné : au plus :data:`MAX_BENCH_CASES` cas, :data:`MAX_BENCH_REPETITIONS`
-    répétitions et :data:`MAX_BENCH_SECONDS` secondes. Quand le budget de temps
-    coupe l'exécution, le résultat est **partiel mais enregistré**, et
-    ``start_index`` permet de reprendre — c'est ce qui rend le banc utilisable
-    depuis une conversation.
+    répétitions, :data:`MAX_BENCH_SECONDS` secondes et
+    :data:`MAX_BENCH_PROVIDER_CALLS` appels aux fournisseurs. Quand un budget
+    coupe l'exécution, le résultat est **partiel mais enregistré** avec sa
+    raison (``stopped_reason``), et ``start_index`` permet de reprendre — c'est
+    ce qui rend le banc utilisable depuis une conversation.
+
+    Le coût est rendu tel qu'il est mesurable : un nombre d'appels et le plafond
+    appliqué. Les crédits des fournisseurs facturés restent **inconnus**, et le
+    bloc ``cost`` le dit au lieu de laisser croire à un chiffre.
     """
     reps = int(repetitions or benchmark.DEFAULT_REPETITIONS)
     if reps < 1 or reps > MAX_BENCH_REPETITIONS:
@@ -886,6 +944,17 @@ def run_benchmark(
     seconds = float(max_seconds or DEFAULT_BENCH_SECONDS)
     if seconds <= 0 or seconds > MAX_BENCH_SECONDS:
         return {"refused": [f"max_seconds hors bornes (1 – {int(MAX_BENCH_SECONDS)})"]}
+    try:
+        calls_ceiling = int(max_provider_calls)
+    except (TypeError, ValueError):
+        return {"refused": ["max_provider_calls doit être un entier"]}
+    if calls_ceiling < 1 or calls_ceiling > MAX_BENCH_PROVIDER_CALLS:
+        return {
+            "refused": [
+                "max_provider_calls hors bornes (1 – "
+                f"{MAX_BENCH_PROVIDER_CALLS}) : plafond explicite attendu"
+            ]
+        }
     all_cases = benchmark.load_cases(benchmark_cases_path())
     if cases:
         wanted = [str(item) for item in cases]
@@ -907,6 +976,7 @@ def run_benchmark(
         profile=profile,
         repetitions=reps,
         max_seconds=seconds,
+        max_provider_calls=calls_ceiling,
         start_index=int(start_index or 0),
         config_fingerprint=bridge.configuration_fingerprint(),
     )
@@ -921,6 +991,16 @@ def run_benchmark(
         **outcome,
     }
     record["summary"] = benchmark.summarize(outcome)
+    record["cost"] = {
+        "provider_calls": record["summary"]["provider_calls"],
+        "provider_calls_ceiling": calls_ceiling,
+        "paid_providers": _paid_configured(),
+        "credits": "inconnu",
+        "note": (
+            "Les compteurs comptent des appels par fournisseur, pas des "
+            "crédits : le coût monétaire reste inconnu."
+        ),
+    }
     directory = benchmarks_dir()
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{record['id']}.json"
@@ -936,9 +1016,12 @@ def run_benchmark(
         "total": outcome["total"],
         "partial": outcome["partial"],
         "elapsed_s": outcome["elapsed_s"],
+        "stopped_reason": outcome.get("stopped_reason"),
+        "cost": record["cost"],
         "summary": record["summary"],
         "next": (
-            f"Exécution partielle : reprends avec start_index={outcome['completed']}."
+            f"Exécution partielle ({outcome.get('stopped_reason')}) : "
+            f"reprends avec start_index={outcome['completed']}."
             if outcome["partial"]
             else "Compare deux bancs avec `compare_benchmarks` avant de conclure."
         ),
@@ -1024,11 +1107,13 @@ def recent_searches(limit: int = DEFAULT_TRACE_LIMIT) -> dict[str, Any]:
         "journal": str(journal_path()),
         "searches": records,
         "hint": (
-            "Aucun brief, extrait ni réponse n'est journalisé : seulement des "
-            "compteurs, des durées et des statuts."
-        )
-        if not records
-        else "Les plus récentes d'abord.",
+            (
+                "Aucun brief, extrait ni réponse n'est journalisé : seulement des "
+                "compteurs, des durées et des statuts."
+            )
+            if not records
+            else "Les plus récentes d'abord."
+        ),
     }
 
 
@@ -1129,6 +1214,9 @@ def optimizer_local_tools() -> tuple[LocalTool, ...]:
                 ),
                 max_seconds=float(
                     arguments.get("max_seconds") or DEFAULT_BENCH_SECONDS
+                ),
+                max_provider_calls=int(
+                    arguments.get("max_provider_calls") or DEFAULT_BENCH_PROVIDER_CALLS
                 ),
                 start_index=int(arguments.get("start_index") or 0),
             )
@@ -1348,9 +1436,13 @@ def optimizer_local_tools() -> tuple[LocalTool, ...]:
         spec(
             "run_benchmark",
             "Run reference cases through the real deployment and save the result. "
-            "Bounded: at most 20 cases, 3 repetitions and 600 s; when the time "
-            "budget cuts it, the run is saved as partial and `start_index` resumes "
-            "it. Use it **before and after** a change, on the same cases.",
+            "Bounded: at most 20 cases, 3 repetitions, 600 s **and** "
+            "`max_provider_calls` (an explicit cost ceiling); when a budget cuts "
+            "it, the run is saved as partial with its `stopped_reason` and "
+            "`start_index` resumes it. Returns a `cost` block: provider calls "
+            "counted, ceiling applied, and `credits: inconnu` — the app counts "
+            "calls, not credits. Use it **before and after** a change, on the "
+            "same cases.",
             {
                 "type": "object",
                 "properties": {
@@ -1378,6 +1470,15 @@ def optimizer_local_tools() -> tuple[LocalTool, ...]:
                         "description": (
                             f"Time budget, ≤ {int(MAX_BENCH_SECONDS)} s "
                             f"(default {int(DEFAULT_BENCH_SECONDS)})."
+                        ),
+                    },
+                    "max_provider_calls": {
+                        "type": "integer",
+                        "description": (
+                            "Explicit cost ceiling: provider calls for the whole "
+                            f"run, 1–{MAX_BENCH_PROVIDER_CALLS} (default "
+                            f"{DEFAULT_BENCH_PROVIDER_CALLS}). The run stops "
+                            "between searches once it is reached."
                         ),
                     },
                     "start_index": {
@@ -1418,8 +1519,10 @@ def optimizer_local_tools() -> tuple[LocalTool, ...]:
 __all__ = [
     "CONFIG_HISTORY_DIRNAME",
     "DEFAULT_BENCH_CASES",
+    "DEFAULT_BENCH_PROVIDER_CALLS",
     "DEFAULT_BENCH_SECONDS",
     "MAX_BENCH_CASES",
+    "MAX_BENCH_PROVIDER_CALLS",
     "MAX_BENCH_REPETITIONS",
     "MAX_BENCH_SECONDS",
     "add_benchmark_case",

@@ -357,10 +357,11 @@ class ResourcesTab(BasePage):
 
             gr.Markdown(
                 "*Brouillons* : la définition courante (URL validée, nom dérivé, "
-                "manifeste et configuration) s'enregistre sous `saves/plugins/` — "
-                "**rien n'est installé**, aucun code n'est exécuté et l'allowlist "
-                "n'est pas touchée. Relisez, comparez, puis « Créer » quand la "
-                "définition vous convient."
+                "manifeste et configuration) s'enregistre sous "
+                "`saves/plugin_drafts/` — **rien n'est installé**, aucun code "
+                "n'est exécuté et l'allowlist n'est pas touchée. Relisez, "
+                "comparez, puis « Installer ce brouillon » (désactivé) ou "
+                "« Créer » quand la définition vous convient."
             )
             with gr.Row():
                 self.btn_url_plugin_draft_save = gr.Button(
@@ -387,6 +388,9 @@ class ResourcesTab(BasePage):
                 )
                 self.btn_url_plugin_draft_load = gr.Button(
                     "Charger dans le formulaire", size="sm"
+                )
+                self.btn_url_plugin_draft_install = gr.Button(
+                    "Installer ce brouillon (désactivé)", size="sm"
                 )
                 self.btn_url_plugin_draft_refresh = gr.Button("Rafraîchir", size="sm")
             self.url_plugin_draft_status = gr.Markdown()
@@ -1020,9 +1024,24 @@ class ResourcesTab(BasePage):
             plugins_api.plugin_test_state(self._plugin_root_value(), name),
             "testé",
         )
+        sandbox = (result or {}).get("sandbox") if isinstance(result, dict) else None
+        limits = ""
+        if isinstance(sandbox, dict):
+            if sandbox.get("isolated"):
+                network = (
+                    "déclaré par le manifeste"
+                    if sandbox.get("network") == "declared"
+                    else "**coupé**"
+                )
+                limits = (
+                    f" Sous-processus isolé : environnement vidé, réseau "
+                    f"{network}, processus tué à l'expiration du délai."
+                )
+            else:
+                limits = " Exécuté **dans le processus de l'application**."
         return (
             f"**{name}** — testé en {elapsed:.2f} s (`plugin.py` a été importé "
-            "et exécuté, sans bac à sable). L'état d'activation est inchangé ; "
+            f"et exécuté).{limits} L'état d'activation est inchangé ; "
             f"état du test : **{tested}**.\n\n```text\n"
             f"{output}\n```"
         )
@@ -1247,9 +1266,9 @@ class ResourcesTab(BasePage):
 
         La définition vient de :func:`plugins_api.plugin_draft_definition` :
         c'est exactement ce que « Créer » installerait (URL validée, mode,
-        manifeste, configuration), mais seul un fichier de ``saves/plugins/``
-        est écrit. Un brouillon existant n'est remplacé que si la case
-        « Écraser » est cochée.
+        manifeste, configuration), mais seul un fichier de
+        ``saves/plugin_drafts/`` est écrit. Un brouillon existant n'est
+        remplacé que si la case « Écraser » est cochée.
         """
         if not str(url or "").strip():
             return "Saisissez d'abord une URL.", gr.update()
@@ -1265,8 +1284,9 @@ class ResourcesTab(BasePage):
         fields = sorted(definition.get("manifest") or {})
         return (
             f"✅ Brouillon `{path.stem}` enregistré dans `{path}` — **rien n'a "
-            "été installé**. Cliquez « Créer » pour installer ce plugin "
-            f"(désactivé), ou « Comparer » pour l'opposer à une autre version. "
+            "été installé**. Cliquez « Installer ce brouillon » pour en faire "
+            "un plugin désactivé, « Créer » pour réinstaller la définition du "
+            f"formulaire, ou « Comparer » pour l'opposer à une autre version. "
             f"Manifeste : `{len(fields)}` champ(s).",
             gr.update(choices=self._draft_choices(), value=path.stem),
         )
@@ -1313,6 +1333,39 @@ class ResourcesTab(BasePage):
             gr.update(value=url),
             gr.update(value=str(payload.get("title") or "")),
         )
+
+    def install_url_plugin_draft(self, draft):
+        """Installe un brouillon comme plugin **désactivé**, puis le valide.
+
+        C'est la suite qui manquait à un brouillon : il devient un vrai dossier
+        de plugin (``enabled = false``), validé sans exécuter son code. Aucun
+        dossier existant n'est écrasé : la suppression reste un geste manuel.
+        """
+        name = str(draft or "").strip()
+        if not name:
+            return "Choisissez d'abord un brouillon.", gr.update()
+        try:
+            result = plugins_api.install_plugin_draft(name, self._plugin_root_value())
+        except Exception as exc:  # noqa: BLE001
+            return f"❌ Brouillon non installé : {exc}", gr.update()
+        errors = [
+            str(item) for item in (result["validation"] or {}).get("errors") or []
+        ]
+        lines = [
+            f"✅ Brouillon `{name}` installé comme plugin "
+            f"`{result['installed']['name']}` **désactivé** "
+            f"(cible `{result['installed']['target']}`)."
+        ]
+        if errors:
+            lines.append(f"❌ Validation : {len(errors)} erreur(s), aucun code exécuté.")
+            lines.extend(f"- {item}" for item in errors[:10])
+        else:
+            lines.append("✅ Validation statique réussie (aucun code exécuté).")
+        lines.append(
+            "Testez-le avec « Tester » (jeton d'autorisation), puis activez-le "
+            "avec la case de confiance."
+        )
+        return "\n\n".join(lines), gr.update(value=result["installed"]["name"])
 
     def compare_url_plugin_draft(self, draft, other):
         """Diff lisible entre deux brouillons, ou entre un brouillon et un plugin.
@@ -1440,9 +1493,9 @@ class ResourcesTab(BasePage):
             "mcp_tools.json",
             "MCP tools",
             lambda: {
-                "selection": None
-                if selected_tools() is None
-                else sorted(selected_tools()),
+                "selection": (
+                    None if selected_tools() is None else sorted(selected_tools())
+                ),
                 "selection_meaning": (
                     "null = default selection (all tools but rag_search)"
                 ),
@@ -1778,6 +1831,17 @@ class ResourcesTab(BasePage):
             self.compare_url_plugin_draft,
             inputs=[self.url_plugin_draft, self.url_plugin_draft_target],
             outputs=[self.url_plugin_draft_status],
+            show_progress="hidden",
+        )
+        self.btn_url_plugin_draft_install.click(
+            self.install_url_plugin_draft,
+            inputs=[self.url_plugin_draft],
+            outputs=[self.url_plugin_draft_status, self.url_plugin_name],
+            show_progress="hidden",
+        ).then(
+            self.refresh_plugins,
+            inputs=[],
+            outputs=refresh_outputs,
             show_progress="hidden",
         )
         self.btn_url_plugin_draft_refresh.click(

@@ -1010,9 +1010,56 @@ def compare_runs(name_a, name_b) -> dict:
     return {"a": run_a.get("name") or name_a, "b": run_b.get("name") or name_b, **diff}
 
 
-def delete_run(name) -> Path:
-    """Supprime un run enregistré (jamais les index ni les réglages)."""
-    return saves.delete_item(RUNS_KIND, name)
+#: Sous-dossier où va un run supprimé : la suppression reste réversible.
+DELETED_RUNS_DIRNAME = "deleted"
+
+
+def deleted_runs_dir() -> Path:
+    """Dossier des runs supprimés (``saves/optimization/deleted/``)."""
+    directory = saves.kind_dir(RUNS_KIND) / DELETED_RUNS_DIRNAME
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def delete_run(name, confirm_name: str = "") -> dict[str, Any]:
+    """Retire un run de la liste, **sans le détruire**, après confirmation.
+
+    Deux garde-fous, tous deux vérifiés par le code et pas seulement demandés au
+    modèle : le nom doit être **répété** dans ``confirm_name`` (une suppression
+    décidée en passant ne passe pas), et le fichier est **déplacé** dans
+    ``saves/optimization/deleted/`` au lieu d'être effacé — l'utilisateur peut le
+    remettre en place, et rien n'est perdu sur une phrase mal comprise.
+
+    Lève :class:`ktem.saves.SaveError` si le run n'existe pas ou si la
+    confirmation ne correspond pas. Retourne ``{deleted, trash, restore}``.
+    """
+    label = saves.clean_name(name)
+    expected = str(confirm_name or "").strip()
+    if expected != label:
+        raise saves.SaveError(
+            f"Suppression de `{label}` non confirmée : répétez le nom du run dans "
+            "`confirm_name` (demandez-le explicitement à l'utilisateur). Rien "
+            "n'a été supprimé."
+        )
+    source = saves.item_path(RUNS_KIND, label)
+    if not source.is_file():
+        raise saves.SaveError(f"Sauvegarde `{label}` introuvable dans `{RUNS_KIND}/`.")
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    target = deleted_runs_dir() / f"{label}-{stamp}.json"
+    suffix = 1
+    while target.exists():  # pragma: no cover - deux suppressions dans la seconde
+        target = deleted_runs_dir() / f"{label}-{stamp}-{suffix}.json"
+        suffix += 1
+    os.replace(source, target)
+    logger.info("run supprimé (déplacé) : %s", target)
+    return {
+        "deleted": label,
+        "trash": str(target),
+        "restore": (
+            f"Déplacez `{target}` en `{source}` pour retrouver le run : la "
+            "suppression n'efface pas le fichier."
+        ),
+    }
 
 
 def _json_text(value: Any) -> str:
@@ -1056,8 +1103,11 @@ def _runs_local_tools() -> tuple[LocalTool, ...]:
         return _json_text(compare_runs(name_a, name_b))
 
     def delete(arguments: dict) -> str:
-        path = delete_run(str(arguments.get("name") or "").strip())
-        return _json_text({"deleted": str(path)})
+        result = delete_run(
+            str(arguments.get("name") or "").strip(),
+            str(arguments.get("confirm_name") or ""),
+        )
+        return _json_text(result)
 
     def schema(properties: dict, required: list[str]) -> dict:
         return {"type": "object", "properties": properties, "required": required}
@@ -1155,10 +1205,26 @@ def _runs_local_tools() -> tuple[LocalTool, ...]:
             spec=ToolSpec(
                 name="delete_run",
                 description=(
-                    "Delete a saved run. Only on an explicit user request: this "
-                    "cannot be undone."
+                    "Remove a saved run from the list. Only on an explicit user "
+                    "request, and only after asking which run: `confirm_name` "
+                    "must repeat `name` exactly, otherwise nothing is deleted. "
+                    "The file is **moved** to saves/optimization/deleted/, not "
+                    "erased: the result says where, and how to restore it."
                 ),
-                parameters=schema({"name": name_property}, ["name"]),
+                parameters=schema(
+                    {
+                        "name": name_property,
+                        "confirm_name": {
+                            "type": "string",
+                            "description": (
+                                "The same run name, repeated. Confirms the "
+                                "deletion was asked for; a mismatch deletes "
+                                "nothing."
+                            ),
+                        },
+                    },
+                    ["name", "confirm_name"],
+                ),
             ),
             handler=delete,
         ),

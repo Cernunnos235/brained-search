@@ -34,6 +34,8 @@ MAX_KEYWORD_SETS = 10
 MAX_BRIEF_CHARS = 2000
 #: Taille maximale du rendu d'une sortie de test renvoyée au modèle.
 MAX_TEST_CHARS = 4000
+#: Taille maximale d'un fichier de plugin rendu au modèle.
+MAX_FILE_CHARS = 8000
 
 
 def _json(value: Any) -> str:
@@ -64,7 +66,6 @@ def _text(value: Any, limit: int) -> str:
 
 
 def _plugin_summary(entry: dict[str, Any]) -> dict[str, Any]:
-    """Vue courte d'un plugin : ce qui décide d'un test ou d'une activation."""
     return {
         "name": entry.get("name"),
         "target": entry.get("target"),
@@ -78,7 +79,46 @@ def _plugin_summary(entry: dict[str, Any]) -> dict[str, Any]:
         "versions": list(entry.get("versions") or []),
         "test_state": entry.get("test_state"),
         "last_test": entry.get("last_test"),
+        "network": bool(entry.get("network")),
         "errors": [str(item) for item in entry.get("errors") or []][:5],
+    }
+
+
+def _plugin_files(name: str, filenames: tuple[str, ...] | list[str]) -> dict[str, str]:
+    """Contenu des fichiers demandés, borné fichier par fichier.
+
+    Une seule lecture pour plusieurs fichiers : chaque aller-retour d'outil
+    coûte un tour de conversation, et un plugin se corrige en relisant
+    ``plugin.py`` **et** ``manifest.json``.
+    """
+    from ktem.utils import plugins as plugins_api
+
+    contents: dict[str, str] = {}
+    for filename in filenames:
+        try:
+            contents[str(filename)] = _text(
+                plugins_api.read_plugin_file(_root(), name, str(filename)),
+                MAX_FILE_CHARS,
+            )
+        except Exception as exc:  # noqa: BLE001 - un fichier absent n'arrête pas
+            contents[str(filename)] = f"[illisible : {type(exc).__name__}: {exc}]"
+    return contents
+
+
+def _skeleton(name: str) -> dict[str, Any]:
+    """Squelette créé + validation statique : un seul tour, tout le nécessaire.
+
+    ``create_plugin`` rendait un résumé ; le modèle devait ensuite appeler
+    ``plugin_template`` puis ``read_plugin_file`` pour voir ce qu'il venait
+    d'écrire, et ``validate_plugin`` pour savoir si le point de départ était
+    sain. Trois tours pour une information que la création connaît déjà.
+    """
+    from ktem.utils import plugins as plugins_api
+
+    return {
+        "files": _plugin_files(name, plugins_api.PLUGIN_FILES),
+        "validation": plugins_api.validate_plugin_folder(_root(), name),
+        "test_state": plugins_api.plugin_test_state(_root(), name),
     }
 
 
@@ -132,10 +172,11 @@ def plugin_agent_tools() -> tuple[LocalTool, ...]:
         return _json(
             {
                 "created": _plugin_summary({**state, "test_state": "never"}),
+                **_skeleton(name),
                 "hint": (
-                    "Créé **désactivé** : `enabled = false`. Écrivez "
-                    "`plugin.py`, validez, testez, puis laissez l'utilisateur "
-                    "activer le plugin."
+                    "Créé **désactivé** (`enabled = false`). Les quatre "
+                    "fichiers sont ci-dessus : écrivez `plugin.py`, validez, "
+                    "testez, puis laissez l'utilisateur activer le plugin."
                 ),
             }
         )
@@ -150,9 +191,11 @@ def plugin_agent_tools() -> tuple[LocalTool, ...]:
             url,
             str(arguments.get("title") or ""),
         )
+        created = str(state.get("name") or "")
         return _json(
             {
                 "created": _plugin_summary({**state, "test_state": "never"}),
+                **(_skeleton(created) if created else {}),
                 "security_warning": plugins_api.url_security_warning(url),
                 "hint": (
                     "Créé **désactivé** depuis une URL : vérifiez le résultat "
@@ -163,14 +206,21 @@ def plugin_agent_tools() -> tuple[LocalTool, ...]:
 
     def read_plugin_file(arguments: dict) -> str:
         name = _name(arguments)
-        filename = str(arguments.get("filename") or "plugin.py").strip()
-        return _json(
-            {
-                "name": name,
-                "filename": filename,
-                "content": plugins_api.read_plugin_file(_root(), name, filename),
-            }
-        )
+        filenames = arguments.get("filenames")
+        if filenames is None:
+            filenames = [str(arguments.get("filename") or "plugin.py").strip()]
+        if not isinstance(filenames, list) or not filenames:
+            raise ValueError(
+                "`filenames` doit être une liste non vide de fichiers autorisés "
+                f"({', '.join(plugins_api.PLUGIN_FILES)})."
+            )
+        wanted = [str(item).strip() for item in filenames if str(item).strip()]
+        files = _plugin_files(name, wanted)
+        payload: dict[str, Any] = {"name": name, "files": files}
+        if len(wanted) == 1:
+            payload["filename"] = wanted[0]
+            payload["content"] = files[wanted[0]]
+        return _json(payload)
 
     def write_plugin_file(arguments: dict) -> str:
         name = _name(arguments)
@@ -211,6 +261,19 @@ def plugin_agent_tools() -> tuple[LocalTool, ...]:
             if isinstance(terms, (list, tuple))
         ]
         languages = [str(code) for code in languages]
+        # Validation implicite **avant** de consommer le jeton : un plugin dont
+        # le manifeste ou la syntaxe ne tient pas n'a pas besoin d'être exécuté,
+        # et un test refusé ne doit pas brûler l'autorisation de l'utilisateur.
+        validation = plugins_api.validate_plugin_folder(_root(), name)
+        if not validation.get("ok"):
+            return _json(
+                {
+                    "ok": False,
+                    "refused": "validation statique en échec : aucun test exécuté",
+                    "validation": validation,
+                    "authorization": "non consommée, le jeton reste valable",
+                }
+            )
         # L'accord de l'utilisateur n'est pas un booléen du modèle : il faut le
         # jeton délivré par l'interface (Resources → Plugins). Il est lié à ce
         # plugin, à l'empreinte de ses fichiers et à ces paramètres exacts.
@@ -241,6 +304,7 @@ def plugin_agent_tools() -> tuple[LocalTool, ...]:
                 "warnings": list(report.get("warnings") or [])[:5],
                 "counts": report.get("counts"),
                 "truncated": report.get("truncated"),
+                "sandbox": report.get("sandbox"),
                 "test_state": plugins_api.plugin_test_state(_root(), name),
                 "hint": (
                     "Un test ne change pas l'activation. `test_state` vaut "
@@ -341,8 +405,10 @@ def plugin_agent_tools() -> tuple[LocalTool, ...]:
             "create_plugin",
             "Create a pipeline plugin folder, **disabled** (config.toml "
             "enabled = false), with manifest.json, plugin.py, config.toml and "
-            "README.md. Refuses an existing folder, an invalid or reserved name, "
-            "and a template incompatible with the target.",
+            "README.md — and return those four files plus the static "
+            "validation, so no extra read is needed. Refuses an existing "
+            "folder, an invalid or reserved name, and a template incompatible "
+            "with the target.",
             _schema(
                 {
                     "name": name_property,
@@ -369,8 +435,9 @@ def plugin_agent_tools() -> tuple[LocalTool, ...]:
         spec(
             "create_url_plugin",
             "Create a **disabled** plugin from a single URL (page watch or URL "
-            "search model). The name is derived from the host when omitted. The "
-            "result is the page or the model output, never an analysed SERP.",
+            "search model). The name is derived from the host when omitted. "
+            "Returns the created files and the static validation. The result "
+            "is the page or the model output, never an analysed SERP.",
             _schema(
                 {
                     "url": {
@@ -392,9 +459,10 @@ def plugin_agent_tools() -> tuple[LocalTool, ...]:
         ),
         spec(
             "read_plugin_file",
-            "Read one whitelisted file of a plugin (plugin.py, manifest.json, "
-            "config.toml, README.md). Confined to the plugin folder and bounded "
-            "in size.",
+            "Read the whitelisted files of a plugin (plugin.py, "
+            "manifest.json, config.toml, README.md). Ask for several at once "
+            "with `filenames`: one call, all the context a correction needs. "
+            "Confined to the plugin folder and bounded per file.",
             _schema(
                 {
                     "name": name_property,
@@ -407,6 +475,21 @@ def plugin_agent_tools() -> tuple[LocalTool, ...]:
                             "README.md",
                         ],
                         "description": "File to read (default plugin.py).",
+                    },
+                    "filenames": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": [
+                                "plugin.py",
+                                "manifest.json",
+                                "config.toml",
+                                "README.md",
+                            ],
+                        },
+                        "description": (
+                            "Several files in one call; replaces `filename`."
+                        ),
                     },
                 },
                 ["name"],
@@ -453,9 +536,12 @@ def plugin_agent_tools() -> tuple[LocalTool, ...]:
         spec(
             "test_plugin",
             "Run the plugin once with a brief and keyword sets. **This imports "
-            "and executes the plugin code** (not sandboxed), so it requires "
-            "`authorization`: the single-use token the user gets by clicking "
-            "« Autoriser un test par l'agent » in Resources → Plugins. The "
+            "and executes the plugin code**, in an isolated subprocess (empty "
+            "environment, no network unless the manifest declares it, real "
+            "timeout), so it requires `authorization`: the single-use token the "
+            "user gets by clicking « Autoriser un test par l'agent » in "
+            "Resources → Plugins. The static validation runs first: if it "
+            "fails, nothing is executed and the token is not consumed. The "
             "token is bound to this plugin, its current files and these exact "
             "test parameters; it cannot be invented. Does not activate the "
             "plugin; records the tested files' fingerprint.",
