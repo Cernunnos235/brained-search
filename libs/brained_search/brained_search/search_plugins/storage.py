@@ -1101,6 +1101,103 @@ def _state_after(root: Path, name: str) -> dict[str, Any]:
     return describe_plugin(root, name) or {}
 
 
+#: Appels qu'un plugin de pipeline n'a aucune raison de faire : ils sortent du
+#: contrat (lecture de pages via ``services.fetch_url``) et donnent un accès
+#: direct au processus ou au réseau.
+_FORBIDDEN_CALLS: tuple[str, ...] = (
+    "eval",
+    "exec",
+    "compile",
+    "__import__",
+    "open",
+    "os.system",
+    "os.popen",
+    "os.execv",
+    "subprocess.run",
+    "subprocess.Popen",
+    "subprocess.call",
+    "subprocess.check_output",
+)
+
+
+def _call_names(tree: "ast.Module") -> list[tuple[str, int]]:
+    """Appels d'un module, sous forme ``(nom qualifié, ligne)``."""
+    found: list[tuple[str, int]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        target = node.func
+        parts: list[str] = []
+        while isinstance(target, ast.Attribute):
+            parts.append(target.attr)
+            target = target.value
+        if isinstance(target, ast.Name):
+            parts.append(target.id)
+        if parts:
+            found.append((".".join(reversed(parts)), getattr(node, "lineno", 0)))
+    return found
+
+
+def _contract_checks(
+    tree: "ast.Module", attribute: str, target_value: str
+) -> tuple[list[str], list[str]]:
+    """Contrat **structurel** vérifiable sans exécuter : erreurs et doutes.
+
+    Trois contrôles seulement, ceux qui attrapent une vraie faute sans jamais
+    prétendre prouver le comportement :
+
+    - la classe (ou la fabrique) définit bien ``search`` et elle est ``async`` ;
+    - aucun appel interdit (``eval``, ``exec``, ``subprocess``, ``open``…) ;
+    - une sortie ``PluginOutput`` est construite quelque part — un **doute**
+      signalé en avertissement, car le contrat de sortie ne se vérifie qu'à
+      l'exécution.
+
+    La disponibilité d'un import, elle, ne se vérifie pas ici : c'est justement
+    la limite d'une validation qui n'importe pas (elle se voit au test).
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+    calls = _call_names(tree)
+    for name, line in calls:
+        if name in _FORBIDDEN_CALLS:
+            errors.append(
+                f"plugin.py ligne {line} : appel interdit `{name}` — un plugin "
+                "lit les pages avec `services.fetch_url`, il n'ouvre ni le "
+                "processus ni le disque"
+            )
+    klass = next(
+        (
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ClassDef) and node.name == attribute
+        ),
+        None,
+    )
+    if klass is not None:
+        methods = {
+            item.name: item
+            for item in klass.body
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        search = methods.get("search")
+        if search is None:
+            errors.append(
+                f"classe {attribute} : méthode `search` absente (le contrat en "
+                "exige une)"
+            )
+        elif not isinstance(search, ast.AsyncFunctionDef):
+            errors.append(
+                f"classe {attribute} : `search` doit être `async def` (le "
+                "chargeur l'attend)"
+            )
+    if not any("PluginOutput" in name for name, _line in calls):
+        warnings.append(
+            "aucune construction de `PluginOutput` détectée : la sortie du "
+            "plugin ne se vérifie qu'au test"
+        )
+    return errors, warnings
+
+
 def _module_names(tree: "ast.Module") -> set[str]:
     """Noms définis au niveau du module (classes, fonctions, affectations)."""
     names: set[str] = set()
@@ -1208,6 +1305,12 @@ def validate_plugin_folder(
             errors.append("entry_point invalide : attribut Python attendu")
         elif attribute.strip() not in names:
             errors.append(f"attribut « {attribute.strip()} » absent de plugin.py")
+        else:
+            contract_errors, contract_warnings = _contract_checks(
+                tree, attribute.strip(), str(entry.get("target") or "")
+            )
+            errors.extend(contract_errors)
+            result["warnings"].extend(contract_warnings)
 
     result["errors"] = errors
     result["ok"] = not errors

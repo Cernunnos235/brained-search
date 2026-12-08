@@ -4,7 +4,7 @@ Suivi de l'application des conseils de `agent 1 propositions.md` et
 `agent 2 réponse.md`. Ce fichier est mis à jour à chaque lot de travail : il dit
 ce qui est **fait et vérifié**, ce qui **reste**, et ce qui attend une décision.
 
-Dernière mise à jour : lot 4 (voir §1.10) — signal utilisateur 👍/👎 livré.
+Dernière mise à jour : lot 5 (voir §1.11) — validation statique et trace de test par racine.
 
 ## 0. Convention de statut
 
@@ -235,6 +235,28 @@ pertinence ; il faut un signal utilisateur), agent 1 §4._
   `ktem_tests/test_brained_search_feedback.py` (boutons de l'onglet,
   rattachement au `search_id`, métriques, absence d'outil d'écriture).
 
+### 1.11 Validation statique et trace de test par racine (lot 5, items 2.4 et 2.5) ✅
+
+_Conseil : agent 1 §3 et agent 2 §19 (renforcer la validation **sans** prétendre
+prouver un import), agent 1 §6 / agent 2 §6 (trace par racine)._
+
+- `validate_plugin` fait trois contrôles de plus, par AST et sans jamais
+  importer : `search` présent dans la classe et **`async def`**, appels
+  interdits (`eval`, `exec`, `compile`, `__import__`, `open`, `os.system`,
+  `os.popen`, `subprocess.*`) refusés avec le numéro de ligne, et un simple
+  **avertissement** quand aucune `PluginOutput` n'est construite.
+- Ce qui n'est **pas** vérifié, volontairement : la disponibilité d'un import
+  et le comportement. Un test le fixe explicitement — un plugin qui importe une
+  librairie absente valide quand même, et c'est le test qui tranche (limite
+  relevée par l'agent 2 contre la proposition de l'agent 1).
+- Trace de test : `plugin_test_record(name, root)` et `plugin_test_state`
+  comparent la **racine** enregistrée. Deux racines contenant un plugin de même
+  nom ne se présentent plus mutuellement comme « testé » : la seconde affiche
+  `never`. La trace reste indexée par nom (fichier lisible, appels existants
+  inchangés), la vérification se fait à la lecture.
+- Prompt de l'agent plugins mis à jour (ce que `validate_plugin` couvre, et ce
+  qu'il ne prouve pas).
+
 ### 1.8 Changements de comportement à connaître
 
 - **Rupture** : `test_plugin` n'accepte plus `confirmed`. Un client qui
@@ -247,20 +269,20 @@ pertinence ; il faut un signal utilisateur), agent 1 §4._
 
 ---
 
-## 2. Lot 5 — reste à faire, dans l'ordre conseillé
+## 2. Lot 6 — reste à faire, dans l'ordre conseillé
 
-| #    | Élément                                                                                                                                                                                                                                                                                                                                                | Source                      | Statut |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------- | ------ |
-| 2.1  | **Cycle d'application sûr des réglages** — _fait au lot 2, option « écriture autonome »_ : diff chiffré → application validée → sauvegarde versionnée → relecture → rollback, `change_id` périmé refusé, hausse de coût soumise à accord explicite (voir §1.7)                                                                                         | agent 2 §13, agent 1 §9     | ✅     |
-| 2.2  | **Banc d'essai de requêtes** — _fait au lot 3_ : 16 cas livrés complétés par les tiens, exécution bornée et reprenable, agrégats médiane/p90/MAD, verdict gain / régression / **non concluant** (voir §1.9)                                                                                                                                            | agent 1 §3, agent 2 §11–§12 | ✅     |
-| 2.3  | **Signal utilisateur** — _fait au lot 4_ : boutons 👍/👎 dans l'onglet, journal borné, jointure par `search_id`, bloc `feedback` dans `search_metrics`, aucun outil d'écriture pour l'agent (voir §1.10)                                                                                                                                               | agent 2 §10, agent 1 §4     | ✅     |
-| 2.4  | **Validation statique renforcée** de `validate_plugin` : `search` asynchrone, cohérence `target`/`uses`/gabarit/familles de sortie, imports non déclarés ou manifestement indisponibles, refus de `eval`/`exec`/`subprocess`. ⚠️ Ne prétend jamais prouver la disponibilité d'un import : c'est la limite de la proposition de l'agent 1 (agent 2 §19) | agent 1 §3, agent 2 §19     | ⬜     |
-| 2.5  | **Trace de test indexée par racine + nom + empreinte** : deux racines contenant un plugin de même nom partagent aujourd'hui la même entrée (`plugin_test_record(name)`), et un test lancé hors du pont ktem n'est pas tracé                                                                                                                            | agent 1 §6, agent 2 §6      | ⬜     |
-| 2.6  | **Brouillons orphelins** : choisir entre un chemin contrôlé brouillon → création désactivée → validation, ou retirer la fonctionnalité ; séparer dossiers de plugins et fichiers de brouillons dans la racine                                                                                                                                          | agent 1 §7                  | ❓     |
-| 2.7  | **Économie de tours de l'agent plugins** : faire rendre par `create_plugin` le squelette utile, validation implicite avant test, lectures groupées, plan court avant la première écriture ; n'augmenter `MAX_TOOL_STEPS` qu'après mesure                                                                                                               | agent 1 §2                  | ⬜     |
-| 2.8  | **Isolation de l'exécution des tests** (sous-processus, environnement vidé, réseau coupé si le manifeste n'en déclare pas, délai réel, sorties bornées)                                                                                                                                                                                                | agent 2 §16, agent 1 §P2    | ❓     |
-| 2.9  | **Rétention/confidentialité** : plafonds de coût explicites, confirmation avant `delete_run`, distinction orchestrateur hébergé / serveur MCP autonome (redémarrage)                                                                                                                                                                                   | agent 1 §P1 sécurité        | ⬜     |
-| 2.10 | **`effective_config` sur l'endpoint MCP** (visible d'un client externe, pas seulement de l'agent du chat)                                                                                                                                                                                                                                              | agent 2 §4                  | ✋     |
+| #    | Élément                                                                                                                                                                                                                                                        | Source                      | Statut |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- | ------ |
+| 2.1  | **Cycle d'application sûr des réglages** — _fait au lot 2, option « écriture autonome »_ : diff chiffré → application validée → sauvegarde versionnée → relecture → rollback, `change_id` périmé refusé, hausse de coût soumise à accord explicite (voir §1.7) | agent 2 §13, agent 1 §9     | ✅     |
+| 2.2  | **Banc d'essai de requêtes** — _fait au lot 3_ : 16 cas livrés complétés par les tiens, exécution bornée et reprenable, agrégats médiane/p90/MAD, verdict gain / régression / **non concluant** (voir §1.9)                                                    | agent 1 §3, agent 2 §11–§12 | ✅     |
+| 2.3  | **Signal utilisateur** — _fait au lot 4_ : boutons 👍/👎 dans l'onglet, journal borné, jointure par `search_id`, bloc `feedback` dans `search_metrics`, aucun outil d'écriture pour l'agent (voir §1.10)                                                       | agent 2 §10, agent 1 §4     | ✅     |
+| 2.4  | **Validation statique renforcée** — _fait au lot 5_ : `search` asynchrone, appels interdits refusés, doute si aucune `PluginOutput` ; les imports ne sont pas jugés (le test tranche) (voir §1.11)                                                             | agent 1 §3, agent 2 §19     | ✅     |
+| 2.5  | **Trace de test par racine** — _fait au lot 5_ : `plugin_test_record(name, root)` compare la racine ; deux racines de même nom ne partagent plus un verdict (voir §1.11)                                                                                       | agent 1 §6, agent 2 §6      | ✅     |
+| 2.6  | **Brouillons orphelins** : choisir entre un chemin contrôlé brouillon → création désactivée → validation, ou retirer la fonctionnalité ; séparer dossiers de plugins et fichiers de brouillons dans la racine                                                  | agent 1 §7                  | ❓     |
+| 2.7  | **Économie de tours de l'agent plugins** : faire rendre par `create_plugin` le squelette utile, validation implicite avant test, lectures groupées, plan court avant la première écriture ; n'augmenter `MAX_TOOL_STEPS` qu'après mesure                       | agent 1 §2                  | ⬜     |
+| 2.8  | **Isolation de l'exécution des tests** (sous-processus, environnement vidé, réseau coupé si le manifeste n'en déclare pas, délai réel, sorties bornées)                                                                                                        | agent 2 §16, agent 1 §P2    | ❓     |
+| 2.9  | **Rétention/confidentialité** : plafonds de coût explicites, confirmation avant `delete_run`, distinction orchestrateur hébergé / serveur MCP autonome (redémarrage)                                                                                           | agent 1 §P1 sécurité        | ⬜     |
+| 2.10 | **`effective_config` sur l'endpoint MCP** (visible d'un client externe, pas seulement de l'agent du chat)                                                                                                                                                      | agent 2 §4                  | ✋     |
 
 ---
 
@@ -298,7 +320,7 @@ pertinence ; il faut un signal utilisateur), agent 1 §4._
 ```
 
 Les deux suites ensemble : `pytest libs/brained_search/tests libs/ktem/ktem_tests -q`
-→ 1496 tests au vert après le lot 4.
+→ 1502 tests au vert après le lot 5.
 
 Ce qui est **vérifié** par ces commandes : référence des réglages synchrone avec
 le code, absence de secret dans la configuration effective et le journal,

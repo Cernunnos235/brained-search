@@ -45,7 +45,7 @@ Les signatures exposées par **ce module** ; le pont adapte celles du socle
     create_plugin(root, name, target, uses, template="echo")
     validate_plugin_folder(root, name)
     plugin_template(target, uses="both", template="echo", name="mon_plugin")
-    plugin_test_state(root, name) / plugin_test_record(name)
+    plugin_test_state(root, name) / plugin_test_record(name, root)
     export_plugin_archive(root, name)        # -> chemin d'un ZIP téléchargeable
     import_plugin_archive(root, archive, overwrite=False)
     apply_plugin_settings(payload)
@@ -233,7 +233,7 @@ def _dashboard_state(state: Any, root: str | Path | None) -> dict[str, Any]:
             ],
             "invalid": list(state.get("invalid") or []),
             "plugins": [
-                _with_test_state(entry)
+                _with_test_state(entry, root_path)
                 for entry in state.get("plugins") or []
                 if isinstance(entry, dict)
             ],
@@ -803,10 +803,25 @@ def plugin_fingerprint(root: str | Path | None, name: str) -> str:
     return _entry_fingerprint(entry) if entry else ""
 
 
-def plugin_test_record(name: str) -> Optional[dict[str, Any]]:
-    """Dernier test enregistré pour un plugin, ou ``None``."""
+def plugin_test_record(
+    name: str, root: str | Path | None = None
+) -> Optional[dict[str, Any]]:
+    """Dernier test enregistré pour un plugin, ou ``None``.
+
+    ``root`` (facultatif) rattache la trace à **sa** racine : deux racines qui
+    contiennent un plugin de même nom ne se présentent pas mutuellement comme
+    testé. La trace est indexée par nom (le fichier reste lisible et les
+    appels existants continuent de fonctionner) ; c'est à la lecture que la
+    racine est vérifiée.
+    """
     record = _read_tests().get(str(name or "").strip())
-    return record if isinstance(record, dict) else None
+    if not isinstance(record, dict):
+        return None
+    if root is not None:
+        recorded = str(record.get("root") or "")
+        if recorded and recorded != str(plugins_root(root)):
+            return None
+    return record
 
 
 def record_plugin_test(
@@ -862,14 +877,16 @@ def plugin_test_state(root: str | Path | None, name: str) -> str:
     entry = _describe_entry(root, name)
     if entry is None:
         return "never"
-    return _test_state(entry, plugin_test_record(name))
+    return _test_state(entry, plugin_test_record(name, root))
 
 
-def _with_test_state(entry: dict[str, Any]) -> dict[str, Any]:
+def _with_test_state(
+    entry: dict[str, Any], root: str | Path | None = None
+) -> dict[str, Any]:
     """Entrée décrite + trace de test, sans jamais empêcher l'affichage."""
     item = dict(entry)
     try:
-        record = plugin_test_record(str(item.get("name") or ""))
+        record = plugin_test_record(str(item.get("name") or ""), root)
         item["last_test"] = record
         item["test_state"] = _test_state(item, record)
     except Exception:  # noqa: BLE001 - le tableau doit rester constructible

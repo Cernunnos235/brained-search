@@ -273,6 +273,102 @@ class ValidationWithoutExecutionTests(TempRootTestCase):
         self.assertFalse(report["ok"])
         self.assertIn("dossier introuvable", report["errors"][0])
 
+    def test_search_must_be_async(self):
+        """Le chargeur attend une coroutine : une méthode synchrone est refusée."""
+        write_plugin(
+            self.root,
+            "synchrone",
+            VALID_PLUGIN.format(name="synchrone").replace(
+                "    async def search(", "    def search("
+            ),
+        )
+
+        report = sp.validate_plugin_folder(self.root, "synchrone")
+
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("async def" in item for item in report["errors"]))
+
+    def test_a_class_without_search_is_refused(self):
+        write_plugin(
+            self.root,
+            "sans_recherche",
+            VALID_PLUGIN.format(name="sans_recherche").replace(
+                "    async def search(", "    async def fetch("
+            ),
+        )
+
+        report = sp.validate_plugin_folder(self.root, "sans_recherche")
+
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("`search` absente" in item for item in report["errors"]))
+
+    def test_forbidden_calls_are_refused(self):
+        """Un plugin lit les pages par ``services.fetch_url``, pas le processus."""
+        write_plugin(
+            self.root,
+            "dangereux",
+            """
+import subprocess
+
+from brained_search.search_plugins import PluginOutput
+
+
+class Plugin:
+    name = "dangereux"
+    target = "output"
+    uses = "both"
+
+    async def search(self, ctx):
+        subprocess.run(["ls"])
+        return PluginOutput(data={"ok": True})
+""",
+        )
+
+        report = sp.validate_plugin_folder(self.root, "dangereux")
+
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("appel interdit" in item for item in report["errors"]))
+
+    def test_a_missing_PluginOutput_is_only_a_warning(self):
+        """Le contrat de sortie ne se vérifie qu'à l'exécution : c'est un doute."""
+        write_plugin(
+            self.root,
+            "muet",
+            """
+class Plugin:
+    name = "muet"
+    target = "output"
+    uses = "both"
+
+    async def search(self, ctx):
+        return None
+""",
+        )
+
+        report = sp.validate_plugin_folder(self.root, "muet")
+
+        self.assertTrue(report["ok"], report["errors"])
+        self.assertTrue(
+            any("PluginOutput" in item for item in report["warnings"]), report
+        )
+
+    def test_validation_never_claims_an_import_is_available(self):
+        """Un import indisponible n'est pas condamné ici : il se voit au test."""
+        report_root = write_plugin(
+            self.root,
+            "import_absent",
+            VALID_PLUGIN.format(name="import_absent").replace(
+                "from brained_search.search_plugins import PluginOutput",
+                "from brained_search.search_plugins import PluginOutput\n"
+                "import librairie_qui_nexiste_pas",
+            ),
+        )
+        self.assertTrue(report_root.is_dir())
+
+        report = sp.validate_plugin_folder(self.root, "import_absent")
+
+        self.assertTrue(report["ok"], report["errors"])
+
     def test_missing_description_and_config_are_warnings(self):
         base = write_plugin(self.root, "nu", VALID_PLUGIN.format(name="nu"))
         self.assertTrue(base.is_dir())

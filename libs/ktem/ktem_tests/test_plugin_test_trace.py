@@ -88,6 +88,31 @@ def test_a_successful_test_is_recorded_with_its_fingerprint(plugins_root, tmp_pa
     assert (tmp_path / "saves" / "plugin_tests.json").is_file()
 
 
+def test_two_roots_with_the_same_plugin_name_do_not_share_a_trace(
+    plugins_root, tmp_path, monkeypatch
+):
+    """La trace d'une racine ne se présente pas comme celle d'une autre."""
+    _create(plugins_root)
+    other = tmp_path / "autre_racine"
+    other.mkdir()
+    monkeypatch.setenv("BRAINED_PIPELINE_PLUGINS_DIR", str(other))
+    plugin_api.create_plugin(other, "demo", "output", "both", template="data")
+    plugin_api.write_plugin_file(
+        other, "demo", "plugin.py", PLUGIN_V1.format(name="demo")
+    )
+
+    # test dans la première racine
+    monkeypatch.setenv("BRAINED_PIPELINE_PLUGINS_DIR", str(plugins_root))
+    plugin_api.test_plugin(plugins_root, "demo", "un brief", [["python"]], ["fr"])
+    assert plugin_api.plugin_test_state(plugins_root, "demo") == "tested"
+
+    # l'autre racine, même nom, mêmes fichiers : jamais testée pour elle
+    assert plugin_api.plugin_test_state(other, "demo") == "never"
+    assert plugin_api.plugin_test_record("demo", other) is None
+    # sans racine, la trace reste lisible (compatibilité avec l'existant)
+    assert plugin_api.plugin_test_record("demo") is not None
+
+
 def test_modifying_plugin_py_marks_the_test_as_stale(plugins_root):
     _create(plugins_root)
     plugin_api.test_plugin(plugins_root, "demo", "un brief", [["python"]], ["fr"])

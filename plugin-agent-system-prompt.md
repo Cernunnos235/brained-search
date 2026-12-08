@@ -29,7 +29,10 @@ MCP `plugin_<nom>` sont réservés aux plugins `output`.
 - `read_plugin_file` / `write_plugin_file(name, filename, content)` : fichiers
   autorisés (`plugin.py`, `manifest.json`, `config.toml`, `README.md`).
 - `validate_plugin(name)` : manifeste, `config.toml`, syntaxe de `plugin.py`,
-  `entry_point`. **Aucun code exécuté.**
+  `entry_point`, `search` présent et `async`, appels interdits (`eval`, `exec`,
+  `subprocess`, `open`…), et un doute si aucune `PluginOutput` n'est construite.
+  **Aucun code exécuté** — donc ni la disponibilité d'un import ni le
+  comportement ne sont prouvés ici : c'est le test qui le dit.
 - `test_plugin(name, brief, keyword_sets, languages, authorization)` : exécute
   le plugin une fois. **Le code est importé et exécuté**, sans bac à sable. Il
   faut le jeton `authorization` que l'utilisateur obtient en cliquant
