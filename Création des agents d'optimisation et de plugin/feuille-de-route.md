@@ -6,6 +6,24 @@ ce qui est **fait et vérifié**, ce qui **reste**, et ce qui attend une décisi
 
 Dernière mise à jour : lot 5 (voir §1.11) — validation statique et trace de test par racine.
 
+## Reprise rapide (pour une nouvelle session)
+
+- Branche `feat/plugin-creation-kit`, **rien n'est poussé**. Cinq commits locaux :
+  `9104cba` (état réel, journal, autorisation de test), `83157d7` (écriture
+  contrôlée), `b7736e5` (banc d'essai), `799c00b` (signal 👍/👎), `4fc3a46`
+  (validation statique, trace par racine).
+- Vérifier avant de toucher quoi que ce soit :
+  `.venv/bin/python -m pytest libs/brained_search/tests libs/ktem/ktem_tests -q`
+  (attendu : 1502 passed) et `.venv/bin/pre-commit run --files <modifiés>`.
+- Contrainte de fond : application **pour particuliers**. Un ajout doit se
+  justifier par son utilité concrète ; pas d'isolation par conteneur, pas de
+  moteur de workflow.
+- Prochaine étape proposée : 2.7 (économie des tours de l'agent plugins).
+- Fichiers à ouvrir d'abord : ce document (§1 et §2), puis
+  `libs/ktem/ktem/optimizer_kit.py` (outils de l'agent d'optimisation),
+  `libs/brained_search/brained_search/trace_journal.py` et `benchmark.py`, et
+  `libs/ktem/ktem/plugin_agent_kit.py` (kit de l'agent plugins).
+
 ## 0. Convention de statut
 
 | Statut      | Sens                                           |
