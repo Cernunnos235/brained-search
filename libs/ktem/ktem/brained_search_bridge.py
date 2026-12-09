@@ -30,6 +30,7 @@ from brained_search import BrainedSearchConfig, UnifiedSearchOrchestrator
 from brained_search.cascade import DEFAULT_LLM_ATTEMPT_TIMEOUT_S, LLMCascade
 from brained_search.config import PROFILES, _env_float, _env_str, resolve_profile
 from brained_search.fusion import rrf
+from brained_search.llm_providers import FALLBACK_PROVIDERS  # noqa: F401 - réexport
 from brained_search.provider_labels import strip_provider_prefix
 from brained_search.providers.searxng import SearXNGProvider
 from brained_search.rag import RAGHit
@@ -109,8 +110,9 @@ FALLBACK_MODELS = {
 }
 
 # Fournisseurs proposés pour les replis dans la GUI : tous exposent un endpoint
-# OpenAI-compatible, seuls l'URL de base et la clé API changent.
-FALLBACK_PROVIDERS = ("openrouter", "llmgateway", "ollama", "openai")
+# OpenAI-compatible, seuls l'URL de base et la clé API changent. La liste vit
+# dans le catalogue (``brained_search.llm_providers``, réexporté ici) : le
+# serveur MCP autonome et l'interface acceptent donc les mêmes.
 
 
 def _cascade(chain: list[tuple[str, object]], generation: Optional[dict] = None):

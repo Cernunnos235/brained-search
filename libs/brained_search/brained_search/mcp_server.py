@@ -102,6 +102,7 @@ from .categories import (
     WebQuery,
 )
 from .config import BrainedSearchConfig, normalize_quota_mode
+from .llm_providers import FALLBACK_PROVIDERS, resolve_provider_config
 from .models import LLMFallback, SearchOptions, SearchRequest, SearchResult
 from .orchestrator import UnifiedSearchOrchestrator
 from .plugin_runtime import build_plugin_services
@@ -2188,40 +2189,27 @@ def _openai_compatible_llm(prefix: str) -> Optional[Callable[[str], Awaitable[st
     return _call
 
 
-_PROVIDER_ENDPOINTS: dict[str, tuple[str, str]] = {
-    # fournisseur -> (variable d'URL de base, variable de clé API)
-    "openrouter": ("OPENROUTER_API_BASE", "OPENROUTER_API_KEY"),
-    "llmgateway": ("LLMGATEWAY_API_BASE", "LLMGATEWAY_API_KEY"),
-    "ollama": ("OLLAMA_API_BASE", "OLLAMA_API_KEY"),
-    "openai": ("OPENAI_API_BASE", "OPENAI_API_KEY"),
-}
-_PROVIDER_DEFAULT_BASE: dict[str, str] = {
-    "openrouter": "https://openrouter.ai/api/v1",
-    "llmgateway": "https://api.llmgateway.io/v1",
-    "ollama": "https://ollama.com/v1",
-    "openai": "https://api.openai.com/v1",
-}
-
-
 def _provider_llm(
     provider: str, model: str
 ) -> Optional[Callable[[str], Awaitable[str]]]:
     """Callable OpenAI-compatible pour un couple ``(fournisseur, modèle)``.
 
-    Les fournisseurs acceptés sont ceux de :data:`_PROVIDER_ENDPOINTS` ; les
-    autres (ollama local, azure…) demandent un réglage supplémentaire et
-    renvoient ``None`` plutôt que d'échouer à l'appel. La clé API absente
-    désactive le repli (journalisé), sans bloquer le primaire.
+    Les fournisseurs acceptés sont ceux de
+    :data:`.llm_providers.FALLBACK_PROVIDERS` ; les autres (anthropic, google,
+    azure…) demandent un réglage supplémentaire et renvoient ``None`` plutôt que
+    d'échouer à l'appel. L'URL de base et le nom de la variable de clé viennent
+    du catalogue (:func:`.llm_providers.resolve_provider_config`) : une URL de
+    base surchargée dans la page Réglages s'applique donc aussi ici. La clé API
+    absente désactive le repli (journalisé), sans bloquer le primaire.
     """
     provider = (provider or "").strip().lower()
     model = strip_provider_prefix(model)
-    if not model or provider not in _PROVIDER_ENDPOINTS:
+    if not model or provider not in FALLBACK_PROVIDERS:
         return None
-    base_var, key_var = _PROVIDER_ENDPOINTS[provider]
-    base_url = (os.getenv(base_var) or _PROVIDER_DEFAULT_BASE.get(provider, "")).rstrip(
-        "/"
-    )
-    api_key = os.getenv(key_var, "")
+    resolved = resolve_provider_config(provider) or {}
+    base_url = str(resolved.get("base_url") or "").rstrip("/")
+    api_key = str(resolved.get("api_key") or "")
+    key_var = str(resolved.get("api_key_env") or "")
     if not (base_url and api_key):
         logger.info("repli %s/%s ignoré : %s absent", provider, model, key_var)
         return None
