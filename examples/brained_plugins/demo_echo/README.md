@@ -27,10 +27,10 @@ ordonnée). Rien n'est exécuté avant ces trois états.
    inchangé (utile pour lire la sortie avant de faire confiance au code) ;
 4. cocher « Je comprends qu'activer un plugin exécute son code Python », puis
    « Activer » : le plugin passe `enabled = true` **et** entre dans la liste
-   d'autorisation persistée (`<KH_APP_DATA_DIR>/pipeline_plugins.json`) ;
+   d'autorisation persistée (`saves/pipeline_plugins.json`, racine de l'appli) ;
 5. l'endpoint MCP hébergé est redémarré par ce même geste : `tools/list` expose
-   alors `plugin_demo_echo`. Un serveur MCP **autonome** (autre processus) doit
-   être relancé.
+   alors `plugin_demo_echo`. Un serveur MCP **autonome** (autre processus) lit
+   le même `pipeline_plugins.json`, mais seulement à son démarrage : relancez-le.
 
 ### Par l'environnement
 
@@ -47,8 +47,10 @@ export BRAINED_PIPELINE_PLUGINS_DIR=./brained_plugins   # facultatif (défaut)
 
 Les deux conditions sont nécessaires : `enabled = true` **et** présence dans la
 liste d'autorisation. Sans la variable ni le fichier persisté, `load_plugins()`
-ne parcourt aucun dossier. Une variable définie au lancement garde la priorité
-sur le fichier `pipeline_plugins.json`.
+ne parcourt aucun dossier. Le fichier `pipeline_plugins.json` est la source de
+vérité (l'application **et** le serveur MCP autonome le lisent) ; une variable
+définie au lancement garde la priorité sur lui — c'est la surcharge de
+déploiement.
 
 ## Contrat
 

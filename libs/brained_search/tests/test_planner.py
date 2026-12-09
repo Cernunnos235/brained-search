@@ -217,8 +217,8 @@ class ResolveLLM2Test(unittest.TestCase):
     def test_named_model_wins(self):
         seen: list[tuple] = []
 
-        def resolver(name, role, fallbacks):
-            seen.append((name, role, fallbacks))
+        def resolver(name, role, fallbacks, sel=None):
+            seen.append((name, role, fallbacks, sel))
             return lambda prompt: "réponse"
 
         orchestrator = UnifiedSearchOrchestrator(
@@ -228,9 +228,38 @@ class ResolveLLM2Test(unittest.TestCase):
             "petit-modèle", [{"provider": "openrouter", "model": "x"}]
         )
         self.assertEqual(
-            seen, [("petit-modèle", "llm2", [{"provider": "openrouter", "model": "x"}])]
+            seen,
+            [
+                (
+                    "petit-modèle",
+                    "llm2",
+                    [{"provider": "openrouter", "model": "x"}],
+                    None,
+                )
+            ],
         )
         self.assertEqual(llm2("peu importe"), "réponse")
+
+    def test_sel_settings_reach_the_resolver(self):
+        """Un preset (raisonnement, plafonds) suit la résolution du modèle."""
+        from brained_search.llm2 import SelLLMSettings
+
+        seen: list = []
+
+        def resolver(name, role, fallbacks, sel=None):
+            seen.append(sel)
+            return lambda prompt, **kwargs: "réponse"
+
+        orchestrator = UnifiedSearchOrchestrator(
+            BrainedSearchConfig(llm2=lambda prompt: "défaut", llm_resolver=resolver)
+        )
+        sel = SelLLMSettings(reasoning="high", max_output_tokens=800)
+        orchestrator.resolve_llm2("petit-modèle", [], sel)
+
+        self.assertEqual(seen, [sel])
+        self.assertEqual(
+            sel.generation_kwargs(), {"reasoning_effort": "high", "max_tokens": 800}
+        )
 
     def test_falls_back_to_configuration(self):
         default = lambda prompt: "défaut"  # noqa: E731
@@ -243,6 +272,37 @@ class ResolveLLM2Test(unittest.TestCase):
             BrainedSearchConfig(llm2=default, llm_resolver=lambda *a: None)
         )
         self.assertIs(orchestrator.resolve_llm2("modèle", []), default)
+
+    def test_sel_llm_settings_merge_request_over_configuration(self):
+        """Réglages d'appel : la requête (preset) l'emporte, sinon la config."""
+        from brained_search.models import SearchOptions, SearchRequest
+
+        orchestrator = UnifiedSearchOrchestrator(
+            BrainedSearchConfig(
+                llm2_system_prompt="consigne de la config",
+                llm2_reasoning="low",
+                llm2_max_input_tokens=1000,
+                llm2_max_output_tokens=200,
+            )
+        )
+        request = SearchRequest(
+            brief="Un brief suffisamment long pour valider la requête.",
+            keyword_sets=[["test"]],
+            options=SearchOptions(
+                llm2_reasoning="high",
+                # un plafond explicitement nul veut dire « aucun plafond » : il
+                # ne retombe pas sur la valeur de la configuration
+                llm2_max_output_tokens=0,
+            ),
+        )
+
+        sel = orchestrator.sel_llm_settings(request)
+
+        self.assertEqual(sel.system_prompt, "consigne de la config")
+        self.assertEqual(sel.reasoning, "high")
+        self.assertEqual(sel.max_input_tokens, 1000)
+        self.assertEqual(sel.max_output_tokens, 0)
+        self.assertEqual(sel.generation_kwargs(), {"reasoning_effort": "high"})
 
 
 class GuiOnlyTest(unittest.TestCase):

@@ -11,7 +11,9 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional, Union
+
+from . import trace_journal
 
 logger = logging.getLogger(__name__)
 
@@ -161,8 +163,10 @@ DEFAULT_LLM_ATTEMPT_TIMEOUT_S = 45.0
 # l'interface et du chat comme le fait chaque outil.
 #
 # ``max_passages_per_url`` vaut 4 / 6 / 7 selon le profil (fast, balanced,
-# extended) ; délais globaux : 29, 75 et 135 s (le budget client du MCP pour
-# ``fast_search``, un budget plus large pour les deux outils qui synthétisent).
+# extended) ; délais globaux : 29, 87 et 159 s (le budget client du MCP pour
+# ``fast_search``, un budget plus large pour les deux outils qui synthétisent :
+# 75 et 135 s, relevés de 12 et 24 s pour laisser à sum_LLM le temps d'une
+# synthèse lente sans que le client coupe).
 #
 # ``stage_caps`` plafonne **chaque étape** du pipeline, en secondes
 # (``orchestrator._stage_budget``). Sans plafond, la première étape lente
@@ -187,8 +191,8 @@ DEFAULT_LLM_ATTEMPT_TIMEOUT_S = 45.0
 # les 18 s restantes et a été coupée avant de répondre (22 passages, zéro
 # synthèse — 4.md §4.28/§4.29). Une part fixe garde le temps de sum_LLM quelle que
 # soit la deadline demandée par l'appelant : 16 % recherche + 10 % présélection
-# + 30 % scraping laissent **44 %** à la fusion et à la synthèse (33 s à 75 s,
-# 59 s à 135 s), pour une synthèse mesurée entre 10 et 31 s selon le modèle.
+# + 30 % scraping laissent **44 %** à la fusion et à la synthèse (38 s à 87 s,
+# 70 s à 159 s), pour une synthèse mesurée entre 10 et 31 s selon le modèle.
 PROFILES: dict[str, dict] = {
     "fast": {
         "results_per_query": 24,
@@ -212,9 +216,9 @@ PROFILES: dict[str, dict] = {
         "max_urls": 8,
         "reserve_urls": 4,
         "rag_top_k": 15,
-        "max_passages": 40,
+        "max_passages": 32,
         "max_tokens": 60_000,
-        "deadline_s": 75.0,
+        "deadline_s": 87.0,
         "max_passages_per_url": 6,
         "use_llm2": True,
         "query_variants": 0,
@@ -230,15 +234,15 @@ PROFILES: dict[str, dict] = {
         "max_urls": 10,
         "reserve_urls": 6,
         "rag_top_k": 27,
-        "max_passages": 70,
+        "max_passages": 60,
         "max_tokens": 120_000,
-        "deadline_s": 135.0,
+        "deadline_s": 159.0,
         "max_passages_per_url": 7,
         "use_llm2": True,
         "query_variants": 3,
         "second_pass": True,
         "synthesize": True,
-        "max_keyword_sets": 5,
+        "max_keyword_sets": 4,
         "stage_caps": {},
         "stage_share": {"search": 0.16, "select": 0.10, "scrape": 0.30},
         "locks": {"second_pass": True},
@@ -349,6 +353,7 @@ def apply_profile_overrides(overrides: dict) -> list[str]:
                 continue
             kind, low, high = rule
             try:
+                clean: Union[bool, int, float]
                 if kind == "bool":
                     clean = bool(value)
                 elif kind == "int":
@@ -533,12 +538,20 @@ DEFAULT_BLOCKED_DOMAINS: tuple[str, ...] = (
 )
 
 
+#: Appelable LLM accepté par le pipeline : ``prompt -> str`` **synchrone**
+#: (LLM kotaemon wrappé) ou **coroutine** (client HTTP asynchrone natif,
+#: :class:`~brained_search.cascade.LLMCascade`). C'est ``llm2.call_llm`` qui
+#: choisit comment l'invoquer ; le type des deux formes est donc déclaré ici.
+LLMCallable = Union[Callable[[str], str], Callable[[str], Awaitable[str]]]
+
+
 @dataclass
 class BrainedSearchConfig:
     """Réglages de l'orchestrateur.
 
-    llm1 / llm2 : callables ``prompt: str -> str`` (typiquement des LLM kotaemon
-    wrappés). llm2 doit être un petit modèle économique.
+    llm1 / llm2 : :data:`LLMCallable` (``prompt: str -> str`` synchrone ou
+    coroutine ; typiquement des LLM kotaemon wrappés). llm2 doit être un petit
+    modèle économique.
     search_provider : fournisseur de recherche Web (SearXNG par défaut).
     rag_backend : backend RAG (branche documents internes).
     reranker : callable ``(query, passages) -> passages triés avec score``.
@@ -1062,8 +1075,8 @@ class BrainedSearchConfig:
     use_jina_fallback: bool = field(
         default_factory=lambda: _env_bool("JINA_FALLBACK", True)
     )
-    llm1: Optional[Callable[[str], str]] = None
-    llm2: Optional[Callable[[str], str]] = None
+    llm1: Optional[LLMCallable] = None
+    llm2: Optional[LLMCallable] = None
     # budget par défaut des appels LLM ; l'orchestrateur le réduit au temps
     # restant de la deadline globale
     llm1_timeout_s: float = field(
@@ -1071,6 +1084,28 @@ class BrainedSearchConfig:
     )
     llm2_timeout_s: float = field(
         default_factory=lambda: _env_float("LLM2_TIMEOUT_S", 15.0)
+    )
+    # Taille du modèle de présélection (``little``, ``medium``), celle que
+    # l'onglet choisit sous « LLM2 » : elle fixe le vivier de candidats envoyé
+    # à sel_LLM (``llm2.candidate_factor``) et relève de moitié les plafonds
+    # par fournisseur du plan ``general`` (``categories.general_specs``). Un
+    # serveur MCP n'a pas de formulaire : cette valeur est son défaut.
+    llm2_size: str = field(default_factory=lambda: _env_str("LLM2_SIZE", "little"))
+    # Réglages d'appel de sel_LLM, choisis dans l'onglet par un **preset**
+    # (``saves/sel_LLM/presets.json``) : instructions ajoutées devant le prompt
+    # de présélection, niveau de raisonnement demandé au fournisseur, plafond
+    # de tokens d'entrée (prompt ramené à cette taille) et de sortie. Un
+    # serveur MCP n'a pas de formulaire : ces valeurs sont ses défauts, vides
+    # et sans plafond par défaut — le comportement d'avant les presets.
+    llm2_system_prompt: str = field(
+        default_factory=lambda: _env_str("LLM2_SYSTEM_PROMPT", "")
+    )
+    llm2_reasoning: str = field(default_factory=lambda: _env_str("LLM2_REASONING", ""))
+    llm2_max_input_tokens: int = field(
+        default_factory=lambda: _env_int("LLM2_MAX_INPUT_TOKENS", 0)
+    )
+    llm2_max_output_tokens: int = field(
+        default_factory=lambda: _env_int("LLM2_MAX_OUTPUT_TOKENS", 0)
     )
     # plafond d'une tentative d'une cascade sum_LLM/sel_LLM, et pas d'allongement de
     # l'enveloppe par repli (voir ``cascade.LLMCascade`` et
@@ -1093,14 +1128,15 @@ class BrainedSearchConfig:
         default_factory=lambda: _env_float("VERIFIER_TIMEOUT_S", 20.0)
     )
     # resolveur par requête : (nom demandé ou None, rôle "llm1"|"llm2",
-    # replis demandés) -> callable prompt->str (ou None). Permet de choisir le
-    # LLM et ses replis dans la GUI sans reconstruire l'orchestrateur.
-    llm_resolver: Optional[Callable[..., Optional[Callable[[str], str]]]] = None
+    # replis demandés, réglages d'appel de sel_LLM ou None) -> callable
+    # prompt->str (ou None). Permet de choisir le LLM, ses replis et les
+    # réglages du preset sel_LLM dans la GUI sans reconstruire l'orchestrateur.
+    llm_resolver: Optional[Callable[..., Optional[LLMCallable]]] = None
     # juge sémantique des affirmations : prompt -> réponse brute, interprétée
     # par ``citations.parse_verifier_verdict``. sel_LLM convient (petit modèle).
     # Le prompt est construit par l'orchestrateur (``build_verifier_prompt``) :
     # le juge n'a donc qu'une entrée, comme les autres LLM de la cascade.
-    claim_verifier: Optional[Callable[[str], str]] = None
+    claim_verifier: Optional[LLMCallable] = None
     search_provider: Any = None  # SearchProvider, construit si None
     rag_backend: Any = None  # RAGBackend
     reranker: Optional[Callable[[str, list], list]] = None
@@ -1145,6 +1181,22 @@ class BrainedSearchConfig:
     robots_cache_ttl_s: int = field(
         default_factory=lambda: _env_int("ROBOTS_CACHE_TTL_S", 21600)
     )
+    # --- Journal des recherches (observabilité pour l'agent d'optimisation) ---
+    # Une ligne compacte par recherche (compteurs, durées, statuts, empreinte de
+    # configuration) écrite dans ce fichier JSONL borné. Vide = aucun journal :
+    # le serveur MCP autonome reste muet tant que l'appelant ne l'active pas.
+    # Le contenu des pages, les briefs et les réponses n'y entrent jamais.
+    trace_journal_path: str = field(
+        default_factory=lambda: _env_str("TRACE_JOURNAL_PATH", "")
+    )
+    trace_journal_max_records: int = field(
+        default_factory=lambda: _env_int(
+            "TRACE_JOURNAL_MAX_RECORDS", trace_journal.DEFAULT_MAX_RECORDS
+        )
+    )
+    #: Empreinte non secrète de la configuration effective (calculée par
+    #: l'application). Un run comparé à un autre doit porter la même empreinte.
+    config_fingerprint: str = field(default_factory=lambda: "")
     extra: dict = field(default_factory=dict)
 
     def profile_settings(self, profile: str) -> dict:

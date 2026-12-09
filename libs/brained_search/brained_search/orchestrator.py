@@ -29,6 +29,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+from . import usage
 from .cascade import attempts_of
 from .categories import (
     ANYSEARCH_PROVIDER,
@@ -37,6 +38,7 @@ from .categories import (
     CROSSREF_PROVIDER,
     DBLP_PROVIDER,
     GDELT_PROVIDER,
+    GENERAL_LAST,
     GITHUB_PROVIDER,
     HACKERNEWS_PROVIDER,
     HAL_PROVIDER,
@@ -50,10 +52,14 @@ from .categories import (
     anysearch_tag,
     anysearch_tag_for_searxng,
     apis_requested,
+    general_searxng_spec,
+    general_specs,
     is_baidu_group,
+    is_chinese_group,
     is_chinese_language,
     relay_engine,
     searxng_relay_name,
+    slot_count,
     without_api_engines,
 )
 from .citations import (
@@ -62,7 +68,12 @@ from .citations import (
     supported_segments,
     verify_claim,
 )
-from .config import BrainedSearchConfig, normalize_quota_mode
+from .config import (
+    BrainedSearchConfig,
+    LLMCallable,
+    normalize_quota_mode,
+    resolve_profile,
+)
 from .fusion import (
     bm25_scores,
     cap_passages,
@@ -80,12 +91,14 @@ from .llm1 import (
     to_claims,
 )
 from .llm2 import (
+    SelLLMSettings,
     call_llm,
     expand_queries,
     guess_page_type,
     queries_for_gaps,
     rule_based_select,
     select_urls,
+    size_factor,
 )
 from .models import (
     Claim,
@@ -138,6 +151,8 @@ from .rag import RAGHit, build_rag_queries
 from .routing import serves_language
 from .scrape import scrape_urls
 from .search_plugins import SearchPlugin
+from .trace_journal import DEFAULT_MAX_RECORDS as JOURNAL_DEFAULT_MAX_RECORDS
+from .trace_journal import TraceJournal, build_record
 
 logger = logging.getLogger(__name__)
 
@@ -455,19 +470,101 @@ class UnifiedSearchOrchestrator:
             self.config, plugin_registry=self.config.provider_plugins
         )
 
+    # ------------------------------------------------------- journal des traces
+    def journal(self) -> Optional[TraceJournal]:
+        """Journal des recherches, ou ``None`` quand il n'est pas configuré."""
+        path = str(getattr(self.config, "trace_journal_path", "") or "").strip()
+        if not path:
+            return None
+        max_records = int(
+            getattr(self.config, "trace_journal_max_records", 0)
+            or JOURNAL_DEFAULT_MAX_RECORDS
+        )
+        return TraceJournal(path, max_records)
+
+    def record_search(
+        self,
+        result: SearchResult,
+        *,
+        request: SearchRequest,
+        profile: str,
+        provider_calls: Optional[dict] = None,
+        first_pass: Optional[dict] = None,
+    ) -> Optional[dict]:
+        """Écrit la ligne de journal d'une recherche (**jamais bloquant**).
+
+        Retourne l'enregistrement écrit, ou ``None`` quand aucun journal n'est
+        configuré ou que l'écriture a échoué : une recherche ne doit pas
+        échouer parce que son journal n'a pas pu être écrit.
+        """
+        journal = self.journal()
+        if journal is None:
+            return None
+        try:
+            record = build_record(
+                result,
+                profile=profile,
+                config_fingerprint=str(
+                    getattr(self.config, "config_fingerprint", "") or ""
+                ),
+                provider_calls=provider_calls,
+                first_pass=first_pass,
+                quota_mode=self.quota_mode(request.options),
+                lang=list(request.options.lang or []),
+                categories=list(request.options.categories or []),
+            )
+            journal.append(record)
+        except Exception as exc:  # noqa: BLE001 - le journal ne casse pas la recherche
+            logger.info("journal des recherches indisponible: %s", exc)
+            return None
+        return record
+
     # ------------------------------------------------------------------ sel_LLM
+    def sel_llm_settings(self, request: SearchRequest) -> SelLLMSettings:
+        """Réglages d'appel de sel_LLM : requête (preset), sinon configuration.
+
+        Une valeur laissée à ``None`` par la requête retombe sur la
+        configuration — c'est ce que reçoit un appel MCP, qui n'a pas de
+        formulaire. Des valeurs par défaut vides reproduisent le comportement
+        sans preset : aucun prompt ajouté, aucun raisonnement demandé, aucun
+        plafond de tokens.
+        """
+        opts = request.options
+        config = self.config
+
+        def _int(value, fallback) -> int:
+            return int(fallback if value is None else value)
+
+        return SelLLMSettings(
+            system_prompt=(opts.llm2_system_prompt or config.llm2_system_prompt or ""),
+            reasoning=(opts.llm2_reasoning or config.llm2_reasoning or ""),
+            max_input_tokens=_int(
+                opts.llm2_max_input_tokens, config.llm2_max_input_tokens
+            ),
+            max_output_tokens=_int(
+                opts.llm2_max_output_tokens, config.llm2_max_output_tokens
+            ),
+        )
+
     def resolve_llm2(
-        self, name: Optional[str] = None, fallbacks: Optional[list] = None
-    ) -> Optional[Callable[[str], str]]:
+        self,
+        name: Optional[str] = None,
+        fallbacks: Optional[list] = None,
+        sel: Optional[SelLLMSettings] = None,
+    ) -> Optional[LLMCallable]:
         """sel_LLM effectif d'une requête : nom demandé, sinon la configuration.
 
         Public parce que l'interface l'utilise aussi **hors** du pipeline, pour
         le plan de recherche déduit du brief (``planner.plan_research``) : le
         modèle doit être le même que celui qui présélectionnera les URL.
+
+        ``sel`` porte les réglages d'appel du preset choisi dans l'onglet (niveau
+        de raisonnement, plafond de sortie) : le résolveur les applique à chaque
+        modèle de la chaîne, donc à chaque tentative de repli.
         """
         llm2 = self.config.llm2
         if name and self.config.llm_resolver is not None:
-            llm2 = self.config.llm_resolver(name, "llm2", fallbacks or []) or llm2
+            llm2 = self.config.llm_resolver(name, "llm2", fallbacks or [], sel) or llm2
         return llm2
 
     # ----------------------------------------------------------- enveloppes
@@ -1649,7 +1746,12 @@ class UnifiedSearchOrchestrator:
         return [], ""
 
     async def _langsearch_last_resort(
-        self, provider: LangSearchProvider, query: str, freshness: str, settings, opts
+        self,
+        provider: LangSearchProvider,
+        query: str,
+        freshness: Optional[str],
+        settings,
+        opts,
     ) -> list[SearchHit]:
         """Un appel LangSearch quand **aucun** fournisseur n'a rendu d'URL.
 
@@ -1738,13 +1840,32 @@ class UnifiedSearchOrchestrator:
         # l'appel échoué n'étant facturé par personne
         relays = paid_chain[1:]
         plugins = self.config.provider_plugins
+        # Réglage du quota (4.md §4.24) : ``light`` ouvre le créneau sur tous
+        # les ensembles, ``frequent`` seulement sur le premier et s'il est très
+        # pertinent. La trace ne liste que les fournisseurs réellement ouverts.
+        mode = self.quota_mode(opts)
+        paid_ok = self.paid_allowed(opts)
+        # Plan de la catégorie ``general`` (``categories.general_specs``) : les
+        # trois outils Web y envoient chaque ensemble vers un fournisseur
+        # distinct au lieu de partager les créneaux à quota. Il ne s'applique
+        # que si **tous** les ensembles sont en ``general`` : sinon les rangs ne
+        # correspondent plus au plan, et le routage par liste de sources
+        # (``dispatch``) garde la main.
+        general_plan = bool(request.web_queries) and all(
+            group.category == "general" for group in request.web_queries
+        )
+        last_index = len(request.web_queries) - 1
+        # ``little`` (défaut) ou ``medium`` : le second relève de moitié les
+        # plafonds du plan, son vivier de candidats étant plus large.
+        plan_factor = size_factor(opts.llm2_size or self.config.llm2_size)
+        # Keenable n'a besoin d'aucune clé (voie publique gratuite) : il n'est
+        # pas arbitré par ``quota_mode``, seul ``paid_web`` le ferme.
+        keenable = self.keenable_provider(opts) if paid_ok else None
         # Canal chinois (4.md §4.25) : un seul ensemble y a droit, le premier
         # qui soit à la fois chinois et d'une catégorie technique/scientifique.
         # Les autres ensembles chinois (deuxième langue d'un même sujet) et les
         # catégories non concernées restent sur les fournisseurs habituels.
-        baidu_provider = (
-            self.brightdata_provider(opts) if self.paid_allowed(opts) else None
-        )
+        baidu_provider = self.brightdata_provider(opts) if paid_ok else None
         baidu_index = next(
             (
                 index
@@ -1753,12 +1874,16 @@ class UnifiedSearchOrchestrator:
             ),
             None,
         )
+        if general_plan:
+            # en ``general``, Baidu sert le **dernier** ensemble s'il est
+            # chinois : c'est le plan, pas le premier ensemble chinois
+            baidu_index = (
+                last_index
+                if is_chinese_group(request.web_queries[last_index])
+                else None
+            )
         if baidu_provider is None:
             baidu_index = None
-        # Réglage du quota (4.md §4.24) : ``light`` ouvre le créneau sur tous
-        # les ensembles, ``frequent`` seulement sur le premier et s'il est très
-        # pertinent. La trace ne liste que les fournisseurs réellement ouverts.
-        mode = self.quota_mode(opts)
         located = bool(getattr(serp_provider, "uule", ""))
         first_group = request.web_queries[0] if request.web_queries else None
         serp_in_wave = serp_provider is not None and (
@@ -1773,27 +1898,151 @@ class UnifiedSearchOrchestrator:
         lang_used = lang_provider is not None and (
             len(request.web_queries) > 1 or not serp_in_wave
         )
+
+        def _plan_specs(
+            group_index: int, group: WebQuery, variant: bool = False
+        ) -> list[dict]:
+            """Appels d'un ensemble en catégorie ``general``.
+
+            Même contrat que :meth:`CategorySourceRegistry.dispatch` (un
+            dictionnaire par appel), mais les fournisseurs viennent du plan
+            (:func:`categories.general_specs`) et non des créneaux à quota. Les
+            règles de repli tiennent en quatre lignes :
+
+            - un fournisseur **non configuré** (pas de clé, interrupteur fermé)
+              disparaît ; l'ensemble garde les autres ;
+            - ``paid_web=False`` et le mode « fréquente » retirent les appels
+              **facturés** (SERP à quota, Baidu) : un ensemble chinois repasse
+              alors à LangSearch, les autres restent sur AnySearch, Keenable et
+              l'instance ;
+            - une **variante** de requête n'ouvre jamais le canal chinois
+              (§4.25) : elle multiplierait les crédits Baidu ;
+            - s'il ne reste rien, SearXNG interroge ses moteurs généraux
+              (:func:`categories.general_searxng_spec`) : un ensemble muet
+              n'apprend rien.
+            """
+            available = {
+                "langsearch": lang_provider,
+                ANYSEARCH_PROVIDER: anysearch,
+                "keenable": keenable,
+            }
+            metered = not paid_ok or mode == "frequent"
+
+            def _call(name: str, count: int, engines=None) -> dict:
+                call: dict[str, Any] = {
+                    "provider": name,
+                    "query": group.query,
+                    "language": None if name == "langsearch" else group.language,
+                    "time_range": group.time_range,
+                    "categories": [],
+                    "count": count,
+                }
+                if name == "langsearch":
+                    call["freshness"] = group.time_range
+                if engines:
+                    call["engines"] = engines
+                return call
+
+            def _langsearch(count: int) -> dict:
+                return _call("langsearch", count)
+
+            kept: list[dict] = []
+            # un ensemble chinois dont Baidu est écarté garde un index : c'est
+            # LangSearch qui le sert, comme pour un ensemble non chinois
+            fallback_to_lang = False
+            for spec in general_specs(
+                group_index,
+                last_index,
+                language=group.language,
+                chinese=is_chinese_group(group),
+                factor=plan_factor,
+            ):
+                name, count = spec["provider"], spec["count"]
+                if name == "searxng":
+                    kept.append(_call(name, count, spec["engines"]))
+                elif name == "decodo":
+                    # le SERP que l'installation a réellement configuré :
+                    # Decodo, ou ReefAPI quand c'est lui qui a la clé
+                    if serp_provider is not None and not metered:
+                        kept.append(_call(serp_name, count))
+                elif name == "baidu":
+                    # le plan nomme l'index chinois ; le fournisseur qui le sert
+                    # est Bright Data (:data:`BAIDU_PROVIDER`)
+                    if baidu_provider is None or metered or variant:
+                        fallback_to_lang = True
+                    else:
+                        kept.append(_call(BAIDU_PROVIDER, count))
+                elif available.get(name) is not None:
+                    kept.append(_call(name, count))
+            if fallback_to_lang and lang_provider is not None:
+                kept.append(_langsearch(slot_count(GENERAL_LAST[1], plan_factor)))
+            if kept:
+                return kept
+            fallback = general_searxng_spec(group.language, plan_factor)
+            return [_call("searxng", fallback["count"], fallback["engines"])]
+
+        def _general_trace_line(index: int, group: WebQuery, relay: str = "") -> str:
+            """Ligne de trace d'un ensemble du plan ``general``.
+
+            Elle nomme les fournisseurs **retenus** (donc configurés) et le
+            plafond demandé à chacun : c'est le seul endroit où le plan est
+            lisible après coup, ``dispatch`` n'étant pas consulté. ``relay``
+            remplace le SERP du plan quand une panne l'a fait répondre
+            (:meth:`_relay_paid_call`) : la ligne nomme celui qui a répondu.
+            """
+            details = []
+            for spec in _plan_specs(index, group):
+                name = spec["provider"]
+                if relay and name == serp_name:
+                    name = relay
+                details.append(
+                    f"{name}({spec['count']})"
+                    + (
+                        f" engines={','.join(spec['engines'])}"
+                        if spec.get("engines")
+                        else ""
+                    )
+                )
+            return (
+                f"web: {group.query} [language={group.language}; "
+                f"category={group.category}; time_range={group.time_range}; "
+                + "; ".join(details)
+                + "]"
+            )
+
         # APIs bibliographiques : la catégorie de l'ensemble dit si son index est
         # interrogé. ``dispatch`` est la seule source de vérité (il applique
         # aussi la règle de langue), donc la trace en dérive au lieu de la
         # recalculer.
         api_used: list[str] = []
-        for index, group in enumerate(request.web_queries):
-            for spec in self.category_sources.dispatch(
-                group, index, paid="", paid_all=False
-            ):
-                name = spec["provider"]
-                if name in api_providers and name not in api_used:
-                    api_used.append(name)
-        trace.providers = (
-            ["searxng"]
-            + ([serp_name] if serp_in_wave else [])
-            + ([BAIDU_PROVIDER] if baidu_index is not None else [])
-            + (["langsearch"] if lang_used else [])
-            # AnySearch sert **tous** les ensembles dès qu'il est activé
-            + ([ANYSEARCH_PROVIDER] if anysearch is not None else [])
-            + api_used
-        )
+        if general_plan:
+            # Le plan tient tout le routage : aucun index bibliographique n'y
+            # figure, et la trace se déduit des appels retenus.
+            used: list[str] = []
+            for index, group in enumerate(request.web_queries):
+                for spec in _plan_specs(index, group):
+                    if spec["provider"] not in used:
+                        used.append(spec["provider"])
+            serp_in_wave = serp_name in used
+            lang_used = "langsearch" in used
+            trace.providers = ["searxng"] + [n for n in used if n != "searxng"]
+        else:
+            for index, group in enumerate(request.web_queries):
+                for spec in self.category_sources.dispatch(
+                    group, index, paid="", paid_all=False
+                ):
+                    name = spec["provider"]
+                    if name in api_providers and name not in api_used:
+                        api_used.append(name)
+            trace.providers = (
+                ["searxng"]
+                + ([serp_name] if serp_in_wave else [])
+                + ([BAIDU_PROVIDER] if baidu_index is not None else [])
+                + (["langsearch"] if lang_used else [])
+                # AnySearch sert **tous** les ensembles dès qu'il est activé
+                + ([ANYSEARCH_PROVIDER] if anysearch is not None else [])
+                + api_used
+            )
 
         async def _serp(query: str, kwargs: dict, state: dict) -> list[SearchHit]:
             """Appel à l'API à quota ; une **panne** est relayée tout de suite.
@@ -1801,8 +2050,10 @@ class UnifiedSearchOrchestrator:
             L'API suivante du créneau prend alors la requête : l'appel échoué
             n'a été décompté par personne.
             """
+            serp = serp_provider
+            assert serp is not None  # _serp n'est créé qu'avec un SERP ouvert
             try:
-                return await serp_provider.search(query, **kwargs)
+                return await serp.search(query, **kwargs)
             except Exception as exc:
                 hits, relay = await self._relay_paid_call(
                     query, kwargs, relays, errors, serp_name, exc
@@ -1821,8 +2072,10 @@ class UnifiedSearchOrchestrator:
             panne du canal est donc nommée ici, et le dernier recours LangSearch
             (§4.23) reste le filet quand plus rien n'a rendu d'URL.
             """
+            baidu = baidu_provider
+            assert baidu is not None  # _baidu n'est créé qu'avec le canal chinois
             try:
-                return await baidu_provider.search(query, **kwargs)
+                return await baidu.search(query, **kwargs)
             except Exception as exc:
                 errors.append(
                     PartialError(
@@ -1833,14 +2086,16 @@ class UnifiedSearchOrchestrator:
                 )
                 return []
 
-        def _paid_kwargs(group: WebQuery) -> dict:
+        def _paid_kwargs(group: WebQuery, count: Optional[int] = None) -> dict:
             """Arguments d'un appel au fournisseur à quota, pour un ensemble.
 
             Le même dictionnaire sert à la vague parallèle et au relais d'après
             coup (mode ``frequent``) : la requête doit être identique.
+            ``count`` est le plafond du plan ``general`` ; sans lui, celui du
+            profil.
             """
             return {
-                "max_results": settings.results_per_query,
+                "max_results": int(count or settings.results_per_query),
                 "lang": [group.language],
                 "freshness": None if group.time_range == "any" else group.time_range,
                 "category": group.category,
@@ -1905,39 +2160,47 @@ class UnifiedSearchOrchestrator:
             baidu_here = (
                 baidu_index is not None and group_index == baidu_index and not variant
             )
-            # un ensemble ne consomme qu'un seul quota : celui de Baidu quand
-            # c'est le canal chinois qui le sert
-            specs = self.category_sources.dispatch(
-                group,
-                group_index,
-                paid="" if baidu_here else (serp_name if opens_now else ""),
-                paid_all=mode == "light" and not baidu_here,
-            )
-            if baidu_here:
-                specs.append(
-                    {
-                        "provider": BAIDU_PROVIDER,
-                        "query": group.query,
-                        "language": group.language,
-                        "time_range": group.time_range,
-                    }
+            if general_plan:
+                # plan ``general`` : les fournisseurs et les plafonds sont
+                # fixés par l'ensemble, aucun créneau à arbitrer
+                specs = _plan_specs(group_index, group, variant)
+            else:
+                # un ensemble ne consomme qu'un seul quota : celui de Baidu
+                # quand c'est le canal chinois qui le sert
+                specs = self.category_sources.dispatch(
+                    group,
+                    group_index,
+                    paid="" if baidu_here else (serp_name if opens_now else ""),
+                    paid_all=mode == "light" and not baidu_here,
                 )
-            if _alone_in_group(group_index):
-                specs.append(
-                    {
-                        "provider": "langsearch",
-                        "query": group.query,
-                        "language": None,
-                        "count": LANGSEARCH_COUNT,
-                        "freshness": group.time_range,
-                    }
-                )
+                if baidu_here:
+                    specs.append(
+                        {
+                            "provider": BAIDU_PROVIDER,
+                            "query": group.query,
+                            "language": group.language,
+                            "time_range": group.time_range,
+                        }
+                    )
+                if _alone_in_group(group_index):
+                    specs.append(
+                        {
+                            "provider": "langsearch",
+                            "query": group.query,
+                            "language": None,
+                            "count": LANGSEARCH_COUNT,
+                            "freshness": group.time_range,
+                        }
+                    )
             for spec in specs:
                 name = spec["provider"]
+                # plafond du plan ``general`` quand il y en a un, sinon celui
+                # du profil (comme avant)
+                cap = int(spec.get("count") or settings.results_per_query)
                 if name == "searxng":
                     provider = base_provider
                     kwargs = {
-                        "max_results": settings.results_per_query,
+                        "max_results": cap,
                         "lang": [spec["language"]],
                         "freshness": None
                         if spec["time_range"] == "any"
@@ -1962,7 +2225,15 @@ class UnifiedSearchOrchestrator:
                     if baidu_provider is None:
                         continue
                     provider = baidu_provider
-                    kwargs = _paid_kwargs(group)
+                    kwargs = _paid_kwargs(group, spec.get("count"))
+                elif name == "keenable":
+                    # Keenable du plan ``general`` : le troisième ensemble de
+                    # ``deep_brained_search``, sans passer par le créneau à
+                    # quota ni par son relais
+                    if keenable is None:
+                        continue
+                    provider = keenable
+                    kwargs = _paid_kwargs(group, spec.get("count"))
                 elif name == ANYSEARCH_PROVIDER:
                     if anysearch is None:
                         continue
@@ -1971,7 +2242,7 @@ class UnifiedSearchOrchestrator:
                         # l'API borne ``max_results`` à 10 ; ``tag`` est le
                         # domaine de la catégorie de l'ensemble, ``params`` ses
                         # paramètres obligatoires remplis par les mots-clés
-                        "max_results": settings.results_per_query,
+                        "max_results": cap,
                         "lang": [group.language],
                         "freshness": None
                         if group.time_range == "any"
@@ -1988,11 +2259,12 @@ class UnifiedSearchOrchestrator:
                 elif name in API_ENGINES:
                     # API bibliographique (OpenAlex §4.35, Semantic Scholar
                     # §4.36, arXiv, Crossref, HAL, DBLP §4.38)
-                    provider = api_providers.get(name)
-                    if provider is None:
+                    api_provider = api_providers.get(name)
+                    if api_provider is None:
                         continue
+                    provider = api_provider
                     kwargs = {
-                        "max_results": settings.results_per_query,
+                        "max_results": cap,
                         "lang": [spec["language"]],
                         "freshness": None
                         if spec["time_range"] == "any"
@@ -2001,13 +2273,14 @@ class UnifiedSearchOrchestrator:
                         "categories": [],
                     }
                 elif name in PAID_PROVIDER_NAMES:
-                    if serp_provider is None or name != serp_name:
+                    serp = serp_provider
+                    if serp is None or name != serp_name:
                         continue
-                    provider = serp_provider
-                    kwargs = _paid_kwargs(group)
+                    provider = serp
+                    kwargs = _paid_kwargs(group, spec.get("count"))
                 else:
-                    provider = plugins.get(name) if plugins is not None else None
-                    if provider is None:
+                    plugin_provider = plugins.get(name) if plugins is not None else None
+                    if plugin_provider is None:
                         errors.append(
                             PartialError(
                                 stage="web_search",
@@ -2016,6 +2289,7 @@ class UnifiedSearchOrchestrator:
                             )
                         )
                         continue
+                    provider = plugin_provider
                     kwargs = {
                         "max_results": settings.results_per_query,
                         "lang": [spec["language"]],
@@ -2028,7 +2302,7 @@ class UnifiedSearchOrchestrator:
                     exclude_domains=opts.exclude_domains or None,
                     use_cache=settings.use_cache,
                 )
-                if name in PAID_PROVIDER_NAMES:
+                if name in PAID_PROVIDER_NAMES and name == serp_name:
                     calls.append((provider, _serp(group.query, kwargs, serp_state)))
                 elif name == BAIDU_PROVIDER:
                     calls.append((provider, _baidu(group.query, kwargs)))
@@ -2121,7 +2395,8 @@ class UnifiedSearchOrchestrator:
             if serp_state.get("relay"):
                 relays_used[group_index] = serp_state["relay"]
             if (
-                mode == "frequent"
+                not general_plan
+                and mode == "frequent"
                 and serp_provider is not None
                 and group_index == 0
                 and not opens_now
@@ -2152,7 +2427,11 @@ class UnifiedSearchOrchestrator:
             return hits
 
         async def _variants(queries: list[str]) -> list[str]:
-            llm2 = self.resolve_llm2(request.llm2_name, request.llm2_fallbacks)
+            llm2 = self.resolve_llm2(
+                request.llm2_name,
+                request.llm2_fallbacks,
+                self.sel_llm_settings(request),
+            )
             if not (
                 settings.query_variants
                 and settings.use_llm2
@@ -2196,24 +2475,32 @@ class UnifiedSearchOrchestrator:
                     for v in variants
                 )
             )
-        trace.queries.extend(
-            self.category_sources.trace(
-                group,
-                index,
-                # l'ensemble servi par Baidu n'a pas vu le SERP du créneau :
-                # ni ``paid`` ni les relais ne le concernent
-                paid="" if index == baidu_index else relays_used.get(index, serp_name),
-                paid_all=mode == "light" and index != baidu_index,
-                # le canal chinois ne vient pas de ``dispatch`` : la ligne de
-                # trace le nomme explicitement, sinon elle annoncerait un
-                # fournisseur qui n'a pas répondu
-                extra=(BAIDU_PROVIDER,) if index == baidu_index else (),
-                # AnySearch sans clé n'est pas interrogé : la ligne ne doit
-                # pas l'annoncer
-                skip=() if anysearch is not None else (ANYSEARCH_PROVIDER,),
+        if general_plan:
+            trace.queries.extend(
+                _general_trace_line(index, group, relays_used.get(index, ""))
+                for index, group in enumerate(request.web_queries)
             )
-            for index, group in enumerate(request.web_queries)
-        )
+        else:
+            trace.queries.extend(
+                self.category_sources.trace(
+                    group,
+                    index,
+                    # l'ensemble servi par Baidu n'a pas vu le SERP du créneau :
+                    # ni ``paid`` ni les relais ne le concernent
+                    paid=""
+                    if index == baidu_index
+                    else relays_used.get(index, serp_name),
+                    paid_all=mode == "light" and index != baidu_index,
+                    # le canal chinois ne vient pas de ``dispatch`` : la ligne
+                    # de trace le nomme explicitement, sinon elle annoncerait
+                    # un fournisseur qui n'a pas répondu
+                    extra=(BAIDU_PROVIDER,) if index == baidu_index else (),
+                    # AnySearch sans clé n'est pas interrogé : la ligne ne doit
+                    # pas l'annoncer
+                    skip=() if anysearch is not None else (ANYSEARCH_PROVIDER,),
+                )
+                for index, group in enumerate(request.web_queries)
+            )
         trace.queries.extend(f"web variant: {q}" for q in variants)
         # un hit récupéré sur une recherche coupée ne peut pas déloger un hit
         # d'une recherche menée à son terme : il part dans un classement à
@@ -2370,7 +2657,9 @@ class UnifiedSearchOrchestrator:
         lang_count = int(opts.langsearch_count or self.config.langsearch_count or 0)
         # sel_LLM résolu d'abord : il peut aussi réécrire les requêtes (variantes
         # synonymes, FR/EN, site:) avant/pendant la recherche
-        llm2 = self.resolve_llm2(request.llm2_name, request.llm2_fallbacks)
+        llm2 = self.resolve_llm2(
+            request.llm2_name, request.llm2_fallbacks, self.sel_llm_settings(request)
+        )
         queries = request.queries()
 
         def _targets(index: int) -> list:
@@ -2397,15 +2686,17 @@ class UnifiedSearchOrchestrator:
             # sans créneau : son domaine est celui du tag calculé plus haut
             if anysearch is not None:
                 targets.append(anysearch)
-            opens = serp_provider is not None and (
+            serp = serp_provider
+            opens = serp is not None and (
                 mode == "light" or (index == 0 and quota_relevant)
             )
-            if opens:
-                targets.append(serp_provider)
+            if serp is not None and opens:
+                targets.append(serp)
             elif index > 0 and lang_provider is not None:
                 targets.append(lang_provider)
-            if baidu_wanted and index == 0:
-                targets.append(baidu_provider)
+            baidu = baidu_provider
+            if baidu is not None and baidu_wanted and index == 0:
+                targets.append(baidu)
             return targets
 
         async def _one(provider, q: str) -> list[SearchHit]:
@@ -2429,7 +2720,7 @@ class UnifiedSearchOrchestrator:
             budget = self._stage_budget(settings, "search", remaining)
             # arguments construits à part : le relais d'une API payante en
             # panne rejoue exactement la même requête (§4.23)
-            call_kwargs = dict(
+            call_kwargs: dict[str, Any] = dict(
                 max_results=max_results,
                 lang=([opts.lang[0]] if opts.lang else None) if is_serp else opts.lang,
                 freshness=freshness,
@@ -2730,7 +3021,8 @@ class UnifiedSearchOrchestrator:
         # passage utile. L'enrichissement est borné (quelques DOI, temps
         # restant) et ne lève jamais : au pire, les URL d'origine sont lues.
         all_hits = await self._open_access_urls(request, trace, all_hits, remaining)
-        llm2 = self.resolve_llm2(request.llm2_name, request.llm2_fallbacks)
+        sel = self.sel_llm_settings(request)
+        llm2 = self.resolve_llm2(request.llm2_name, request.llm2_fallbacks, sel)
         selection_freshness = opts.freshness
         if request.web_queries:
             ranges = {
@@ -2747,7 +3039,7 @@ class UnifiedSearchOrchestrator:
         # jamais le contenu ni l'identité des documents internes (4.md §8.2).
         use_jina = bool(settings.use_jina_fallback)
 
-        scrape_kwargs = dict(
+        scrape_kwargs: dict[str, Any] = dict(
             timeout_s=settings.page_timeout_s,
             max_bytes=settings.max_page_bytes,
             user_agent=self.config.user_agent,
@@ -2804,6 +3096,14 @@ class UnifiedSearchOrchestrator:
                 ),
                 freshness=selection_freshness,
                 max_per_domain=settings.max_urls_per_domain,
+                # taille du vivier envoyé à sel_LLM : 4 × k (little) ou
+                # 7 × k (medium), choisi dans l'onglet
+                llm2_size=opts.llm2_size,
+                # preset de sel_LLM : instructions ajoutées devant le prompt et
+                # plafond de tokens d'entrée (les candidats en trop sont
+                # retirés, les consignes et le schéma JSON restent entiers)
+                system_prompt=sel.system_prompt,
+                max_input_tokens=sel.max_input_tokens,
             )
         except BaseException:
             # une présélection qui échoue ne doit pas laisser le scraping
@@ -2899,16 +3199,16 @@ class UnifiedSearchOrchestrator:
                     len(reserve),
                 )
                 break
-            batch = reserve[: min(deficit, len(reserve))]
-            reserve = reserve[len(batch) :]
+            reserve_batch = reserve[: min(deficit, len(reserve))]
+            reserve = reserve[len(reserve_batch) :]
             logger.info(
                 "remplacement de %d page(s) par %d URL de réserve: %s",
-                min(deficit, len(batch)),
-                len(batch),
-                batch,
+                min(deficit, len(reserve_batch)),
+                len(reserve_batch),
+                reserve_batch,
             )
             reserve_pages, reserve_errors = await scrape_urls(
-                batch, budget_s=left, **scrape_kwargs
+                reserve_batch, budget_s=left, **scrape_kwargs
             )
             for page in reserve_pages:
                 if page["url"] not in kept_reserve:
@@ -3430,6 +3730,7 @@ class UnifiedSearchOrchestrator:
         self.last_trace = trace
         errors: list[PartialError] = []
         search_id = uuid.uuid4().hex[:12]
+        usage_before = usage.snapshot()
 
         def _remaining() -> float:
             return max(1.0, settings.deadline_s - (time.monotonic() - start))
@@ -3440,7 +3741,7 @@ class UnifiedSearchOrchestrator:
         trace.duration_s = round(time.monotonic() - start, 2)
         trace.tokens = {"synthesis": "skipped (raw)"}
         self.register_passages(search_id, passages)
-        return SearchResult(
+        result = SearchResult(
             search_id=search_id,
             answer=_format_raw_answer(request.brief, passages),
             passages=passages,
@@ -3465,6 +3766,13 @@ class UnifiedSearchOrchestrator:
                 },
             },
         )
+        self.record_search(
+            result,
+            request=request,
+            profile=resolve_profile(str(request.profile or "")),
+            provider_calls=usage.delta(usage_before, usage.snapshot()),
+        )
+        return result
 
     async def _second_pass_plan(
         self,
@@ -3523,7 +3831,9 @@ class UnifiedSearchOrchestrator:
         absent, JSON illisible ou délai dépassé), l'heuristique d'origine
         s'applique : les huit premiers mots de chaque manque.
         """
-        llm2 = self.resolve_llm2(request.llm2_name, request.llm2_fallbacks)
+        llm2 = self.resolve_llm2(
+            request.llm2_name, request.llm2_fallbacks, self.sel_llm_settings(request)
+        )
         if settings.use_llm2 and llm2 is not None:
             try:
                 queries = await queries_for_gaps(
@@ -3564,6 +3874,9 @@ class UnifiedSearchOrchestrator:
         self.last_trace = trace
         errors: list[PartialError] = []
         search_id = uuid.uuid4().hex[:12]
+        # compteurs de fournisseurs avant la recherche : le journal ne garde que
+        # les appels réellement partis pendant cette recherche (usage.snapshot)
+        usage_before = usage.snapshot()
 
         def _remaining() -> float:
             return max(1.0, deadline - (time.monotonic() - start))
@@ -3596,6 +3909,24 @@ class UnifiedSearchOrchestrator:
         # brief et, sinon, a écrit les ensembles de mots-clés (4.md §4.34).
         # Repli : les manques repartent chez sel_LLM, comme avant.
         second_pass: dict = {}
+        # instantané du premier tour : la seconde synthèse réinitialise
+        # ``trace.tokens`` (et remplace la réponse), donc sans cette copie le
+        # journal ne dirait plus ce que le premier tour avait trouvé — ni si le
+        # second a apporté quoi que ce soit
+        first_pass = {
+            "stages": dict(trace.stages),
+            "tokens": {
+                key: trace.tokens[key]
+                for key in ("llm1_input_tokens_est", "coverage", "strict_answer")
+                if key in trace.tokens
+            },
+            "claims_total": len(claims),
+            "claims_verified": sum(
+                1 for claim in claims if claim.verification == "verified"
+            ),
+            "missing": len(missing),
+            "duration_s": round(time.monotonic() - start, 2),
+        }
         if settings.second_pass and "web" in request.sources and _remaining() > 10.0:
             mode = self.quota_mode(request.options)
             web_queries, followup_sets, origin = await self._second_pass_plan(
@@ -3702,7 +4033,7 @@ class UnifiedSearchOrchestrator:
             trace.tokens["second_pass"] = second_pass
         trace.duration_s = round(time.monotonic() - start, 2)
         self.register_passages(search_id, passages)
-        return SearchResult(
+        result = SearchResult(
             search_id=search_id,
             answer=answer,
             claims=claims,
@@ -3732,6 +4063,14 @@ class UnifiedSearchOrchestrator:
                 },
             },
         )
+        self.record_search(
+            result,
+            request=request,
+            profile=resolve_profile(str(request.profile or "")),
+            provider_calls=usage.delta(usage_before, usage.snapshot()),
+            first_pass=first_pass,
+        )
+        return result
 
     def research_sync(self, request: SearchRequest) -> SearchResult:
         """Version synchrone (pour Gradio) : exécute la boucle async dans un thread."""

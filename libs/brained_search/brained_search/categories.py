@@ -653,6 +653,115 @@ def is_baidu_group(group: WebQuery) -> bool:
     return group.category in BAIDU_CATEGORIES and is_chinese_group(group)
 
 
+#: Moteurs SearXNG du **premier** ensemble d'une recherche ``general`` : les
+#: deux agrégateurs qui répondent dans toutes les langues, demandés ensemble
+#: (une seule requête SearXNG, deux moteurs) plutôt qu'en tournant d'un
+#: ensemble à l'autre.
+GENERAL_SEARXNG_ENGINES: tuple[str, ...] = ("brave", "duckduckgo")
+
+#: Plafond du premier ensemble ``general`` : les deux agrégateurs ci-dessus,
+#: dans **un seul** appel SearXNG.
+GENERAL_SEARXNG_COUNT = 15
+
+#: **Le** plan de la catégorie ``general`` : quel fournisseur interroge quel
+#: ensemble de mots-clés, et combien de résultats on lui demande. Les trois
+#: outils Web (``fast_search``, ``brained_search``, ``deep_brained_search``)
+#: l'appliquent tel quel ; les autres catégories gardent le routage par liste
+#: de sources (:meth:`CategorySourceRegistry.dispatch`).
+#:
+#: ``("searxng", 15)`` = l'instance SearXNG, moteurs
+#: :data:`GENERAL_SEARXNG_ENGINES`, 15 résultats. L'entrée ``decodo`` est le
+#: **SERP à quota** du créneau (Decodo → Google ; ReefAPI en relais de panne).
+#: Les plafonds sont ceux de ``little`` : ``medium`` les relève de moitié
+#: (:func:`slot_count`, ``llm2.size_factor``).
+GENERAL_SLOTS: tuple[tuple[tuple[str, int], ...], ...] = (
+    (("searxng", GENERAL_SEARXNG_COUNT), ("decodo", 15)),
+    (("anysearch", 12),),
+    (("keenable", 17), ("anysearch", 17)),
+)
+
+#: Dernier ensemble : Baidu pour un ensemble **chinois**, LangSearch sinon
+#: (gratuit, sans champ de langue). C'est le seul appel qui dépend de la
+#: langue de l'ensemble, et il ne dépend pas de la catégorie : en ``general``,
+#: un ensemble chinois part chez Baidu au lieu de rester sans index chinois.
+GENERAL_LAST_CHINESE: tuple[str, int] = ("baidu", 12)
+GENERAL_LAST: tuple[str, int] = ("langsearch", 10)
+
+
+def slot_count(count: int, factor: float = 1.0) -> int:
+    """Plafond d'un fournisseur, relevé par ``factor`` (``medium`` : × 1,5).
+
+    L'arrondi est fait **au demi supérieur** (``15 × 1,5 = 22,5 → 23``) :
+    l'arrondi bancaire de :func:`round` donnerait 22 pour 15 et 26 pour 17, deux
+    plafonds de même nature arrondis dans deux sens.
+    """
+    return max(1, int(int(count) * float(factor or 1.0) + 0.5))
+
+
+def general_engines(language: str) -> list[str]:
+    """Moteurs SearXNG du premier ensemble ``general``, pour cette langue.
+
+    Brave et DuckDuckGo ne déclarent aucune restriction de langue
+    (:data:`routing.ENGINE_LANGUAGES`) : le filtre ne retire donc rien
+    aujourd'hui, mais il garde la règle de langue au même endroit que le reste
+    du routage — et une langue sans moteur général retombe sur ceux de
+    :func:`routing.fallback_engines`.
+    """
+    return engines_for_language(GENERAL_SEARXNG_ENGINES, language) or fallback_engines(
+        language
+    )
+
+
+def general_searxng_spec(language: str = "en", factor: float = 1.0) -> dict:
+    """L'appel SearXNG du plan ``general``, seul appel de repli des ensembles.
+
+    C'est le seul fournisseur du plan qui ne dépend d'aucune clé : quand tous
+    les autres d'un ensemble sont absents (pas de clé, interrupteur fermé,
+    mode « fréquente »), l'ensemble tombe sur lui plutôt que de rester muet.
+    """
+    return {
+        "provider": "searxng",
+        "count": slot_count(GENERAL_SEARXNG_COUNT, factor),
+        "engines": general_engines(language),
+    }
+
+
+def general_specs(
+    index: int,
+    last_index: int,
+    *,
+    language: str = "en",
+    chinese: bool = False,
+    factor: float = 1.0,
+) -> list[dict]:
+    """Appels Web d'un ensemble de mots-clés en catégorie ``general``.
+
+    Rend, dans l'ordre du plan, des dictionnaires ``{"provider", "count"}``
+    (plus ``"engines"`` pour SearXNG) — la même forme que
+    :meth:`CategorySourceRegistry.dispatch`, sans les champs propres à
+    l'exécution.
+
+    ``last_index`` est la position du dernier ensemble de la recherche : il
+    reçoit en plus Baidu (``chinese``) ou LangSearch, quel que soit son rang,
+    pour qu'une recherche à deux ensembles ne se termine jamais sans l'un des
+    deux. Un rang au-delà de :data:`GENERAL_SLOTS` (second tour, appelant
+    généreux) n'a que ce dernier créneau : l'appelant applique alors son repli
+    s'il ne reste rien.
+    """
+    slots: list[tuple[str, int]] = (
+        list(GENERAL_SLOTS[index]) if 0 <= index < len(GENERAL_SLOTS) else []
+    )
+    if index == last_index:
+        slots.append(GENERAL_LAST_CHINESE if chinese else GENERAL_LAST)
+    specs: list[dict] = []
+    for name, count in slots:
+        if name == "searxng":
+            specs.append(general_searxng_spec(language, factor))
+        else:
+            specs.append({"provider": name, "count": slot_count(count, factor)})
+    return specs
+
+
 def route_category(category: str, language: str, sources=None) -> dict:
     """Route d'un couple **(catégorie, langue)** : moteurs, API sollicitées.
 

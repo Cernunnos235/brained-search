@@ -35,7 +35,8 @@ def _page_stub():
     import types
 
     page = SimpleNamespace(_app=SimpleNamespace(user_id="default"))
-    page._settings_payload = types.MethodType(BrainedSearchPage._settings_payload, page)
+    for name in ("_settings_payload", "_settings_updates", "_form_update_count"):
+        setattr(page, name, types.MethodType(getattr(BrainedSearchPage, name), page))
     page._save_settings_file = types.MethodType(
         BrainedSearchPage._save_settings_file, page
     )
@@ -60,6 +61,7 @@ def _form_values(**overrides):
             "rag_top_k": 20,
             "second_pass": True,
             "use_llm2": True,
+            "llm2_preset": "medium",
             "output": "synthesis",
             "decodo_api_key": "sk-secret",
         }
@@ -124,6 +126,7 @@ def test_load_fills_the_form_and_skips_masked_values(tmp_path):
     by_name = dict(zip(SAVE_FIELD_COMPONENTS, updates))
     assert by_name["deadline"]["value"] == 90.0
     assert by_name["max_urls"]["value"] == 12
+    assert by_name["llm2_preset"]["value"] == "medium"
     assert by_name["keyword_sets"]["value"] == "test\nrecherche"
     assert by_name["profile"]["value"] == "deep_brained_search"
     # une clé masquée ne recharge pas : le secret ne quitte pas la machine
@@ -169,7 +172,7 @@ def test_apply_makes_the_form_limits_effective_for_the_tool(tmp_path):
     # appliqué au moteur : le profil de l'outil est changé, les autres non
     assert PROFILES["extended"]["deadline_s"] == 90.0
     assert PROFILES["extended"]["second_pass"] is False
-    assert PROFILES["balanced"]["deadline_s"] == 75.0
+    assert PROFILES["balanced"]["deadline_s"] == 87.0
 
 
 def test_apply_without_the_default_flag_keeps_the_saved_default(tmp_path):
@@ -218,6 +221,35 @@ def test_apply_refuses_out_of_range_values_by_naming_them(tmp_path):
     assert PROFILES["fast"]["deadline_s"] == 29.0
     # le reste est appliqué quand même
     assert PROFILES["fast"]["synthesize"] is False
+
+
+def test_apply_to_fast_search_keeps_the_query_variants_lock(tmp_path):
+    """``query_variants`` n'est réglable que pour ``deep_brained_search`` :
+    l'écrire pour un autre outil retirerait son verrou
+    (:func:`brained_search.config.apply_profile_overrides`) et rendrait le
+    curseur réglable — « Apply » ne l'écrit donc pas, la valeur du code tient."""
+    BrainedSearchPage._apply_settings_to_tool(
+        _page_stub(),
+        "fast_search",
+        False,
+        29.0,  # deadline
+        24,  # results_per_query
+        8,  # max_urls
+        15,  # rag_top_k
+        26,  # max_passages
+        42000,  # max_tokens
+        4,  # max_passages_per_url
+        3,  # query_variants (hors deep_brained_search : ignoré)
+        True,  # use_llm2
+        False,  # second_pass
+        "extracts",
+    )
+
+    saved = json.loads((tmp_path / "profiles.json").read_text(encoding="utf-8"))
+    assert "query_variants" not in saved["profiles"]["fast_search"]
+    # le verrou du code tient toujours : le curseur reste non réglable
+    assert PROFILES["fast"]["locks"]["query_variants"] == 0
+    assert PROFILES["fast"]["query_variants"] == 0
 
 
 def _plugin_page(tmp_path):
@@ -381,7 +413,8 @@ def test_plugin_apply_reports_a_missing_socle_api(tmp_path, monkeypatch):
     )
 
     assert message.startswith("❌")
-    assert "n'est pas encore disponible" in message
+    assert "indisponible" in message
+    assert "apply_plugin_settings" in message
 
 
 def _dynamic_values(**overrides):
@@ -591,39 +624,59 @@ def test_direct_plugin_refresh_keeps_a_valid_selection(monkeypatch):
     assert update["value"] == "beta"
 
 
-def test_run_direct_plugin_wrapper_adapts_socle_signatures(monkeypatch):
+def test_run_direct_plugin_forwards_to_the_public_api(monkeypatch):
+    """Le pont appelle l'API publique, sans deviner de signature."""
+    sentinel = object()
     calls: dict = {}
 
-    def fake_find(name):
-        if name == "run_direct_plugin":
-            return None
-        if name == "call_plugin_tool":
-            return lambda plugin_name, query, root=None: calls.update(
-                plugin_name=plugin_name, query=query, root=str(root)
-            ) or {"ok": True}
-        return None
+    def fake_direct(root, name, query, services=None):
+        calls.update(root=str(root), name=name, query=query, services=services)
+        return {"ok": True}
 
-    monkeypatch.setattr(plugins_api, "_find", fake_find)
-    result = plugins_api.run_direct_plugin("/tmp/plugins", "demo", "requête")
+    monkeypatch.setattr(plugins_api, "_run_direct_plugin", fake_direct)
+
+    result = plugins_api.run_direct_plugin("/tmp/plugins", "demo", "requête", sentinel)
+
     assert result == {"ok": True}
     assert calls == {
-        "plugin_name": "demo",
-        "query": "requête",
         "root": "/tmp/plugins",
+        "name": "demo",
+        "query": "requête",
+        "services": sentinel,
     }
 
 
-def test_run_direct_plugin_wrapper_uses_name_query_signature(monkeypatch):
-    calls: dict = {}
+def test_plugin_api_mismatch_is_reported_at_import(monkeypatch):
+    """Un socle incomplet échoue au démarrage, en nommant la fonction absente.
 
-    def fake_direct(name=None, query=None):
-        calls.update(name=name, query=query)
-        return {"ok": True}
+    L'ancien pont cherchait la fonction dans une liste de modules et retombait
+    sur d'autres formes d'appel : un décalage de version devenait un
+    comportement silencieusement différent. Le pont direct, lui, ne peut pas
+    démarrer sans l'API publique — et le dit.
+    """
+    import importlib
+    import sys
+    import types
 
-    monkeypatch.setattr(
-        plugins_api,
-        "_find",
-        lambda name: fake_direct if name == "run_direct_plugin" else None,
-    )
-    assert plugins_api.run_direct_plugin("/tmp", "demo", "q") == {"ok": True}
-    assert calls == {"name": "demo", "query": "q"}
+    real = sys.modules["brained_search.search_plugins"]
+    incomplete = types.ModuleType("brained_search.search_plugins")
+    for name in getattr(real, "__all__", ()):
+        if name != "create_snapshot":
+            setattr(incomplete, name, getattr(real, name))
+
+    monkeypatch.setitem(sys.modules, "brained_search.search_plugins", incomplete)
+    monkeypatch.delitem(sys.modules, "ktem.utils.plugins", raising=False)
+
+    # Le module réimporté définit sa propre classe d'erreur : on vérifie le
+    # contrat (RuntimeError, nom de la fonction, remède), pas l'identité.
+    with pytest.raises(RuntimeError) as failure:
+        importlib.import_module("ktem.utils.plugins")
+
+    assert "create_snapshot" in str(failure.value)
+    assert "brained_search.search_plugins" in str(failure.value)
+
+
+def test_the_bridge_has_no_dynamic_lookup(monkeypatch):
+    """Aucun repli dynamique ne doit revenir dans le pont."""
+    for name in ("_find", "_require", "_API_MODULES"):
+        assert not hasattr(plugins_api, name), name

@@ -220,12 +220,23 @@ class ListingTests(PluginToolsTestCase):
         self.assertEqual(specs[0]["target"], "output")
         self.assertEqual(specs[0]["timeout_s"], 10.0)
 
-    def test_no_allowlist_lists_nothing_even_if_plugins_exist(self):
+    def test_absent_allowlist_lists_only_builtin_output_tools(self):
+        """Sans allowlist : le repli intégré, jamais un dossier de la racine.
+
+        Une variable **présente mais vide** reste un choix explicite (aucun
+        outil) ; absente, seuls les plugins intégrés — dont l'outil
+        ``plugin_parallel_fast`` de cible ``output`` — sont listés.
+        """
         write_plugin(self.root, "actif")
         os.environ["BRAINED_PIPELINE_PLUGINS_DIR"] = str(self.root)
 
         specs, errors = tools.list_plugin_tools()
 
+        self.assertEqual([spec["tool"] for spec in specs], ["plugin_parallel_fast"])
+        self.assertEqual(errors, [])
+
+        os.environ["BRAINED_PIPELINE_PLUGINS"] = ""
+        specs, errors = tools.list_plugin_tools()
         self.assertEqual((specs, errors), ([], []))
 
     def test_listing_never_imports_the_plugin_code(self):
@@ -293,7 +304,7 @@ class ListingTests(PluginToolsTestCase):
         self.assertEqual([spec["tool"] for spec in specs], ["plugin_actif"])
         self.assertTrue(errors)
 
-        specs, _ = tools.list_plugin_tools(specs="pkg.module:Plugin")
+        specs, _ = tools.list_plugin_tools(specs="pkg_module_plugin")
         self.assertEqual(specs, [])
 
     def test_input_schema_is_documented(self):

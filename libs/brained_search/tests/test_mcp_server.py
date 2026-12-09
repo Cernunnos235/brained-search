@@ -212,16 +212,38 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("rag_search", await self._tool_names(server))
 
     async def test_read_only_tools_declare_read_only_annotations(self):
-        """Sans annotation, un client MCP applique ``destructiveHint: true``."""
+        """``settings`` et ``list_collections`` seules lisent sans effet : sans
+        annotation, un client MCP applique ``destructiveHint: true``."""
         server = create_server(_FakeOrchestrator(_RecordingBackend()))
         tools = {tool.name: tool for tool in await server.list_tools()}
 
-        for name in ("list_collections", "settings", "get_source"):
+        for name in ("list_collections", "settings"):
             annotations = tools[name].annotations
             self.assertIsNotNone(annotations, f"{name} sans annotation MCP")
             self.assertTrue(annotations.readOnlyHint, name)
             self.assertFalse(annotations.destructiveHint, name)
             self.assertTrue(annotations.idempotentHint, name)
+
+    async def test_no_other_tool_claims_to_be_read_only(self):
+        """Recherche, scraping, ``get_source`` et plugins sortent sur le réseau
+        ou exécutent du code : pas d'annotation lecture seule (donc pas
+        d'auto-approbation côté client)."""
+        server = create_server(_FakeOrchestrator(_RecordingBackend()))
+        tools = {tool.name: tool for tool in await server.list_tools()}
+
+        for name in (
+            "brained_search",
+            "deep_brained_search",
+            "fast_search",
+            "rag_search",
+            "get_source",
+            "scrape_urls",
+        ):
+            annotations = tools[name].annotations
+            self.assertTrue(
+                annotations is None or annotations.readOnlyHint is not True,
+                f"{name} ne doit pas être annoncé lecture seule",
+            )
 
     async def test_search_tools_do_not_claim_to_be_read_only(self):
         """Les outils de recherche sortent sur le réseau : pas d'auto-approbation."""
@@ -234,9 +256,14 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
                 continue
             self.assertIsNot(annotations.readOnlyHint, True, name)
 
-    async def test_brained_search_defaults_to_rag_web_with_backend(self):
+    async def test_sources_are_not_a_parameter_any_more(self):
+        """``sources`` a été retiré des outils : la recherche interroge
+        toujours le web **et** le RAG (web seul sans backend RAG)."""
         orchestrator = _FakeOrchestrator(_RecordingBackend())
         server = create_server(orchestrator)
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        for name in ("brained_search", "deep_brained_search", "fast_search"):
+            self.assertNotIn("sources", tools[name].inputSchema["properties"], name)
         await server.call_tool(
             "brained_search",
             {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
@@ -287,7 +314,7 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(orchestrator.raw_requests[0].options.deadline_s, 18)
 
     async def test_brained_search_uses_its_own_deadline(self):
-        """`brained_search` vise 75 s par défaut, au-delà du profil (67,5 s)."""
+        """`brained_search` vise 87 s par défaut, au-delà du profil (78,3 s)."""
         orchestrator = _FakeOrchestrator()
         server = create_server(orchestrator)
         await server.call_tool(
@@ -298,7 +325,7 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
             orchestrator.requests[0].options.deadline_s,
             DEFAULT_BRAINED_SEARCH_DEADLINE_S,
         )
-        self.assertEqual(orchestrator.requests[0].options.deadline_s, 75.0)
+        self.assertEqual(orchestrator.requests[0].options.deadline_s, 87.0)
 
     async def test_brained_search_respects_explicit_deadline(self):
         orchestrator = _FakeOrchestrator()
@@ -313,23 +340,31 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(orchestrator.requests[0].options.deadline_s, 90)
 
-    async def test_brained_search_generates_no_query_variants(self):
-        """`query_variants` a été retiré de l'outil : aucune variante générée."""
+    async def test_query_variants_only_on_deep_brained_search(self):
+        """`query_variants` n'existe plus que sur `deep_brained_search` :
+        `brained_search` et `fast_search` n'en génèrent aucune."""
         server = create_server(_FakeOrchestrator())
         tools = {tool.name: tool for tool in await server.list_tools()}
-        self.assertNotIn(
-            "query_variants", tools["brained_search"].inputSchema["properties"]
+        for name in ("brained_search", "fast_search"):
+            self.assertNotIn(
+                "query_variants", tools[name].inputSchema["properties"], name
+            )
+        self.assertIn(
+            "query_variants", tools["deep_brained_search"].inputSchema["properties"]
         )
-        for name in ("deep_brained_search", "fast_search"):
-            self.assertIn("query_variants", tools[name].inputSchema["properties"])
 
-        orchestrator = _FakeOrchestrator()
-        server = create_server(orchestrator)
-        await server.call_tool(
-            "brained_search",
-            {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
-        )
-        self.assertEqual(orchestrator.requests[0].options.query_variants, 0)
+        for tool_name, requests in (
+            ("brained_search", "requests"),
+            ("fast_search", "raw_requests"),
+        ):
+            orchestrator = _FakeOrchestrator()
+            server = create_server(orchestrator)
+            await server.call_tool(
+                tool_name,
+                {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
+            )
+            options = getattr(orchestrator, requests)[0].options
+            self.assertEqual(options.query_variants, 0, tool_name)
 
     async def test_fast_search_skips_llm1_synthesis(self):
         """fast_search passe par research_raw, jamais par brained_search."""
@@ -372,7 +407,6 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
                         "time_range": "week",
                     }
                 ],
-                "sources": "web",
                 "include_domains": "example.com",
             },
         )
@@ -385,9 +419,14 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.web_queries[0].category, "news")
         self.assertEqual(request.web_queries[0].time_range, "week")
         self.assertEqual(request.options.include_domains, ["example.com"])
+        # pas de backend RAG sur cet orchestrateur : web seul
         self.assertEqual(request.sources, ["web"])
 
     async def test_lexical_check_is_on_semantic_and_strict_stay_off(self):
+        """Sans paramètre de vérification exposé, les défauts s'appliquent :
+        le contrôle lexical (gratuit) reste actif, les modes qui coûtent ou
+        réécrivent (juge sémantique, strict, reranker) restent opt-in — et ne
+        s'activent que depuis le GUI."""
         orchestrator = _FakeOrchestrator()
         server = create_server(orchestrator)
         await server.call_tool(
@@ -396,24 +435,50 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         )
         options = orchestrator.requests[0].options
         self.assertFalse(options.use_reranker)
-        # le contrôle lexical est gratuit : il est actif par défaut
         self.assertTrue(options.verify_citations)
-        # les deux modes qui coûtent ou réécrivent restent opt-in
         self.assertFalse(options.semantic_verify)
         self.assertFalse(options.strict_citations)
 
-    async def test_reranker_can_be_enabled_from_the_tool(self):
-        orchestrator = _FakeOrchestrator()
-        server = create_server(orchestrator)
-        await server.call_tool(
-            "brained_search",
-            {
-                "brief": "état de l'art",
-                "keyword_sets": [{"keywords": ["rag"]}],
-                "use_reranker": True,
-            },
+    async def test_pipeline_settings_are_not_exposed_to_mcp(self):
+        """Les réglages de pipeline et de synthèse (plafonds, scraping, caches,
+        robots, reranker, safesearch, format de sortie, vérification des
+        citations, modèles et replis LLM) ne se règlent plus que depuis le
+        GUI ou l'environnement : aucun outil de recherche ne les accepte."""
+        server = create_server(_FakeOrchestrator())
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        hidden = (
+            "max_passages",
+            "results_per_query",
+            "rag_top_k",
+            "page_timeout_s",
+            "max_page_bytes",
+            "max_urls_per_domain",
+            "max_passages_per_url",
+            "max_passages_per_domain",
+            "use_llm2",
+            "use_cache",
+            "respect_robots",
+            "use_jina_fallback",
+            "use_reranker",
+            "reranker_name",
+            "safesearch",
+            "output",
+            "verify_citations",
+            "semantic_verify",
+            "strict_citations",
+            "llm1_name",
+            "llm1_fallbacks",
+            "llm2_name",
+            "llm2_fallbacks",
         )
-        self.assertTrue(orchestrator.requests[0].options.use_reranker)
+        for name in ("brained_search", "deep_brained_search", "fast_search"):
+            properties = tools[name].inputSchema["properties"]
+            for setting in hidden:
+                self.assertNotIn(setting, properties, f"{name}.{setting}")
+        # le schéma rendu par ``settings`` ne les documente plus non plus
+        payload = json.loads((await server.call_tool("settings", {}))[0].text)
+        for setting in hidden:
+            self.assertNotIn(setting, payload["advanced_parameters"], setting)
 
     async def test_rag_search_results_served_by_get_source(self):
         orchestrator = _FakeOrchestrator(_RecordingBackend())
@@ -489,60 +554,38 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         server = create_server(_FakeOrchestrator(), tools=["searxng_settings"])
         self.assertEqual(await self._tool_names(server), {"settings"})
 
-    async def test_brained_search_forwards_llm_fallbacks(self):
-        """Le repli sum_LLM/sel_LLM est transmis à la requête, comme dans l'onglet GUI.
-
-        Sans lui, un modèle retiré chez son fournisseur laisse la synthèse vide
-        sans qu'aucun repli ne soit tenté (404 observé en production).
-        """
-        orchestrator = _FakeOrchestrator()
-        server = create_server(orchestrator)
-        await server.call_tool(
-            "brained_search",
-            {
-                "brief": "état de l'art",
-                "keyword_sets": [{"keywords": ["rag"]}],
-                "llm1_fallbacks": [
-                    {
-                        "provider": "openrouter",
-                        "model": "or-particle-ai/particle-1:free",
-                    }
-                ],
-                "llm2_fallbacks": "openrouter/liquid/lfm-3-1.7b:free",
-            },
-        )
-        request = orchestrator.requests[0]
-        self.assertEqual(len(request.llm1_fallbacks), 1)
-        self.assertEqual(request.llm1_fallbacks[0].provider, "openrouter")
-        self.assertEqual(
-            request.llm1_fallbacks[0].model,
-            "particle-ai/particle-1:free",
-            "l'étiquette « or- » ne doit pas atteindre le fournisseur",
-        )
-        self.assertEqual(request.llm2_fallbacks[0].model, "liquid/lfm-3-1.7b:free")
-
-    async def test_brained_search_without_fallbacks_stays_empty(self):
+    async def test_llm_models_and_fallbacks_come_from_the_instance(self):
+        """Modèles et replis sum_LLM/sel_LLM ne sont plus des paramètres MCP :
+        la requête part avec les défauts (None, listes vides) et
+        l'orchestrateur choisit selon l'instance (GUI/env) — un modèle retiré
+        chez son fournisseur est couvert par les replis de l'instance."""
         orchestrator = _FakeOrchestrator()
         server = create_server(orchestrator)
         await server.call_tool(
             "brained_search",
             {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
         )
-        self.assertEqual(orchestrator.requests[0].llm1_fallbacks, [])
+        request = orchestrator.requests[0]
+        self.assertIsNone(request.llm1_name)
+        self.assertIsNone(request.llm2_name)
+        self.assertEqual(request.llm1_fallbacks, [])
+        self.assertEqual(request.llm2_fallbacks, [])
 
     async def test_advanced_parameters_documented_by_settings(self):
         """La description des outils de recherche ne garde que les paramètres
-        utiles : les paramètres avancés restent acceptés mais sont décrits à la
-        demande par ``settings`` (chaque description part à chaque
-        ``tools/list``). Le plafond laisse la place au guide des catégories
-        usuelles (général, IT, legal, cybersecurity, AI, coding, academic,
-        social media) demandé dans chaque outil, et continue de borner le reste."""
+        utiles : les paramètres avancés restants sont décrits à la demande par
+        ``settings`` (chaque description part à chaque ``tools/list``), et
+        chaque paramètre documenté reste accepté par l'outil concerné. Le
+        plafond laisse la place au guide des catégories usuelles (général, IT,
+        legal, cybersecurity, AI, coding, academic, social media) demandé dans
+        chaque outil, et continue de borner le reste."""
         server = create_server(_FakeOrchestrator())
         tools = {tool.name: tool for tool in await server.list_tools()}
         brained = tools["brained_search"].inputSchema["properties"]
         fast = tools["fast_search"].inputSchema["properties"]
+        deep = tools["deep_brained_search"].inputSchema["properties"]
         self.assertTrue(
-            set(ADVANCED_PARAMETER_DOCS) <= (set(brained) | set(fast)),
+            set(ADVANCED_PARAMETER_DOCS) <= (set(brained) | set(fast) | set(deep)),
             "Every documented parameter is accepted by the relevant tool",
         )
         for name in ("brained_search", "fast_search", "deep_brained_search"):
@@ -565,16 +608,19 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(category, description, name)
             # et le renvoi vers ``settings`` pour les autres catégories
             self.assertIn("`settings`", description, name)
-            for advanced in ("use_reranker", "langsearch_enabled", "use_cache"):
+            for advanced in ("langsearch_enabled", "use_reranker", "use_cache"):
                 self.assertNotIn(advanced, description, name)
-                self.assertIn(advanced, properties, name)
+                if advanced == "langsearch_enabled":
+                    self.assertIn(advanced, properties, name)
         self.assertNotIn("verify_citations", tools["brained_search"].description or "")
 
         settings_description = tools["settings"].description or ""
         self.assertIn("advanced_parameters", settings_description)
         payload = str(await server.call_tool("settings", {}))
-        for advanced in ("verify_citations", "use_reranker", "langsearch_enabled"):
+        for advanced in ("second_pass", "langsearch_enabled", "max_tokens"):
             self.assertIn(advanced, payload, advanced)
+        # ``query_variants`` n'est documenté que pour l'outil qui l'accepte
+        self.assertIn("deep_brained_search only", payload)
 
     async def test_settings_lists_the_instance_engines(self):
         """Les moteurs disponibles ne se limitent pas aux quatre par défaut :
@@ -632,7 +678,6 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
             {
                 "brief": "brief de recherche",
                 "keyword_sets": [{"keywords": ["k"]}],
-                "sources": ["web"],
             },
         )
         passages = await server.call_tool("get_source", {"id": "p1"})
@@ -701,10 +746,14 @@ def _local_pages(pages, calls=None):
 
 @unittest.skipUnless(HAVE_MCP, "paquet mcp absent (extra 'mcp')")
 class ScrapeUrlsToolTests(unittest.IsolatedAsyncioTestCase):
-    """``scrape_urls`` : plusieurs URL lues sans recherche, repli Jina compris."""
+    """``scrape_urls`` : plusieurs URL lues sans recherche, repli Jina compris.
 
-    async def _call(self, arguments, *, tools=None):
-        server = create_server(_FakeOrchestrator(), tools=tools)
+    L'outil n'accepte que ``urls`` et ``max_chars_per_url`` : robots, cache,
+    repli Jina, délai et plafonds viennent des réglages de l'instance
+    (``config``), plus la deadline MCP."""
+
+    async def _call(self, arguments, *, tools=None, orchestrator=None):
+        server = create_server(orchestrator or _FakeOrchestrator(), tools=tools)
         blocks = await server.call_tool("scrape_urls", arguments)
         return json.loads(blocks[0].text)
 
@@ -730,20 +779,28 @@ class ScrapeUrlsToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(call["url"] for call in calls), sorted(urls))
         self.assertTrue(calls[0]["use_jina_fallback"])
 
-    async def test_scraping_flags_are_forwarded(self):
+    async def test_only_urls_and_max_chars_are_parameters(self):
+        """``deadline_s``, ``respect_robots``, ``use_cache`` et
+        ``use_jina_fallback`` ont été retirés : l'outil se règle par
+        l'instance, pas par l'appelant."""
+        server = create_server(_FakeOrchestrator())
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        self.assertEqual(
+            sorted(tools["scrape_urls"].inputSchema["properties"]),
+            ["max_chars_per_url", "urls"],
+        )
+
+    async def test_instance_settings_drive_the_scraping(self):
+        """Le repli Jina suit le réglage de l'instance, robots reste honoring."""
         urls = ["https://c.example/flags"]
         fake, calls = _local_pages({urls[0]: ("T", _PAGE_TEXT)})
+        orchestrator = _FakeOrchestrator()
+        orchestrator.config.use_jina_fallback = False
         with unittest.mock.patch("brained_search.scrape.extract_page_content", fake):
-            await self._call(
-                {
-                    "urls": urls,
-                    "respect_robots": False,
-                    "use_jina_fallback": False,
-                    "deadline_s": 12,
-                }
-            )
-        self.assertFalse(calls[0]["respect_robots"])
+            await self._call({"urls": urls}, orchestrator=orchestrator)
         self.assertFalse(calls[0]["use_jina_fallback"])
+        self.assertTrue(calls[0]["respect_robots"])
+        self.assertTrue(calls[0]["use_cache"])
 
     async def test_jina_reader_covers_a_failed_local_read(self):
         """Repli Jina : le local échoue, la page est quand même rendue."""
@@ -769,8 +826,11 @@ class ScrapeUrlsToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(data["jina_fallback"])
 
     async def test_without_the_fallback_a_failed_page_is_reported(self):
-        """Repli coupé : la page en échec est nommée, pas silencieusement perdue."""
+        """Repli coupé côté instance : la page en échec est nommée, pas
+        silencieusement perdue."""
         url = "https://e.example/spa"
+        orchestrator = _FakeOrchestrator()
+        orchestrator.config.use_jina_fallback = False
 
         async def broken_fetch(url, **kwargs):
             raise TimeoutError("délai de lecture dépassé")
@@ -782,7 +842,7 @@ class ScrapeUrlsToolTests(unittest.IsolatedAsyncioTestCase):
             unittest.mock.patch("brained_search.scrape.fetch_page", broken_fetch),
             unittest.mock.patch("brained_search.scrape.extract_via_jina", never_jina),
         ):
-            data = await self._call({"urls": [url], "use_jina_fallback": False})
+            data = await self._call({"urls": [url]}, orchestrator=orchestrator)
 
         self.assertEqual((data["read"], data["failed"]), (0, 1))
         self.assertIn(url, data["errors"][0]["url"])
@@ -834,16 +894,16 @@ class ScrapeUrlsToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(page["truncated"])
         self.assertGreater(page["chars"], 300)
 
-    async def test_tool_is_read_only_but_reaches_the_network(self):
+    async def test_tool_is_not_read_only(self):
+        """``scrape_urls`` sort sur le réseau : aucune annotation lecture
+        seule, la décision d'approbation reste au client."""
         server = create_server(_FakeOrchestrator())
         tools = {tool.name: tool for tool in await server.list_tools()}
         annotations = tools["scrape_urls"].annotations
-        self.assertIsNotNone(annotations)
-        self.assertTrue(annotations.readOnlyHint)
-        self.assertFalse(annotations.destructiveHint)
-        self.assertTrue(annotations.openWorldHint)
-        # la page peut changer entre deux appels : pas d'idempotence promise
-        self.assertFalse(annotations.idempotentHint)
+        self.assertTrue(
+            annotations is None or annotations.readOnlyHint is not True,
+            "scrape_urls ne doit pas être annoncé lecture seule",
+        )
 
     async def test_tool_can_be_selected_alone(self):
         server = create_server(_FakeOrchestrator(), tools={"scrape_urls"})

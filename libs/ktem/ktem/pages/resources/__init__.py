@@ -1,3 +1,4 @@
+import logging
 import re
 import time
 
@@ -24,6 +25,7 @@ from ktem.mcp.server import (
     endpoint_summary,
     restart_mcp_server,
     selected_tools,
+    tool_enabled,
     write_tools_selection,
 )
 from ktem.mcp.ui import MCPManagement
@@ -33,6 +35,8 @@ from ktem.utils import plugins as plugins_api
 from sqlmodel import Session, select
 
 from .user import UserManagement
+
+logger = logging.getLogger(__name__)
 
 # Libellés des outils du serveur MCP brained_search (onglet « Outils MCP »).
 # Les noms doivent rester alignés sur brained_search.mcp_server.ALL_TOOLS.
@@ -141,16 +145,23 @@ class ResourcesTab(BasePage):
                     lines=1,
                 )
         gr.Markdown(
-            "### Additional search provider plugins\n"
-            "Optional: install trusted Python packages exposing providers in "
-            "the `brained_search.providers` entry-point group, then enter "
-            "provider names per category below. These providers run in addition "
-            "to SearXNG/LangSearch. Empty means no additional provider."
+            "### Search providers (installed packages)\n"
+            "Optional: install trusted Python packages that expose providers "
+            "in the `brained_search.providers` entry-point group, then enter "
+            "provider names per category below. A **provider** answers with "
+            "Web results, like SearXNG or LangSearch, and runs in addition to "
+            "them. Empty means no additional provider.\n\n"
+            "**Not the same thing as a pipeline plugin** (tab *Plugins*): a "
+            "provider is a package you `pip install` and route to a category; "
+            "a pipeline plugin is a versioned folder (`plugin.py`, "
+            "`manifest.json`, `config.toml`) that runs one step of the "
+            "pipeline (`llm2`, `scraper`, `llm1`, `output`). Neither replaces "
+            "the other."
         )
         self.category_plugins = {}
         for category in SEARCH_CATEGORIES:
             self.category_plugins[category] = gr.Textbox(
-                label=f"{CATEGORY_LABELS.get(category, category)} provider plugins",
+                label=f"{CATEGORY_LABELS.get(category, category)} search providers",
                 value=", ".join(category_settings["providers"].get(category, [])),
                 placeholder="my_api_provider",
             )
@@ -210,7 +221,15 @@ class ResourcesTab(BasePage):
             "recherche (cible `llm2`, `scraper`, `llm1` ou `output`). Il "
             "**n'est pas isolé** : n'activez que du code de confiance. Cet "
             "onglet n'importe aucun code de plugin au chargement ; la vue "
-            "d'ensemble ne lit que les manifestes."
+            "d'ensemble ne lit que les manifestes.\n\n"
+            "À ne pas confondre avec les **fournisseurs de recherche** "
+            "(paquets installés, groupes d'entry points "
+            "`brained_search.providers`), qui rendent des résultats web et se "
+            "règlent dans l'onglet *Categories* : un plugin de pipeline est "
+            "un dossier versionné (`plugin.py`, `manifest.json`, "
+            "`config.toml`) qui exécute une étape de la recherche. Les deux "
+            "mécanismes ont des cycles de vie différents et ne se remplacent "
+            "pas."
         )
         state = plugins_api.safe_dashboard_state()
         first_plugin = state["plugins"][0] if state["plugins"] else {}
@@ -242,8 +261,10 @@ class ResourcesTab(BasePage):
             value=", ".join(state["allowlist"]),
             interactive=False,
             info=(
-                "Lue depuis la configuration persistée ou "
-                "BRAINED_PIPELINE_PLUGINS. « Activer » ajoute le plugin à "
+                "Lue depuis `saves/pipeline_plugins.json` (racine de "
+                "l'appli) ou, si elle est "
+                "définie, de BRAINED_PIPELINE_PLUGINS. Ce même fichier est lu "
+                "par le serveur MCP autonome. « Activer » ajoute le plugin à "
                 "cette liste ; un plugin absent de la liste n'est pas exécuté."
             ),
         )
@@ -334,6 +355,46 @@ class ResourcesTab(BasePage):
                 self.btn_url_plugin_activate = gr.Button("Activer", size="sm")
             self.url_plugin_status = gr.Markdown()
 
+            gr.Markdown(
+                "*Brouillons* : la définition courante (URL validée, nom dérivé, "
+                "manifeste et configuration) s'enregistre sous "
+                "`saves/plugin_drafts/` — **rien n'est installé**, aucun code "
+                "n'est exécuté et l'allowlist n'est pas touchée. Relisez, "
+                "comparez, puis « Installer ce brouillon » (désactivé) ou "
+                "« Créer » quand la définition vous convient."
+            )
+            with gr.Row():
+                self.btn_url_plugin_draft_save = gr.Button(
+                    "Sauvegarder brouillon", size="sm"
+                )
+                self.chk_url_plugin_draft_overwrite = gr.Checkbox(
+                    label="Écraser le brouillon du même nom",
+                    value=False,
+                    container=False,
+                )
+                self.url_plugin_draft_target = gr.Textbox(
+                    label="Comparer avec (brouillon ou plugin installé)",
+                    placeholder="nom du brouillon ou du plugin",
+                    scale=2,
+                )
+                self.btn_url_plugin_draft_compare = gr.Button("Comparer", size="sm")
+            with gr.Row():
+                self.url_plugin_draft = gr.Dropdown(
+                    label="Brouillons enregistrés",
+                    choices=self._draft_choices(),
+                    value=None,
+                    interactive=True,
+                    scale=2,
+                )
+                self.btn_url_plugin_draft_load = gr.Button(
+                    "Charger dans le formulaire", size="sm"
+                )
+                self.btn_url_plugin_draft_install = gr.Button(
+                    "Installer ce brouillon (désactivé)", size="sm"
+                )
+                self.btn_url_plugin_draft_refresh = gr.Button("Rafraîchir", size="sm")
+            self.url_plugin_draft_status = gr.Markdown()
+
         with gr.Accordion("Configuration (config.toml)", open=False):
             gr.Markdown(
                 "Un champ numérique vide conserve la valeur actuelle. "
@@ -416,11 +477,13 @@ class ResourcesTab(BasePage):
                 )
             self.plugin_files_status = gr.Markdown()
 
-        with gr.Accordion("Test (l'état d'activation est inchangé)", open=False):
+        with gr.Accordion("Valider et tester (l'activation est inchangée)", open=False):
             gr.Markdown(
-                "Exécute le plugin une fois avec un brief artificiel. "
-                "**L'état d'activation est inchangé** et la liste "
-                "d'autorisation n'est pas modifiée."
+                "**Valider** lit le manifeste, `config.toml` et la syntaxe de "
+                "`plugin.py` : aucun code n'est exécuté. **Tester** importe et "
+                "exécute `plugin.py` une fois, sans bac à sable, avec un brief "
+                "artificiel. Dans les deux cas, **l'état d'activation est "
+                "inchangé** et la liste d'autorisation n'est pas modifiée."
             )
             self.plugin_test_brief = gr.Textbox(
                 label="Brief",
@@ -444,8 +507,27 @@ class ResourcesTab(BasePage):
             self.plugin_test_languages = gr.Textbox(
                 label="Langues (séparées par des virgules)", value="fr"
             )
-            self.btn_plugin_test = gr.Button("Tester le plugin", size="sm")
+            with gr.Row():
+                self.btn_plugin_validate = gr.Button(
+                    "Valider (sans exécuter)", size="sm"
+                )
+                self.btn_plugin_test = gr.Button("Tester le plugin", size="sm")
+            self.plugin_validate_output = gr.Markdown()
             self.plugin_test_output = gr.Markdown()
+            gr.Markdown(
+                "**Autoriser un test par l'agent** : le chat ne peut pas "
+                "exécuter le code d'un plugin sans votre accord. Ce bouton "
+                "délivre un jeton à usage unique, lié à ce plugin, aux fichiers "
+                "actuels et aux paramètres ci-dessus ; collez-le dans la "
+                "conversation. Il expire au bout de "
+                f"{plugins_api.AUTHORIZATION_TTL_S // 60} minutes et ne sert "
+                "qu'une fois."
+            )
+            with gr.Row():
+                self.btn_plugin_authorize = gr.Button(
+                    "Autoriser un test par l'agent", size="sm"
+                )
+            self.plugin_authorization_output = gr.Markdown()
 
         with gr.Accordion("Versions", open=False):
             gr.Markdown(
@@ -518,6 +600,15 @@ class ResourcesTab(BasePage):
                     choices=list(plugins_api.USES),
                     value="brief",
                 )
+                self.new_plugin_template = gr.Dropdown(
+                    label="Gabarit",
+                    choices=list(plugins_api.TEMPLATES),
+                    value="echo",
+                    info=(
+                        "echo : aucun réseau, toutes cibles ; data : output ; "
+                        "fetch : scraper ; hits : llm2/scraper ; passages : llm1"
+                    ),
+                )
             self.btn_plugin_create = gr.Button("Créer", size="sm", variant="primary")
             self.plugin_create_status = gr.Markdown()
 
@@ -585,7 +676,10 @@ class ResourcesTab(BasePage):
         installed = "installé"
         in_list = "dans la liste" if plugin.get("allowed") else "hors de la liste"
         enabled = "enabled=true" if plugin.get("enabled") else "enabled=false"
-        return f"{installed}, {in_list}, {enabled}"
+        tested = plugins_api.TEST_STATE_LABELS.get(
+            str(plugin.get("test_state") or "never"), "jamais testé"
+        )
+        return f"{installed}, {in_list}, {enabled}, {tested}"
 
     def _restart_hosted_mcp(self) -> str:
         """Reconstruit l'endpoint MCP hébergé (statut en français)."""
@@ -853,6 +947,38 @@ class ResourcesTab(BasePage):
             "des fichiers de travail si vous devrez revenir à cet état."
         )
 
+    def validate_plugin(self, name):
+        """Valide la structure **sans exécuter** le code du plugin.
+
+        C'est l'étape sûre : manifeste, ``config.toml``, syntaxe de
+        ``plugin.py`` et forme de ``entry_point``. Le contrat d'exécution
+        (familles de sortie, cibles) n'est vérifié qu'au test.
+        """
+        if not name:
+            return "Sélectionnez d'abord un plugin."
+        try:
+            report = plugins_api.validate_plugin_folder(self._plugin_root_value(), name)
+        except Exception as exc:  # noqa: BLE001 - l'onglet doit rester utilisable
+            return f"❌ Validation de `{name}` impossible : {exc}"
+        errors = [str(item) for item in report.get("errors") or []]
+        warnings = [str(item) for item in report.get("warnings") or []]
+        lines: list[str] = []
+        if errors:
+            lines.append(f"❌ `{name}` : {len(errors)} erreur(s), aucun code exécuté.")
+            lines.extend(f"- {item}" for item in errors[:10])
+        else:
+            lines.append(f"✅ `{name}` : structure valide, aucun code exécuté.")
+        if warnings:
+            lines.append("")
+            lines.append("*Avertissements*")
+            lines.extend(f"- {item}" for item in warnings[:6])
+        tested = plugins_api.TEST_STATE_LABELS.get(
+            plugins_api.plugin_test_state(self._plugin_root_value(), name),
+            "jamais testé",
+        )
+        lines.extend(["", f"État du test : **{tested}**."])
+        return "\n".join(lines)
+
     def test_plugin(self, name, brief, keyword_sets, languages):
         """Exécute le plugin une fois — sans modifier son activation."""
         if not name:
@@ -894,10 +1020,69 @@ class ResourcesTab(BasePage):
             )
         elapsed = time.monotonic() - started
         output = plugins_api.bounded_text(result)
+        tested = plugins_api.TEST_STATE_LABELS.get(
+            plugins_api.plugin_test_state(self._plugin_root_value(), name),
+            "testé",
+        )
+        sandbox = (result or {}).get("sandbox") if isinstance(result, dict) else None
+        limits = ""
+        if isinstance(sandbox, dict):
+            if sandbox.get("isolated"):
+                network = (
+                    "déclaré par le manifeste"
+                    if sandbox.get("network") == "declared"
+                    else "**coupé**"
+                )
+                limits = (
+                    f" Sous-processus isolé : environnement vidé, réseau "
+                    f"{network}, processus tué à l'expiration du délai."
+                )
+            else:
+                limits = " Exécuté **dans le processus de l'application**."
         return (
-            f"**{name}** — testé en {elapsed:.2f} s. L'état d'activation est "
-            "inchangé.\n\n```text\n"
+            f"**{name}** — testé en {elapsed:.2f} s (`plugin.py` a été importé "
+            f"et exécuté).{limits} L'état d'activation est inchangé ; "
+            f"état du test : **{tested}**.\n\n```text\n"
             f"{output}\n```"
+        )
+
+    def authorize_plugin_test(self, name, brief, keyword_sets, languages):
+        """Délivre le jeton qui autorise l'agent à exécuter **ce** test.
+
+        C'est le geste humain qui manquait : le chat ne peut pas exécuter le
+        code d'un plugin sur un booléen qu'il écrit lui-même. Le jeton porte sur
+        la racine, le plugin, l'empreinte des fichiers et ces paramètres exacts.
+        """
+        if not name:
+            return "Sélectionnez d'abord un plugin."
+        sets = [
+            [term.strip() for term in line.split(",") if term.strip()]
+            for line in str(keyword_sets or "").splitlines()
+            if line.strip()
+        ]
+        sets = [terms for terms in sets if terms]
+        if not sets:
+            return "❌ Au moins un ensemble de mots-clés est nécessaire au test."
+        try:
+            granted = plugins_api.issue_test_authorization(
+                self._plugin_root_value(),
+                name,
+                str(brief or ""),
+                sets,
+                plugins_api.parse_csv(languages),
+            )
+        except Exception as exc:  # noqa: BLE001 - l'UI affiche, elle ne lève pas
+            return f"❌ Autorisation refusée : {type(exc).__name__}: {exc}"
+        state = plugins_api.TEST_STATE_LABELS.get(
+            plugins_api.plugin_test_state(self._plugin_root_value(), name),
+            "inconnu",
+        )
+        return (
+            f"Jeton d'autorisation pour **{name}** (valable une fois, expire à "
+            f"`{granted['expires_at']}`, état du test : *{state}*) :\n\n"
+            f"```text\n{granted['token']}\n```\n\n"
+            "Collez-le dans la conversation. Toute modification des fichiers "
+            "du plugin annule l'autorisation."
         )
 
     def test_url_plugin(self, name):
@@ -988,17 +1173,20 @@ class ResourcesTab(BasePage):
             "explicitement."
         )
 
-    def create_plugin(self, name, target, uses):
+    def create_plugin(self, name, target, uses, template="echo"):
         if not name:
             return "Saisissez d'abord un nom de plugin."
         try:
-            plugins_api.create_plugin(self._plugin_root_value(), name, target, uses)
+            plugins_api.create_plugin(
+                self._plugin_root_value(), name, target, uses, template=template
+            )
         except Exception as exc:  # noqa: BLE001
             return f"❌ Plugin `{name}` non créé : {exc}"
         return (
-            f"✅ Plugin `{name}` créé (cible `{target}`, usages `{uses}`). "
-            "Modifiez ses fichiers, testez-le, puis activez-le si vous faites "
-            "confiance au code."
+            f"✅ Plugin `{name}` créé (cible `{target}`, usages `{uses}`, "
+            f"gabarit `{template}`), **désactivé**. Validez-le (aucun code "
+            "exécuté), testez-le, puis activez-le si vous faites confiance au "
+            "code."
         )
 
     def create_url_plugin(self, name, url, title):
@@ -1057,6 +1245,154 @@ class ResourcesTab(BasePage):
 
     def activate_url_plugin(self, name, confirmed):
         return self.activate_plugin(name, confirmed)
+
+    def _draft_choices(self) -> list[str]:
+        """Noms des brouillons lisibles, pour le menu déroulant."""
+        try:
+            return [
+                str(row.get("name"))
+                for row in plugins_api.list_plugin_drafts()
+                if row.get("name") and not row.get("error")
+            ]
+        except Exception as exc:  # noqa: BLE001 - l'onglet doit rester utilisable
+            logger.warning("brouillons de plugin illisibles : %s", exc)
+            return []
+
+    def refresh_plugin_drafts(self):
+        return gr.update(choices=self._draft_choices())
+
+    def save_url_plugin_draft(self, name, url, title, overwrite):
+        """Enregistre la définition du formulaire comme brouillon, sans installer.
+
+        La définition vient de :func:`plugins_api.plugin_draft_definition` :
+        c'est exactement ce que « Créer » installerait (URL validée, mode,
+        manifeste, configuration), mais seul un fichier de
+        ``saves/plugin_drafts/`` est écrit. Un brouillon existant n'est
+        remplacé que si la case « Écraser » est cochée.
+        """
+        if not str(url or "").strip():
+            return "Saisissez d'abord une URL.", gr.update()
+        try:
+            definition = plugins_api.plugin_draft_definition(
+                self._plugin_root_value(), name, url, title
+            )
+            path = plugins_api.save_plugin_draft(
+                definition["name"], definition, overwrite=bool(overwrite)
+            )
+        except Exception as exc:  # noqa: BLE001
+            return f"❌ Brouillon non enregistré : {exc}", gr.update()
+        fields = sorted(definition.get("manifest") or {})
+        return (
+            f"✅ Brouillon `{path.stem}` enregistré dans `{path}` — **rien n'a "
+            "été installé**. Cliquez « Installer ce brouillon » pour en faire "
+            "un plugin désactivé, « Créer » pour réinstaller la définition du "
+            f"formulaire, ou « Comparer » pour l'opposer à une autre version. "
+            f"Manifeste : `{len(fields)}` champ(s).",
+            gr.update(choices=self._draft_choices(), value=path.stem),
+        )
+
+    def load_url_plugin_draft(self, draft):
+        """Remplit le formulaire depuis un brouillon (jamais depuis un plugin)."""
+        name = str(draft or "").strip()
+        if not name:
+            return (
+                "Choisissez d'abord un brouillon.",
+                gr.update(),
+                gr.update(),
+                gr.update(),
+            )
+        try:
+            payload = plugins_api.load_plugin_draft(name).get("payload") or {}
+        except Exception as exc:  # noqa: BLE001
+            return (
+                f"❌ Brouillon `{name}` illisible : {exc}",
+                gr.update(),
+                gr.update(),
+                gr.update(),
+            )
+        url = str(payload.get("url") or "")
+        if not url:
+            return (
+                f"❌ Brouillon `{name}` sans URL : il a été écrit par autre chose "
+                "que le formulaire.",
+                gr.update(),
+                gr.update(),
+                gr.update(),
+            )
+        warning = str(payload.get("security_warning") or "").strip()
+        mode = payload.get("mode") or "page"
+        message = (
+            f"✅ Formulaire rempli depuis le brouillon `{name}` (`{mode}`). "
+            "**Rien n'est installé** : « Créer » reste le geste d'installation."
+        )
+        if warning:
+            message = f"⚠️ {warning}\n\n{message}"
+        return (
+            message,
+            gr.update(value=str(payload.get("name") or name)),
+            gr.update(value=url),
+            gr.update(value=str(payload.get("title") or "")),
+        )
+
+    def install_url_plugin_draft(self, draft):
+        """Installe un brouillon comme plugin **désactivé**, puis le valide.
+
+        C'est la suite qui manquait à un brouillon : il devient un vrai dossier
+        de plugin (``enabled = false``), validé sans exécuter son code. Aucun
+        dossier existant n'est écrasé : la suppression reste un geste manuel.
+        """
+        name = str(draft or "").strip()
+        if not name:
+            return "Choisissez d'abord un brouillon.", gr.update()
+        try:
+            result = plugins_api.install_plugin_draft(name, self._plugin_root_value())
+        except Exception as exc:  # noqa: BLE001
+            return f"❌ Brouillon non installé : {exc}", gr.update()
+        errors = [
+            str(item) for item in (result["validation"] or {}).get("errors") or []
+        ]
+        lines = [
+            f"✅ Brouillon `{name}` installé comme plugin "
+            f"`{result['installed']['name']}` **désactivé** "
+            f"(cible `{result['installed']['target']}`)."
+        ]
+        if errors:
+            lines.append(f"❌ Validation : {len(errors)} erreur(s), aucun code exécuté.")
+            lines.extend(f"- {item}" for item in errors[:10])
+        else:
+            lines.append("✅ Validation statique réussie (aucun code exécuté).")
+        lines.append(
+            "Testez-le avec « Tester » (jeton d'autorisation), puis activez-le "
+            "avec la case de confiance."
+        )
+        return "\n\n".join(lines), gr.update(value=result["installed"]["name"])
+
+    def compare_url_plugin_draft(self, draft, other):
+        """Diff lisible entre deux brouillons, ou entre un brouillon et un plugin.
+
+        La comparaison avec un plugin installé reste en lecture seule et porte
+        sur son manifeste : les valeurs de son `config.toml` ne sont pas
+        exposées.
+        """
+        name_a = str(draft or "").strip()
+        if not name_a:
+            return "Choisissez d'abord un brouillon (menu « Brouillons enregistrés »)."
+        target = str(other or "").strip() or name_a
+        try:
+            diff = plugins_api.compare_plugin_drafts(
+                name_a, target, self._plugin_root_value()
+            )
+        except Exception as exc:  # noqa: BLE001
+            return f"❌ Comparaison impossible : {exc}"
+        source = (
+            "un brouillon"
+            if diff.get("source_b") == "draft"
+            else "un plugin installé (manifeste seulement)"
+        )
+        return (
+            f"**`{diff['a']}`** contre **`{diff['b']}`** ({source})\n\n"
+            f"{diff['summary_md']}"
+        )
 
     def save_download_url(self, url):
         try:
@@ -1123,13 +1459,13 @@ class ResourcesTab(BasePage):
         )
 
         self.mcp_tool_checkboxes = []
-        current = selected_tools()  # None = tous les outils
+        current = selected_tools()  # None = sélection par défaut
         for tool, label in MCP_TOOL_LABELS.items():
             with gr.Row():
                 gr.Markdown(f"**`{tool}`** — {label}")
                 self.mcp_tool_checkboxes.append(
                     gr.Checkbox(
-                        value=current is None or tool in current,
+                        value=tool_enabled(tool, current),
                         label="enable",
                         scale=0,
                         elem_id=f"mcp-tool-{tool}",
@@ -1141,7 +1477,8 @@ class ResourcesTab(BasePage):
             gr.Markdown(plugin_warning)
         gr.Markdown(
             "*`rag_search` and `list_collections` are only exposed when a "
-            "RAG backend is connected anyway.*"
+            "RAG backend is connected anyway. `rag_search` is unchecked by "
+            "default: check it and “Apply” to expose document search.*"
         )
         gr.Markdown(endpoint_summary())
         with gr.Row():
@@ -1156,10 +1493,12 @@ class ResourcesTab(BasePage):
             "mcp_tools.json",
             "MCP tools",
             lambda: {
-                "selection": None
-                if selected_tools() is None
-                else sorted(selected_tools()),
-                "selection_meaning": "null = all tools",
+                "selection": (
+                    None if selected_tools() is None else sorted(selected_tools())
+                ),
+                "selection_meaning": (
+                    "null = default selection (all tools but rag_search)"
+                ),
                 "labels": dict(MCP_TOOL_LABELS),
             },
             download=False,  # écriture serveur simple (partie exclue)
@@ -1184,7 +1523,7 @@ class ResourcesTab(BasePage):
             data = {
                 "tool": tool,
                 "label": label,
-                "enabled": current is None or tool in current,
+                "enabled": tool_enabled(tool, current),
                 "server": "brained_search MCP endpoint hosted by the app",
             }
             if tool in SEARCH_TOOLS:
@@ -1327,6 +1666,12 @@ class ResourcesTab(BasePage):
             outputs=refresh_outputs,
             show_progress="hidden",
         )
+        self.btn_plugin_validate.click(
+            self.validate_plugin,
+            inputs=[self.plugin_select],
+            outputs=[self.plugin_validate_output],
+            show_progress="hidden",
+        )
         self.btn_plugin_test.click(
             self.test_plugin,
             inputs=[
@@ -1336,6 +1681,17 @@ class ResourcesTab(BasePage):
                 self.plugin_test_languages,
             ],
             outputs=[self.plugin_test_output],
+            show_progress="hidden",
+        )
+        self.btn_plugin_authorize.click(
+            self.authorize_plugin_test,
+            inputs=[
+                self.plugin_select,
+                self.plugin_test_brief,
+                self.plugin_test_keywords,
+                self.plugin_test_languages,
+            ],
+            outputs=[self.plugin_authorization_output],
             show_progress="hidden",
         )
         self.btn_plugin_snapshot.click(
@@ -1402,6 +1758,7 @@ class ResourcesTab(BasePage):
                 self.new_plugin_name,
                 self.new_plugin_target,
                 self.new_plugin_uses,
+                self.new_plugin_template,
             ],
             outputs=[self.plugin_create_status],
             show_progress="hidden",
@@ -1446,6 +1803,51 @@ class ResourcesTab(BasePage):
             self.refresh_plugins,
             inputs=[],
             outputs=refresh_outputs,
+            show_progress="hidden",
+        )
+        self.btn_url_plugin_draft_save.click(
+            self.save_url_plugin_draft,
+            inputs=[
+                self.url_plugin_name,
+                self.url_plugin_url,
+                self.url_plugin_title,
+                self.chk_url_plugin_draft_overwrite,
+            ],
+            outputs=[self.url_plugin_draft_status, self.url_plugin_draft],
+            show_progress="hidden",
+        )
+        self.btn_url_plugin_draft_load.click(
+            self.load_url_plugin_draft,
+            inputs=[self.url_plugin_draft],
+            outputs=[
+                self.url_plugin_draft_status,
+                self.url_plugin_name,
+                self.url_plugin_url,
+                self.url_plugin_title,
+            ],
+            show_progress="hidden",
+        )
+        self.btn_url_plugin_draft_compare.click(
+            self.compare_url_plugin_draft,
+            inputs=[self.url_plugin_draft, self.url_plugin_draft_target],
+            outputs=[self.url_plugin_draft_status],
+            show_progress="hidden",
+        )
+        self.btn_url_plugin_draft_install.click(
+            self.install_url_plugin_draft,
+            inputs=[self.url_plugin_draft],
+            outputs=[self.url_plugin_draft_status, self.url_plugin_name],
+            show_progress="hidden",
+        ).then(
+            self.refresh_plugins,
+            inputs=[],
+            outputs=refresh_outputs,
+            show_progress="hidden",
+        )
+        self.btn_url_plugin_draft_refresh.click(
+            self.refresh_plugin_drafts,
+            inputs=[],
+            outputs=[self.url_plugin_draft],
             show_progress="hidden",
         )
         self.btn_plugins_save_url.click(
@@ -1506,8 +1908,7 @@ class ResourcesTab(BasePage):
         """Réaligne les cases sur la sélection persistée (après application)."""
         current = selected_tools()
         return [
-            gr.update(value=current is None or tool in current)
-            for tool in MCP_TOOL_LABELS
+            gr.update(value=tool_enabled(tool, current)) for tool in MCP_TOOL_LABELS
         ]
 
     def on_subscribe_public_events(self):

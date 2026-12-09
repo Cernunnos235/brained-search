@@ -20,6 +20,7 @@ import pytest
 from brained_search import SearchRequest, SearchResult
 from brained_search.planner import ResearchPlan
 from ktem.pages.brained_search import BrainedSearchPage
+from ktem.sel_llm_presets import default_presets
 
 PLAN_JSON = (
     '{"queries": [["hybrid RAG", "BM25"], ["RRF", "fusion"], ["kotaemon"]],'
@@ -58,8 +59,8 @@ class FakeOrchestrator:
             reefapi_api_key="",
         )
 
-    def resolve_llm2(self, name=None, fallbacks=None):
-        self.resolved.append((name, fallbacks))
+    def resolve_llm2(self, name=None, fallbacks=None, sel=None):
+        self.resolved.append((name, fallbacks, sel))
         return self.llm2
 
     async def research(self, request: SearchRequest) -> SearchResult:
@@ -78,6 +79,7 @@ def kwargs(**overrides):
         collections=[],
         llm1_name="",
         llm2_name="",
+        llm2_preset="little",
         llm1_fb1_provider="",
         llm1_fb1_model="",
         llm1_fb2_provider="",
@@ -157,6 +159,9 @@ def page():
     return SimpleNamespace(
         _app=SimpleNamespace(user_id="default"),
         _exports=lambda result: (None, None),
+        # presets de sel_LLM : lus depuis ``saves/sel_LLM/presets.json`` par la
+        # page réelle, figés ici pour que les tests ne dépendent pas du fichier
+        sel_llm_presets=default_presets(),
         _sources_markdown=BrainedSearchPage._sources_markdown,
         _details_markdown=BrainedSearchPage._details_markdown,
         _apply_plan_to=BrainedSearchPage._apply_plan_to,
@@ -198,6 +203,13 @@ def test_plan_fills_empty_fields(page):
     assert outputs[FRESHNESS_OUT]["value"] == "week"
     assert outputs[CATEGORIES_OUT]["value"] == ["news"]
     assert "Plan (sel_LLM)" in outputs[0]
+
+
+def test_the_last_output_carries_the_search_id_for_feedback(page):
+    """L'avis 👍/👎 se rattache à la recherche sans que l'utilisateur la copie."""
+    outputs = run(page, FakeOrchestrator(FakeLLM2()))
+
+    assert outputs[-1] == "abc123"
 
 
 def test_explicit_values_win(page):
@@ -253,6 +265,21 @@ def test_plan_case_off_does_not_call_llm2(page):
     assert outputs[KEYWORDS_OUT] == {"__type__": "update"}
 
 
+def test_query_variants_only_for_deep_brained_search(page):
+    """Les variantes de requêtes n'existent que pour ``deep_brained_search`` :
+    le curseur est verrouillé ailleurs, mais un réglage chargé depuis un
+    fichier pourrait quand même porter une valeur — elle n'est pas lue, 0
+    part à l'orchestrateur."""
+    for profile in ("fast_search", "brained_search"):
+        orchestrator = FakeOrchestrator(FakeLLM2())
+        run(page, orchestrator, profile=profile, query_variants=3)
+        assert orchestrator.requests[0].options.query_variants == 0, profile
+
+    orchestrator = FakeOrchestrator(FakeLLM2())
+    run(page, orchestrator, profile="deep_brained_search", query_variants=3)
+    assert orchestrator.requests[0].options.query_variants == 3
+
+
 def test_plan_uses_its_own_budget(page):
     """Le plan est borné par BRAINED_PLAN_TIMEOUT_S, pas par les 15 s de sel_LLM."""
     seen: list[float] = []
@@ -273,6 +300,7 @@ def preview(page, orchestrator, **overrides):
     values = dict(
         brief="Recherche sur le RAG hybride et la fusion RRF",
         llm2_name="",
+        llm2_preset="little",
         llm2_fb1_provider="openrouter",
         llm2_fb1_model="",
         llm2_fb2_provider="openrouter",
@@ -305,6 +333,34 @@ def test_preview_needs_a_brief(page):
 
     assert orchestrator.resolved == []
     assert outputs == ({"__type__": "update"},) * 4 + ("",)
+
+
+def test_preset_reaches_the_request_and_the_model_settings(page):
+    """Le preset de sel_LLM porte la taille, le prompt, le raisonnement, les tokens."""
+    orchestrator = FakeOrchestrator(FakeLLM2())
+    run(page, orchestrator, llm2_preset="medium-reasoning")
+
+    options = orchestrator.requests[0].options
+    assert options.llm2_size == "medium"
+    assert options.llm2_reasoning == "high"
+    assert options.llm2_max_input_tokens == 32_000
+    assert options.llm2_max_output_tokens == 4_000
+    assert "JSON object only" in options.llm2_system_prompt
+    # le modèle résolu pour le plan et la présélection reçoit les mêmes réglages
+    sel = orchestrator.resolved[-1][2]
+    assert sel.generation_kwargs() == {"reasoning_effort": "high", "max_tokens": 4_000}
+
+
+def test_unknown_preset_falls_back_to_the_first_one(page):
+    """Un nom de preset inconnu (fichier édité entre-temps) ne casse rien."""
+    orchestrator = FakeOrchestrator(FakeLLM2())
+    run(page, orchestrator, llm2_preset="disparu")
+
+    options = orchestrator.requests[0].options
+    assert options.llm2_size == "little"
+    assert options.llm2_reasoning is None
+    assert options.llm2_max_output_tokens == 0
+    assert orchestrator.resolved[-1][2].generation_kwargs() == {}
 
 
 def test_langsearch_options_reach_the_request(page):

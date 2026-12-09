@@ -339,10 +339,23 @@ class TruncateOutputTests(TempRootTestCase):
 
 
 class LoadingTests(TempRootTestCase):
-    def test_no_environment_loads_nothing_even_if_plugins_exist(self):
+    def test_no_environment_loads_only_the_builtin_defaults(self):
+        """Sans allowlist configurée : les intégrés seuls, jamais un scan.
+
+        Un dossier de plugin posé sur une racine ne se charge pas sans
+        l'allowlist ; seuls les plugins **intégrés au paquet** (repli de
+        :data:`~brained_search.search_plugins.storage.BUILTIN_PLUGINS_ROOT`)
+        sont actifs par défaut.
+        """
         write_plugin(self.root, "alpha")
         with plugin_env(None, None):
-            self.assertEqual(sp.load_plugins(), ([], []))
+            plugins, errors = sp.load_plugins()
+        self.assertEqual(errors, [])
+        self.assertEqual(
+            [plugin.name for plugin in plugins],
+            list(sp.BUILTIN_PLUGIN_SPECS),
+        )
+        self.assertNotIn("alpha", {plugin.name for plugin in plugins})
         self.assertTrue((self.root / "alpha" / "plugin.py").is_file())
 
     def test_empty_specs_load_nothing(self):
@@ -501,162 +514,14 @@ class LoadingTests(TempRootTestCase):
 
 
 class ModuleEntryTests(TempRootTestCase):
-    def _install_module(self, name: str, source: str) -> None:
-        module_path = self.root / f"{name}.py"
-        module_path.write_text(source, encoding="utf-8")
-        sys.path.insert(0, str(self.root))
-        self.addCleanup(lambda: sys.path.remove(str(self.root)))
-        sys.modules.pop(name, None)
-        self.addCleanup(lambda: sys.modules.pop(name, None))
-
-    def test_module_class_entry_is_loaded_with_services(self):
-        self._install_module(
-            "pipeline_test_mod",
-            """
-from brained_search.search_plugins import PluginOutput
-
-
-class Plugin:
-    name = "module_plugin"
-    target = "output"
-    uses = "both"
-    max_results = 4
-
-    def __init__(self, services):
-        self.services = services
-
-    async def search(self, ctx):
-        return PluginOutput()
-""",
-        )
+    def test_module_class_entries_are_rejected_by_loader_and_allowlist(self):
         with plugin_env(self.root, "pipeline_test_mod:Plugin"):
-            plugins, errors = sp.load_plugins(
-                services=sp.PluginServices(config={"injected": True})
-            )
-        self.assertEqual(errors, [])
-        self.assertEqual(len(plugins), 1)
-        self.assertEqual(plugins[0].name, "module_plugin")
-        self.assertTrue(plugins[0].services.config["injected"])
-
-    def test_create_plugin_factory_has_priority(self):
-        self._install_module(
-            "pipeline_factory_mod",
-            """
-from brained_search.search_plugins import PluginOutput
-
-
-class Plugin:
-    name = "class_plugin"
-    target = "llm2"
-    uses = "brief"
-    max_results = 4
-
-    async def search(self, ctx):
-        return PluginOutput()
-
-
-def create_plugin(services):
-    return Plugin()
-""",
-        )
-        with plugin_env(self.root, "pipeline_factory_mod:Plugin"):
-            plugins, errors = sp.load_plugins()
-        # La fabrique retourne bien une instance valide ; la classe explicite
-        # est ignorée (la fabrique est prioritaire).
-        self.assertEqual(errors, [])
-        self.assertEqual(plugins[0].name, "class_plugin")
-
-    def test_missing_max_results_takes_the_protocol_default(self):
-        self._install_module(
-            "pipeline_default_mod",
-            """
-from brained_search.search_plugins import PluginOutput
-
-
-class Plugin:
-    name = "default_plugin"
-    target = "output"
-    uses = "brief"
-
-    async def search(self, ctx):
-        return PluginOutput()
-""",
-        )
-        with plugin_env(self.root, "pipeline_default_mod:Plugin"):
-            plugins, errors = sp.load_plugins()
-        self.assertEqual(errors, [])
-        self.assertEqual(plugins[0].max_results, sp.DEFAULT_PLUGIN_RESULTS)
-
-    def test_module_entry_exposes_public_defaults(self):
-        self._install_module(
-            "pipeline_public_default_mod",
-            """
-from brained_search.search_plugins import PluginOutput
-
-
-class Plugin:
-    name = "public_default"
-    target = "llm2"
-    uses = "brief"
-    max_results = 5
-
-    async def search(self, ctx):
-        return PluginOutput()
-""",
-        )
-        with plugin_env(self.root, "pipeline_public_default_mod:Plugin"):
-            plugins, errors = sp.load_plugins()
-        self.assertEqual(errors, [])
-        plugin = plugins[0]
-        self.assertEqual(plugin.profiles, list(sp.PIPELINE_PROFILES))
-        self.assertFalse(plugin.local)
-        self.assertEqual(plugin.weight, sp.DEFAULT_PLUGIN_WEIGHT)
-        self.assertEqual(sp.DEFAULT_PLUGIN_WEIGHT, 0.8)
-        self.assertIsNone(plugin.timeout_s)
-        self.assertEqual(plugin.plugin_config, {})
-        self.assertEqual(plugin.manifest, {})
-
-    def test_module_entry_keeps_class_attributes(self):
-        self._install_module(
-            "pipeline_public_class_mod",
-            """
-from brained_search.search_plugins import PluginOutput
-
-
-class Plugin:
-    name = "public_class"
-    target = "llm1"
-    uses = "both"
-    max_results = 2
-    profiles = ["extended"]
-    local = True
-    weight = 1.5
-    timeout_s = 4.0
-
-    async def search(self, ctx):
-        return PluginOutput()
-""",
-        )
-        with plugin_env(self.root, "pipeline_public_class_mod:Plugin"):
-            plugins, errors = sp.load_plugins()
-        self.assertEqual(errors, [])
-        plugin = plugins[0]
-        self.assertEqual(plugin.profiles, ["extended"])
-        self.assertTrue(plugin.local)
-        self.assertEqual(plugin.weight, 1.5)
-        self.assertEqual(plugin.timeout_s, 4.0)
-        self.assertEqual(plugin.plugin_config, {})
-        self.assertEqual(plugin.manifest, {})
-
-    def test_bad_module_entry_is_non_blocking(self):
-        with plugin_env(self.root, "module_inexistant_xyz:Nope"):
             plugins, errors = sp.load_plugins()
         self.assertEqual(plugins, [])
-        self.assertIn("import impossible", errors[0])
-        with plugin_env(self.root, "pas un module:Nope"):
-            plugins, errors = sp.load_plugins()
-        self.assertEqual(plugins, [])
-        self.assertIn("entrée invalide", errors[0])
+        self.assertTrue(any("entrée invalide" in error for error in errors))
+        valid, validation_errors = sp.validate_plugin_specs("pipeline_test_mod:Plugin")
+        self.assertEqual(valid, [])
+        self.assertTrue(validation_errors)
 
 
 class SnapshotTests(TempRootTestCase):
@@ -768,8 +633,11 @@ class DescribeTests(TempRootTestCase):
         )
         sp.create_snapshot(self.root, "alpha")
         description = sp.describe_plugins(self.root)
-        self.assertEqual(len(description), 1)
-        entry = description[0]
+        # la fusion ajoute les plugins intégrés : la racine testée, elle,
+        # décrit exactement son propre dossier
+        own = [entry for entry in description if not entry["builtin"]]
+        self.assertEqual(len(own), 1)
+        entry = own[0]
         self.assertEqual(entry["name"], "alpha")
         self.assertEqual(entry["target"], "llm2")
         self.assertEqual(entry["versions"], ["v0001"])
@@ -780,15 +648,22 @@ class DescribeTests(TempRootTestCase):
         self.assertNotIn("s3cr3t-value", rendered)
         self.assertNotIn("PluginHit", rendered)  # aucun contenu de code
 
-    def test_describe_absent_root_returns_empty_list(self):
-        self.assertEqual(sp.describe_plugins(self.root / "absent"), [])
+    def test_describe_absent_root_returns_only_builtin_plugins(self):
+        """Une racine absente décrit les intégrés seuls (aucune erreur)."""
+        description = sp.describe_plugins(self.root / "absent")
+        # (l'ordre de describe est alphabétique, celui des specs est de chargement)
+        self.assertEqual(
+            {entry["name"] for entry in description}, set(sp.BUILTIN_PLUGIN_SPECS)
+        )
+        self.assertTrue(all(entry["builtin"] for entry in description))
 
     def test_describe_reports_broken_manifest_without_raising(self):
         base = write_plugin(self.root, "alpha")
         (base / "manifest.json").write_text("{ pas du json", encoding="utf-8")
         description = sp.describe_plugins(self.root)
-        self.assertEqual(len(description), 1)
-        self.assertTrue(description[0]["errors"])
+        own = [entry for entry in description if not entry["builtin"]]
+        self.assertEqual(len(own), 1)
+        self.assertTrue(own[0]["errors"])
 
 
 class PublicAttributeTests(TempRootTestCase):

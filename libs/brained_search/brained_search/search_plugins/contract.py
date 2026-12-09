@@ -27,6 +27,11 @@ from pydantic import (
 
 from ..provider_plugins import _RESERVED_NAMES as _PROVIDER_RESERVED_NAMES
 
+#: Version du contrat qu'un manifeste peut déclarer (``api_version``).
+#: Un manifeste qui annonce une version supérieure est refusé au chargement,
+#: avec un message explicite, plutôt que d'échouer plus tard à l'exécution.
+API_VERSION = 1
+
 #: Cibles du pipeline qu'un plugin peut déclarer.
 Target = Literal["llm2", "scraper", "llm1", "output"]
 #: Entrées du contexte qu'un plugin consomme.
@@ -73,6 +78,12 @@ PROFILE_ALIASES: dict[str, str] = {
 #: ne déclare pas le contraire.
 DEFAULT_PLUGIN_LOCAL = False
 
+#: Valeur par défaut de ``network`` : un test de plugin s'exécute réseau coupé
+#: tant que le manifeste ne déclare pas que le plugin lit des pages. C'est une
+#: **déclaration de besoin**, pas un droit : elle ne change rien au pipeline,
+#: seulement l'environnement du test isolé.
+DEFAULT_PLUGIN_NETWORK = False
+
 
 #: Noms qu'un plugin de pipeline ne peut pas prendre : ceux déjà réservés par
 #: les fournisseurs Web, plus les cibles et les étapes du pipeline (un plugin
@@ -106,7 +117,7 @@ class PluginHit(BaseModel):
         return validate_url(value)
 
 
-def validate_url(value: str) -> str:
+def validate_url(value: object) -> str:
     """Valide une URL http(s) absolue et retourne sa forme nettoyée.
 
     Utilisée par :class:`PluginHit` et par les URL facultatives des passages et
@@ -128,18 +139,45 @@ def validate_url(value: str) -> str:
     return text
 
 
+#: Une date de source lisible : ``YYYY-MM-DD`` (un préfixe plus long, comme un
+#: horodatage ISO, est ramené à sa partie date), sinon rien.
+_SOURCE_DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
+
+
+def normalize_source_date(value: Any) -> Optional[str]:
+    """Date de publication d'une source, normalisée ou ``None``.
+
+    Règle du contrat : une date absente, vide ou illisible vaut ``None`` —
+    elle n'est jamais corrigée ni inventée. ``"2019-07-22"`` passe tel quel,
+    ``"2019-07-22T10:00:00Z"`` est ramené à ``"2019-07-22"``.
+    """
+    if not isinstance(value, str):
+        return None
+    match = _SOURCE_DATE_RE.match(value.strip())
+    if not match:
+        return None
+    year, month, day = (int(part) for part in match.group(1).split("-"))
+    if not 1 <= month <= 12 or not 1 <= day <= 31:
+        return None
+    return f"{year:04d}-{month:02d}-{day:02d}"
+
+
 class PluginPassage(BaseModel):
     """Un passage déjà découpé, destiné à la cible ``llm1``.
 
     ``source`` est une URL ou un chemin lisible (fichier local indexé) ; il est
     affiché tel quel dans les références. ``url`` n'est renseignée que si la
-    source est réellement consultable en ligne.
+    source est réellement consultable en ligne. ``date`` est la date de
+    publication de la source quand le plugin la connaît (``YYYY-MM-DD``) :
+    elle est transmise à sum_LLM comme indice de fraîcheur ; absente ou
+    illisible, elle vaut ``None`` — un plugin ne l'invente jamais.
     """
 
     text: str
     source: str
     title: str = ""
     url: Optional[str] = None
+    date: Optional[str] = None
 
     @field_validator("text")
     @classmethod
@@ -155,6 +193,11 @@ class PluginPassage(BaseModel):
     @classmethod
     def _url_if_any(cls, value: Optional[str]) -> Optional[str]:
         return None if value in (None, "") else validate_url(value)
+
+    @field_validator("date")
+    @classmethod
+    def _date_if_any(cls, value: Optional[str]) -> Optional[str]:
+        return normalize_source_date(value)
 
 
 class PluginDocument(BaseModel):
@@ -279,11 +322,21 @@ class PluginServices:
     ``None`` quand aucun runtime n'est disponible (appel direct d'un plugin) :
     un plugin qui en a besoin doit alors lever une erreur courte et explicite,
     jamais ouvrir sa propre connexion réseau.
+
+    ``parallel_search`` est l'unique autre voie réseau ouverte aux plugins :
+    un appelable asynchrone
+    (:func:`brained_search.parallel_service.parallel_web_search`)
+    qui interroge le serveur MCP public de Parallel (``web_search`` seulement,
+    sans inscription) et rend des extraits **normalisés et bornés**. L'endpoint
+    est fixé côté serveur : un plugin ne choisit ni l'hôte ni l'outil. ``None``
+    hors runtime : un plugin qui l'utilise lève alors une erreur courte et
+    explicite.
     """
 
     searxng: Any = None
     config: dict[str, Any] = field(default_factory=dict)
     fetch_url: Any = None
+    parallel_search: Any = None
 
 
 # ---------------------------------------------------------------------------
@@ -477,6 +530,7 @@ def _bounded_passage(passage: Any, text_limit: int) -> Optional[PluginPassage]:
             source=_clip(getattr(passage, "source", ""), MAX_URL_CHARS),
             title=_clip(getattr(passage, "title", ""), MAX_TITLE_CHARS),
             url=getattr(passage, "url", None),
+            date=getattr(passage, "date", None),
         )
     except (ValidationError, TypeError, AttributeError):
         return None
@@ -520,21 +574,21 @@ def truncate_output(
 
     hits: list[PluginHit] = []
     for hit in list(source.hits or [])[:limit]:
-        bounded = _bounded_hit(hit)
-        if bounded is not None:
-            hits.append(bounded)
+        bounded_hit = _bounded_hit(hit)
+        if bounded_hit is not None:
+            hits.append(bounded_hit)
 
     passages: list[PluginPassage] = []
     for passage in list(source.passages or [])[:limit]:
-        bounded = _bounded_passage(passage, passage_limit)
-        if bounded is not None:
-            passages.append(bounded)
+        bounded_passage = _bounded_passage(passage, passage_limit)
+        if bounded_passage is not None:
+            passages.append(bounded_passage)
 
     documents: list[PluginDocument] = []
     for document in list(source.documents or [])[:limit]:
-        bounded = _bounded_document(document, passage_limit)
-        if bounded is not None:
-            documents.append(bounded)
+        bounded_document = _bounded_document(document, passage_limit)
+        if bounded_document is not None:
+            documents.append(bounded_document)
 
     data = source.data
     if not isinstance(data, dict):

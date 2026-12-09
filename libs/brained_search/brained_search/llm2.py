@@ -22,12 +22,12 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import date
-from typing import Callable, Optional
+from typing import Awaitable, Callable, Optional, cast
 from urllib.parse import urlsplit
 
 from .cascade import LLM_POOL, LLMCascade, is_async_callable
 from .categories import has_cjk
-from .config import DEFAULT_LLM_ATTEMPT_TIMEOUT_S
+from .config import DEFAULT_LLM_ATTEMPT_TIMEOUT_S, LLMCallable
 from .fusion import bm25_scores, freshness_bonus
 from .providers.base import SearchHit, normalize_url
 
@@ -45,7 +45,7 @@ def today_iso() -> str:
 
 
 async def call_llm(
-    llm: Optional[Callable[[str], str]],
+    llm: Optional[LLMCallable],
     prompt: str,
     timeout_s: float = DEFAULT_LLM_ATTEMPT_TIMEOUT_S,
     attempt_timeout_s: Optional[float] = None,
@@ -71,10 +71,94 @@ async def call_llm(
             llm(prompt, attempt_timeout_s=attempt_timeout_s), timeout=timeout_s
         )
     if is_async_callable(llm):
-        return await asyncio.wait_for(llm(prompt), timeout=timeout_s)
+        async_llm = cast(Callable[[str], Awaitable[str]], llm)
+        return await asyncio.wait_for(async_llm(prompt), timeout=timeout_s)
     loop = asyncio.get_running_loop()
-    future = loop.run_in_executor(LLM_POOL, llm, prompt)
+    sync_llm = cast(Callable[[str], str], llm)
+    future = loop.run_in_executor(LLM_POOL, sync_llm, prompt)
     return await asyncio.wait_for(future, timeout=timeout_s)
+
+
+#: Taille du vivier de candidats envoyé à sel_LLM, en multiples de ``k``
+#: (pages lues + réserve). ``little`` : modèle économique, prompt court, le
+#: vivier reste à 4 × k — assez pour choisir sans payer un long prompt.
+#: ``medium`` : modèle plus capable, 7 × k candidats — un meilleur classement
+#: quand la recherche rend beaucoup de résultats proches.
+LLM2_CANDIDATE_FACTORS: dict[str, int] = {"little": 4, "medium": 7}
+
+#: Facteur des **plafonds de résultats** demandés aux fournisseurs Web, par
+#: taille de sel_LLM (``categories.general_specs``) : ``medium`` reçoit un
+#: vivier plus large (7 × k candidats au lieu de 4 × k) et peut donc absorber
+#: environ une fois et demie plus de résultats par source sans que la
+#: présélection soit noyée.
+LLM2_SIZE_FACTORS: dict[str, float] = {"little": 1.0, "medium": 1.5}
+
+#: Taille retenue par défaut (celle des profils et de l'interface).
+DEFAULT_LLM2_SIZE = "little"
+
+#: Caractères par token retenus pour estimer la taille d'un prompt (même
+#: approximation que ``fusion.estimate_tokens``, côté budget de synthèse).
+CHARS_PER_TOKEN = 4
+
+
+@dataclass(frozen=True)
+class SelLLMSettings:
+    """Réglages d'appel de sel_LLM, indépendants du modèle choisi.
+
+    Ils viennent d'un preset de l'onglet (fichier ``saves/sel_LLM/presets.json``)
+    ou, à défaut, de la configuration — un appel MCP n'a pas de formulaire.
+    Aucune valeur n'est obligatoire : tout est vide/à zéro par défaut, ce qui
+    reproduit exactement le comportement sans preset.
+
+    ``system_prompt`` est placé **devant** le prompt de présélection, qui garde
+    ses instructions et son schéma JSON : un preset oriente le modèle (ton,
+    critères propres à un domaine), il ne remplace pas le contrat de sortie.
+    """
+
+    #: Instructions ajoutées devant le prompt de présélection.
+    system_prompt: str = ""
+    #: Niveau de raisonnement demandé au fournisseur (``low``, ``high``…).
+    reasoning: str = ""
+    #: Plafond approximatif de tokens d'entrée du prompt de présélection.
+    max_input_tokens: int = 0
+    #: Plafond de tokens de sortie envoyé au fournisseur à chaque appel.
+    max_output_tokens: int = 0
+
+    def generation_kwargs(self) -> dict:
+        """Paramètres de génération à passer au modèle, pour chaque appel.
+
+        Un niveau vide ou un plafond nul n'est **pas** transmis : le modèle
+        garde ses propres réglages plutôt que de recevoir une valeur inventée.
+        ``reasoning_effort`` est le nom OpenAI-compatible ; un fournisseur qui
+        l'ignore le laisse sans effet, un fournisseur qui le refuse fait échouer
+        l'étape — la cascade essaie alors le modèle suivant.
+        """
+        kwargs: dict = {}
+        if self.reasoning:
+            kwargs["reasoning_effort"] = self.reasoning
+        if self.max_output_tokens:
+            kwargs["max_tokens"] = int(self.max_output_tokens)
+        return kwargs
+
+
+def size_factor(llm2_size: Optional[str]) -> float:
+    """Facteur des plafonds de résultats pour la taille de sel_LLM choisie.
+
+    Une valeur absente ou inconnue vaut la taille par défaut (``little``,
+    × 1) : un réglage enregistré ne doit jamais élargir les appels facturés.
+    """
+    key = str(llm2_size or DEFAULT_LLM2_SIZE).strip().lower()
+    return LLM2_SIZE_FACTORS.get(key, LLM2_SIZE_FACTORS[DEFAULT_LLM2_SIZE])
+
+
+def candidate_factor(llm2_size: Optional[str]) -> int:
+    """Facteur du vivier de candidats pour la taille de sel_LLM choisie.
+
+    Une valeur absente ou inconnue vaut la taille par défaut (``little``,
+    4 × k) : un réglage enregistré ne doit jamais vider ni noyer le prompt.
+    """
+    key = str(llm2_size or DEFAULT_LLM2_SIZE).strip().lower()
+    return LLM2_CANDIDATE_FACTORS.get(key, LLM2_CANDIDATE_FACTORS[DEFAULT_LLM2_SIZE])
 
 
 LLM2_PROMPT = """You are a web source preselection assistant. You are given a brief
@@ -537,14 +621,14 @@ def reconcile_urls(
     pas, et le type est déduit de l'URL s'il manque.
     """
     by_key: dict[str, SearchHit] = {}
-    for hit in hits:
-        for key in _url_keys(hit.url):
-            by_key.setdefault(key, hit)
+    for known in hits:
+        for key in _url_keys(known.url):
+            by_key.setdefault(key, known)
     kept: list[dict] = []
     dropped: list[dict] = []
     seen: set[str] = set()
     for item in selected:
-        hit = None
+        hit: Optional[SearchHit] = None
         for key in _url_keys(item.get("url", "")):
             hit = by_key.get(key)
             if hit is not None:
@@ -571,8 +655,38 @@ def reconcile_urls(
     return kept, dropped
 
 
+def fit_hits_to_budget(
+    blocks: list[str],
+    render: Callable[[list[str]], str],
+    max_input_tokens: int,
+) -> list[str]:
+    """Candidats d'un prompt de présélection, ramenés à ``max_input_tokens``.
+
+    ``render`` produit le prompt final pour une liste de candidats : le plafond
+    est mesuré sur ce prompt (gabarit, consignes et schéma JSON compris), pas
+    sur la seule liste, sinon un prompt déjà long dépassait le budget annoncé.
+    La coupe se fait **par la fin** : les résultats les mieux classés par le
+    moteur restent dans le prompt. Le premier candidat reste toujours, sauf si
+    les consignes seules dépassent le plafond : un prompt sans aucun candidat
+    n'aurait plus rien à classer.
+    """
+    if not blocks or int(max_input_tokens) <= 0:
+        return list(blocks)
+    budget = int(max_input_tokens) * CHARS_PER_TOKEN
+    kept = list(blocks)
+    prompt = render(kept)
+    while len(kept) > 1 and len(prompt) > budget:
+        # au moins un candidat retiré, davantage quand le dépassement vaut
+        # plusieurs fois la taille d'un bloc (prompt très au-dessus du budget)
+        average = max(1, len(prompt) // len(kept))
+        drop = max(1, (len(prompt) - budget) // average)
+        kept = kept[: max(1, len(kept) - drop)]
+        prompt = render(kept)
+    return kept
+
+
 async def select_urls(
-    llm2: Optional[Callable[[str], str]],
+    llm2: Optional[LLMCallable],
     brief: str,
     hits: list[SearchHit],
     k: int,
@@ -584,6 +698,9 @@ async def select_urls(
     llm2_timeout_s: float = 15.0,
     freshness: str | None = None,
     max_per_domain: int = 2,
+    llm2_size: str | None = DEFAULT_LLM2_SIZE,
+    system_prompt: str = "",
+    max_input_tokens: int = 0,
 ) -> URLSelection:
     """Présélection des URL : sel_LLM si disponible et valide, sinon repli règles.
 
@@ -595,12 +712,21 @@ async def select_urls(
     la réserve qui est lue, jusqu'à épuisement du budget de l'étape.
     ``read_count`` absent vaut ``k`` (tout lire, pas de réserve).
 
+    ``llm2_size`` choisit la taille du vivier de candidats envoyé au modèle
+    (:data:`LLM2_CANDIDATE_FACTORS`) : ``little`` garde 4 × ``k`` candidats,
+    ``medium`` en envoie 7 × ``k``. Le quota rendu, lui, ne change pas.
+
+    ``system_prompt`` (preset de l'onglet) est placé devant le prompt de
+    présélection, et ``max_input_tokens`` plafonne la taille du prompt final :
+    les derniers candidats sont alors retirés, jamais les instructions.
+
     Dans les deux cas la sélection est *complétée* par le repli par règles
     quand elle ne contient pas ``k`` URL exploitables : une réponse partielle
     de sel_LLM ne doit pas faire perdre des pages pertinentes.
     """
     include_domains = include_domains or []
     exclude_domains = exclude_domains or []
+    system_prompt = (system_prompt or "").strip()
     # pré-filtrage par règles commun aux deux voies
     filtered = [
         h for h in hits if _domain_allowed(h.url, include_domains, exclude_domains)
@@ -625,23 +751,40 @@ async def select_urls(
         return sel
 
     if use_llm2 and llm2 is not None:
-        hits_txt = "\n".join(
+        factor = candidate_factor(llm2_size)
+        blocks = [
             f"- url: {h.url}\n  titre: {h.title}\n  extrait: {h.snippet[:300]}\n"
             f"  date: {h.published or 'inconnue'}  moteur: {h.engine}"
-            for h in filtered[: k * 4]
-        )
+            for h in filtered[: k * factor]
+        ]
         # ``k`` (pages lues) et ``k_total`` (URL classées) : le modèle reçoit
-        # quatre fois le quota comme choix, mais ne rend que le quota, ordonné.
+        # ``factor`` fois le quota comme choix (4 × pour un petit modèle, 7 ×
+        # pour un modèle moyen), mais ne rend que le quota, ordonné.
         reads = int(read_count) if read_count is not None else int(k)
-        prompt = LLM2_PROMPT.format(
-            brief=brief,
-            hits=hits_txt,
-            k=max(1, reads),
-            k_total=max(1, min(len(filtered), k)),
-            today=today_iso(),
-            include_domains=include_domains,
-            exclude_domains=exclude_domains,
-        )
+
+        def _render(blocks_: list[str]) -> str:
+            """Prompt complet pour un vivier donné (mesure du budget comprise)."""
+            prompt = LLM2_PROMPT.format(
+                brief=brief,
+                hits="\n".join(blocks_),
+                k=max(1, reads),
+                k_total=max(1, min(len(filtered), k)),
+                today=today_iso(),
+                include_domains=include_domains,
+                exclude_domains=exclude_domains,
+            )
+            return f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
+
+        fitted = fit_hits_to_budget(blocks, _render, max_input_tokens)
+        if len(fitted) < len(blocks):
+            logger.info(
+                "sel_LLM : vivier ramené de %d à %d candidats (plafond de %d "
+                "tokens d'entrée)",
+                len(blocks),
+                len(fitted),
+                int(max_input_tokens),
+            )
+        prompt = _render(fitted)
         try:
             raw = await call_llm(llm2, prompt, llm2_timeout_s)
             sel = parse_llm2_json(raw or "", k)
@@ -702,7 +845,7 @@ def clean_variant(variant: str) -> str:
 
 
 async def expand_queries(
-    llm2: Optional[Callable[[str], str]],
+    llm2: Optional[LLMCallable],
     brief: str,
     queries: list[str],
     max_variants: int,
@@ -771,7 +914,7 @@ GAP_QUERIES_PROMPT = (
 
 
 async def queries_for_gaps(
-    llm2: Optional[Callable[[str], str]],
+    llm2: Optional[LLMCallable],
     brief: str,
     missing: list[str],
     max_queries: int = 3,
@@ -849,7 +992,7 @@ CHINESE_QUERY_PROMPT = (
 
 
 async def chinese_keywords(
-    llm2: Optional[Callable[[str], str]],
+    llm2: Optional[LLMCallable],
     brief: str,
     queries: list[str],
     max_queries: int = 3,

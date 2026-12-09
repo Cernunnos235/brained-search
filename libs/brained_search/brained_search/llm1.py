@@ -25,9 +25,10 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Callable, Optional
+from typing import Optional
 
 from .categories import SEARCH_CATEGORIES, WebQuery
+from .config import LLMCallable
 from .llm2 import call_llm, today_iso
 from .models import Claim, Contradiction, Passage
 
@@ -185,18 +186,23 @@ def build_passages_block(passages: list[Passage]) -> str:
     par ``<web_source … plugin="nom">`` — jamais par ``<rag_source>``, qui
     désignerait à tort un document interne — et son texte complet est conservé
     pour la vérification des citations. Ses attributs sont échappés
-    (``html.escape(quote=True)``) parce qu'ils viennent d'un tiers.
+    (``html.escape(quote=True)``) parce qu'ils viennent d'un tiers. Une
+    ``date`` de publication connue du plugin y est rendue (même indice de
+    fraîcheur que le Web, les mêmes consignes de datation s'appliquent) ;
+    absente, elle ne figure pas et le prompt demande de ne pas présumer de la
+    fraîcheur.
     """
     blocks = []
     for p in passages:
         if p.kind == "plugin":
             plugin = (p.metadata or {}).get("plugin")
             plugin_attr = f' plugin="{_xml_attr(plugin)}"' if plugin else ""
+            date_attr = f' date="{_xml_attr(p.date)}"' if p.date else ""
             url = p.url or p.source
             blocks.append(
                 f'<web_source id="{_xml_attr(p.id)}"'
                 f' url="{_xml_attr(url)}"'
-                f' title="{_xml_attr(p.title)}"{plugin_attr}>\n'
+                f' title="{_xml_attr(p.title)}"{date_attr}{plugin_attr}>\n'
                 f"{p.text}\n</web_source>"
             )
         elif p.kind == "web":
@@ -218,7 +224,7 @@ def build_passages_block(passages: list[Passage]) -> str:
 
 
 async def synthesize(
-    llm1: Callable[[str], str],
+    llm1: LLMCallable,
     brief: str,
     passages: list[Passage],
     *,

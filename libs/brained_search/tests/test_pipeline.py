@@ -180,8 +180,8 @@ class PresetAndToggleTests(unittest.TestCase):
 
     def test_profile_deadlines(self):
         self.assertEqual(bs_config.PROFILES["fast"]["deadline_s"], 29.0)
-        self.assertEqual(bs_config.PROFILES["balanced"]["deadline_s"], 75.0)
-        self.assertEqual(bs_config.PROFILES["extended"]["deadline_s"], 135.0)
+        self.assertEqual(bs_config.PROFILES["balanced"]["deadline_s"], 87.0)
+        self.assertEqual(bs_config.PROFILES["extended"]["deadline_s"], 159.0)
 
     def test_profiles_mirror_the_mcp_tools(self):
         """Chaque profil porte le nom et les valeurs de l'outil équivalent."""
@@ -200,13 +200,13 @@ class PresetAndToggleTests(unittest.TestCase):
         self.assertEqual(bs_config.resolve_profile("long"), "extended")
         self.assertEqual(
             bs_config.BrainedSearchConfig().profile_settings("deep")["deadline_s"],
-            135.0,
+            159.0,
         )
         self.assertFalse(bs_config.profile_synthesizes("fast_search"))
         self.assertTrue(bs_config.profile_synthesizes("brained_search"))
         self.assertEqual(bs_config.profile_max_keyword_sets("fast_search"), 3)
         self.assertEqual(bs_config.profile_max_keyword_sets("brained_search"), 3)
-        self.assertEqual(bs_config.profile_max_keyword_sets("deep_brained_search"), 5)
+        self.assertEqual(bs_config.profile_max_keyword_sets("deep_brained_search"), 4)
 
     def test_fast_profile_limits(self):
         fast = bs_config.PROFILES["fast"]
@@ -647,6 +647,129 @@ class LLM2Tests(unittest.TestCase):
         )
         self.assertEqual(len(selection.selected), 2)
         self.assertTrue(selection.used_fallback)
+
+    def test_llm2_size_sets_the_candidate_pool(self):
+        """``little`` envoie 4 × k candidats à sel_LLM, ``medium`` 7 × k.
+
+        Le quota rendu ne change pas : seule la taille du vivier classé bouge,
+        et une taille absente ou inconnue retombe sur ``little``.
+        """
+        hits = [
+            SearchHit(
+                title=f"T{i}",
+                url=f"https://d{i}.example/{i}",
+                snippet="rag hybride",
+                engine="bing",
+            )
+            for i in range(20)
+        ]
+
+        def candidates(size) -> int:
+            seen: list[str] = []
+
+            def llm2(prompt: str) -> str:
+                seen.append(prompt)
+                return json.dumps(
+                    {"selected": [{"url": "https://d0.example/0"}], "rejected": []}
+                )
+
+            asyncio.run(
+                select_urls(
+                    llm2,
+                    "rag hybride",
+                    hits,
+                    2,
+                    llm2_timeout_s=2,
+                    llm2_size=size,
+                )
+            )
+            return seen[0].count("- url: ")
+
+        self.assertEqual(candidates("little"), 8)
+        self.assertEqual(candidates("medium"), 14)
+        self.assertEqual(candidates(None), 8)
+        self.assertEqual(candidates("inconnue"), 8)
+
+    def test_system_prompt_is_prepended_to_the_preselection_prompt(self):
+        """Le preset ajoute ses instructions devant le prompt, sans le remplacer."""
+        seen: list[str] = []
+
+        def llm2(prompt: str) -> str:
+            seen.append(prompt)
+            return json.dumps({"selected": [], "rejected": []})
+
+        asyncio.run(
+            select_urls(
+                llm2,
+                "rag hybride",
+                _hits(),
+                2,
+                llm2_timeout_s=2,
+                system_prompt="Réponds uniquement par le JSON demandé.",
+            )
+        )
+
+        self.assertTrue(seen[0].startswith("Réponds uniquement par le JSON demandé."))
+        # le contrat de sortie reste entier : c'est un ajout, pas un remplacement
+        self.assertIn("You are a web source preselection assistant", seen[0])
+        self.assertIn('"selected"', seen[0])
+
+    def test_max_input_tokens_drops_the_last_candidates_only(self):
+        """Plafond d'entrée : les derniers candidats partent, les consignes restent."""
+        hits = [
+            SearchHit(
+                title=f"T{i}",
+                url=f"https://d{i}.example/{i}",
+                snippet="rag hybride",
+                engine="bing",
+            )
+            for i in range(20)
+        ]
+        seen: list[str] = []
+
+        def llm2(prompt: str) -> str:
+            seen.append(prompt)
+            return json.dumps({"selected": [], "rejected": []})
+
+        asyncio.run(
+            select_urls(
+                llm2,
+                "rag hybride",
+                hits,
+                2,
+                llm2_timeout_s=2,
+                max_input_tokens=700,
+            )
+        )
+
+        prompt = seen[0]
+        self.assertLess(prompt.count("- url: "), 8)
+        self.assertGreaterEqual(prompt.count("- url: "), 1)
+        # les consignes et le schéma JSON ne sont jamais coupés
+        self.assertIn("Select at most", prompt)
+        self.assertIn('"selected"', prompt)
+        self.assertIn("https://d0.example/0", prompt)
+
+    def test_no_cap_keeps_the_whole_candidate_pool(self):
+        """``max_input_tokens=0`` : comportement inchangé, tout le vivier part."""
+        seen: list[str] = []
+
+        def llm2(prompt: str) -> str:
+            seen.append(prompt)
+            return json.dumps({"selected": [], "rejected": []})
+
+        asyncio.run(
+            select_urls(
+                llm2,
+                "rag hybride",
+                _hits(),
+                2,
+                llm2_timeout_s=2,
+                max_input_tokens=0,
+            )
+        )
+
+        self.assertEqual(seen[0].count("- url: "), len(_hits()))
 
     def test_rule_based_select_counts_www_and_bare_domain_together(self):
         """Régression : domain_count utilisait « www.alpha » alors que le filtre

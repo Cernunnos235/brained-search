@@ -21,7 +21,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 import threading
 import time
 from pathlib import Path
@@ -35,10 +34,21 @@ from brained_search.provider_labels import strip_provider_prefix
 from brained_search.providers.searxng import SearXNGProvider
 from brained_search.rag import RAGHit
 from brained_search.search_plugins import (
+    ALLOWLIST_ENV,
+    ROOT_ENV,
+    SETTINGS_FILE_NAME,
+    apply_settings_to_environment,
+    default_plugin_specs,
     describe_plugins,
+    environment_source,
+    load_settings,
     parse_plugin_specs,
+    plugins_root,
+    save_settings,
+    set_environment_value,
     set_plugin_config,
     set_plugin_enabled,
+    settings_path,
     validate_plugin_specs,
 )
 from theflow.settings import settings as flowsettings
@@ -103,20 +113,25 @@ FALLBACK_MODELS = {
 FALLBACK_PROVIDERS = ("openrouter", "llmgateway", "ollama", "openai")
 
 
-def _cascade(chain: list[tuple[str, object]]):
+def _cascade(chain: list[tuple[str, object]], generation: Optional[dict] = None):
     """Cascade des modèles de ``chain``, essayés dans l'ordre, ou None.
 
     Chaque tentative est plafonnée par ``BRAINED_LLM_ATTEMPT_TIMEOUT_S`` (15 s) :
     un modèle lent ne consomme pas la part des suivants. L'enveloppe de l'appel,
     elle, s'allonge d'un pas par repli disponible — c'est l'orchestrateur qui la
     calcule (``_llm_budget``), la cascade lui annonçant son nombre de tentatives.
+
+    ``generation`` (preset de sel_LLM : niveau de raisonnement, plafond de
+    sortie) est passé **à chaque** modèle de la chaîne : un repli doit recevoir
+    les mêmes réglages que le modèle demandé, sinon le repli répondait avec
+    d'autres paramètres que ceux du preset.
     """
     if not chain:
         return None
 
     def _step(llm):
         def _call(prompt: str) -> str:
-            return llm(prompt).text
+            return llm(prompt, **(generation or {})).text
 
         return _call
 
@@ -214,7 +229,12 @@ def _resolve_pool_llm(name: Optional[str]):
     return None
 
 
-def _llm_callable(name: Optional[str] = None, role: str = "llm1", fallbacks=None):
+def _llm_callable(
+    name: Optional[str] = None,
+    role: str = "llm1",
+    fallbacks=None,
+    sel=None,
+):
     """Wrappe un LLM ktem en **cascade asynchrone** ``prompt: str -> str``.
 
     Le retour est une :class:`~brained_search.cascade.LLMCascade` : elle essaie
@@ -230,9 +250,14 @@ def _llm_callable(name: Optional[str] = None, role: str = "llm1", fallbacks=None
     fournisseur (404 « model unavailable ») ou saturé (429) reste dans le pool,
     et sans ce dernier étage la synthèse rendait une réponse vide alors que des
     modèles valides étaient configurés. Les doublons de modèle sont écartés.
+
+    ``sel`` porte les réglages d'appel du preset sel_LLM (niveau de
+    raisonnement, plafond de tokens de sortie) : ils sont passés à chaque appel,
+    donc aussi aux replis. Vides, rien n'est ajouté à l'appel du modèle.
     """
     from ktem.llms.manager import llms
 
+    generation = sel.generation_kwargs() if sel is not None else None
     chain: list[tuple[str, object]] = []
     seen_models: set[str] = set()
 
@@ -285,7 +310,9 @@ def _llm_callable(name: Optional[str] = None, role: str = "llm1", fallbacks=None
 
     if len(chain) > 1:
         logger.info("chaîne %s : %s", role, " -> ".join(label for label, _ in chain))
-    return _cascade(chain)
+    elif generation:
+        logger.info("chaîne %s : %s %s", role, chain[0][0], generation)
+    return _cascade(chain, generation)
 
 
 class KtemRAGBackend:
@@ -553,6 +580,11 @@ def _tool_of(name) -> Optional[str]:
     return PROFILE_TOOLS.get(key)
 
 
+def profile_settings_path():
+    """Chemin du fichier de réglages des outils (``<données>/profiles.json``)."""
+    return _profile_settings_path()
+
+
 def load_profile_settings() -> dict:
     """Réglages des outils persistés (``profiles.json``), avec repli vide.
 
@@ -659,6 +691,18 @@ def default_profile_tool() -> str:
     return load_profile_settings()["default"] or "brained_search"
 
 
+def trace_journal_path() -> Path:
+    """Journal des recherches : ``saves/optimization/search_traces.jsonl``.
+
+    Il vit à côté des runs d'optimisation, pour qu'un run et les recherches de
+    sa période se lisent au même endroit. Il ne contient que des compteurs :
+    jamais un brief, un extrait de page ni une réponse.
+    """
+    from . import saves
+
+    return saves.kind_dir("optimization") / "search_traces.jsonl"
+
+
 def build_orchestrator(app, user_id) -> UnifiedSearchOrchestrator:
     """Construit l'orchestrateur pour un utilisateur donné de l'app ktem.
 
@@ -701,6 +745,14 @@ def build_orchestrator(app, user_id) -> UnifiedSearchOrchestrator:
         rag_backend=KtemRAGBackend(app, user_id),
         reranker=_make_reranker(),
         reranker_resolver=_make_reranker,
+        # Journal des recherches : c'est la mesure que lit l'agent
+        # d'optimisation (outils `recent_searches` et `search_metrics`). Sans
+        # lui, aucune distribution n'existe et un « gain » ne se prouve pas.
+        trace_journal_path=str(trace_journal_path()),
+        trace_journal_max_records=400,
+        # Empreinte non secrète de la configuration : deux runs comparables
+        # portent la même ; comparer deux empreintes différentes est invalide.
+        config_fingerprint=configuration_fingerprint(),
     )
     return UnifiedSearchOrchestrator(config)
 
@@ -720,38 +772,36 @@ def build_orchestrator(app, user_id) -> UnifiedSearchOrchestrator:
 # PASSWORD, CREDENTIAL ou AUTH écartées) et n'est jamais journalisée en entier.
 # Seul ``os.environ`` est lu : le fichier ``.env`` ne l'est pas ici.
 
-PIPELINE_PLUGINS_ENV = "BRAINED_PIPELINE_PLUGINS"
-PIPELINE_PLUGINS_DIR_ENV = "BRAINED_PIPELINE_PLUGINS_DIR"
+# Noms des réglages : ils viennent du module partagé qui lit le fichier, pour
+# qu'une seule définition serve à l'application et au serveur MCP autonome.
+PIPELINE_PLUGINS_ENV = ALLOWLIST_ENV
+PIPELINE_PLUGINS_DIR_ENV = ROOT_ENV
 PIPELINE_MANIFEST_FIELDS = ("name", "active_version", "entry_point")
-# Fichier de persistance des réglages de plugins, sous ``KH_APP_DATA_DIR``.
-PIPELINE_PLUGINS_FILE = "pipeline_plugins.json"
-# Note affichée par l'interface : la limite du MCP autonome est assumée, pas
-# cachée (voir ``apply_plugin_settings``).
+# Fichier de persistance des réglages de plugins, sous ``<racine>/saves``.
+PIPELINE_PLUGINS_FILE = SETTINGS_FILE_NAME
+# Note affichée par l'interface : ce qui reste propre au serveur autonome est
+# assumé, pas caché (voir ``apply_plugin_settings``).
 MCP_STANDALONE_NOTE = (
     "Les réglages s'appliquent au processus courant : l'onglet Unified search "
     "et le serveur MCP hébergé relisent les plugins à chaque recherche, donc "
     "l'effet est immédiat. Un serveur MCP autonome tourne dans un autre "
-    "processus avec son propre environnement : il ne voit ces réglages qu'en "
-    "définissant BRAINED_PIPELINE_PLUGINS et BRAINED_PIPELINE_PLUGINS_DIR à son "
-    "lancement (le fichier pipeline_plugins.json n'est pas relu par un autre "
-    "processus)."
+    f"processus et lit le même fichier {SETTINGS_FILE_NAME} à son démarrage : "
+    "sa liste d'outils est figée à la construction, il faut donc le relancer "
+    "pour la voir changer. Une variable BRAINED_PIPELINE_PLUGINS (ou "
+    "BRAINED_PIPELINE_PLUGINS_DIR) posée à son lancement reste prioritaire : "
+    "c'est la surcharge de déploiement."
 )
-# Racine par défaut du chargeur de plugins pipeline, reprise ici pour que les
-# manifestes comptent même sans BRAINED_PIPELINE_PLUGINS_DIR. Ce nom est lu
-# dans la documentation du chargeur ; aucun module de plugin n'est importé.
-_DEFAULT_PIPELINE_PLUGINS_DIR = "brained_plugins"
 _SECRET_ENV_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "AUTH")
 
 
-def _plugin_names(raw: str) -> list[str]:
-    """Liste ordonnée des plugins d'une valeur ``BRAINED_PIPELINE_PLUGINS``."""
-    return [item for item in re.split(r"[,;\s]+", raw or "") if item]
-
-
 def _plugins_root(raw_dir: str) -> Path:
-    """Racine des plugins effective : ``~`` étendu, relative au CWD."""
-    root = Path(raw_dir or _DEFAULT_PIPELINE_PLUGINS_DIR).expanduser()
-    return root if root.is_absolute() else Path.cwd() / root
+    """Racine des plugins effective, résolue par le chargeur.
+
+    Délègue à ``search_plugins.plugins_root`` : la même règle sert donc à
+    l'empreinte et au chargement — ``~`` étendu, chemin relatif au CWD, et
+    ``<racine>/saves/plugins`` quand rien n'est précisé.
+    """
+    return plugins_root(raw_dir)
 
 
 def _plugin_descriptor(root: Path, name: str) -> dict:
@@ -813,15 +863,16 @@ def _pipeline_plugins_snapshot() -> dict:
     contenu de fichier n'y entre : uniquement des hachages.
     """
     raw_dir = os.environ.get(PIPELINE_PLUGINS_DIR_ENV, "")
-    names = _plugin_names(os.environ.get(PIPELINE_PLUGINS_ENV, ""))
+    # allowlist effective (défauts compris) : un plugin intégré qui change
+    # compte pour l'empreinte exactement comme un plugin de la racine
+    names = default_plugin_specs()
     root = _plugins_root(raw_dir)
     described = {entry.get("name"): entry for entry in describe_plugins(root)}
     entries: list[dict] = []
     for name in names:
         entry = described.get(name)
         if entry is None:
-            # Entrée ``module:Classe`` ou dossier non installé : rien à lire,
-            # mais un manifeste présent reste couvert.
+            # Dossier non installé : rien à lire ; manifeste présent reste couvert.
             entries.append({"name": name, "descriptor": _plugin_descriptor(root, name)})
             continue
         base = root / name
@@ -867,134 +918,60 @@ def _pipeline_plugins_snapshot() -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Réglages des plugins de pipeline : persistance, état, application
+# Réglages des plugins de pipeline : état, application, gestes d'administration
 # ---------------------------------------------------------------------------
 #
 # L'allowlist et la racine vivaient uniquement dans l'environnement : les
-# changer exigeait de redémarrer le processus. Elles sont désormais
-# persistées dans ``<KH_APP_DATA_DIR>/pipeline_plugins.json`` **et** posées
-# dans ``os.environ``, ce qui suffit à un effet immédiat : le chargeur relit la
-# variable à chaque recherche et le cache d'orchestrateurs est vidé.
+# changer exigeait de redémarrer le processus. Elles sont persistées dans
+# ``pipeline_plugins.json`` **et** posées dans ``os.environ``, ce qui suffit à
+# un effet immédiat : le chargeur relit la variable à chaque recherche et le
+# cache d'orchestrateurs est vidé.
+#
+# Ce fichier est la **source de vérité unique** : le chemin, la lecture,
+# l'écriture atomique et la précédence « fichier < environnement » vivent dans
+# ``brained_search.search_plugins.settings``, que le serveur MCP autonome
+# appelle aussi. Il ne reste ici que ce qui est propre à l'application : l'état
+# affichable, les gestes d'administration et le vidage du cache.
 #
 # Priorité documentée : une variable **déjà définie** (au lancement, par un
-# test, par un opérateur) l'emporte sur le fichier. Le mécanisme est explicite :
-# ``_APPLIED_PLUGIN_ENV`` retient ce que nous avons posé ; une variable dont la
-# valeur courante diffère de la nôtre a été posée par quelqu'un d'autre et
-# n'est jamais écrasée. Une variable que nous avons posée est, elle, mise à
-# jour avec le fichier.
-
-#: Valeurs d'environnement posées par ce module (clé -> valeur appliquée).
-_APPLIED_PLUGIN_ENV: dict[str, str] = {}
+# test, par un opérateur) l'emporte sur le fichier — c'est la surcharge de
+# déploiement. ``_APPLIED_PLUGIN_ENV`` retient ce que nous avons posé ; une
+# variable dont la valeur courante diffère de la nôtre a été posée par
+# quelqu'un d'autre et n'est jamais écrasée.
 
 #: Sources possibles d'une valeur effective.
 _PLUGIN_SETTING_SOURCES = ("fichier", "environnement", "absent")
 
 
+def _app_data_dir() -> Path:
+    """Dossier de données de l'application (``KH_APP_DATA_DIR`` résolu)."""
+    return Path(str(getattr(flowsettings, "KH_APP_DATA_DIR", "ktem_app_data")))
+
+
 def _pipeline_plugins_path() -> Path:
-    """Chemin du fichier de persistance (sous ``KH_APP_DATA_DIR``)."""
-    app_data = getattr(flowsettings, "KH_APP_DATA_DIR", "ktem_app_data")
-    return Path(app_data) / PIPELINE_PLUGINS_FILE
-
-
-def _pipeline_env_has_priority(key: str) -> bool:
-    """Vrai si ``key`` a été posée hors de ce module (donc prioritaire)."""
-    current = os.environ.get(key)
-    if current is None:
-        return False
-    return _APPLIED_PLUGIN_ENV.get(key) != current
-
-
-def _set_pipeline_env(key: str, value: str) -> None:
-    """Pose une variable et retient que c'est **nous** qui l'avons posée."""
-    os.environ[key] = value
-    _APPLIED_PLUGIN_ENV[key] = value
-
-
-def _pipeline_env_source(key: str) -> str:
-    """Source de la valeur effective : fichier, environnement ou absente."""
-    if os.environ.get(key) is None:
-        return "absent"
-    return (
-        "fichier"
-        if _APPLIED_PLUGIN_ENV.get(key) == os.environ.get(key)
-        else "environnement"
-    )
+    """Chemin du fichier de persistance (sous ``<racine>/saves``)."""
+    return settings_path(_app_data_dir())
 
 
 def load_pipeline_plugin_settings() -> dict:
     """Lit ``pipeline_plugins.json`` ; ne lève jamais.
 
     Retourne ``{"plugins": list | None, "directory": str | None,
-    "errors": [...], "persisted": bool}``. ``plugins=None`` (fichier absent ou
-    clé absente) signifie « rien de persisté » — à distinguer d'une liste
-    **vide**, qui veut dire « aucune autorisation » et s'applique comme telle.
-    Les entrées sont validées par le chargeur
-    (:func:`brained_search.search_plugins.validate_plugin_specs`) : une entrée
-    invalide est écartée et sa raison conservée dans ``errors``.
+    "errors": [...], "persisted": bool, "path": str}``. ``plugins=None``
+    (fichier absent ou clé absente) signifie « rien de persisté » — à
+    distinguer d'une liste **vide**, qui veut dire « aucune autorisation » et
+    s'applique comme telle. Le parsing, la validation des entrées et les
+    bornes sont ceux de :mod:`brained_search.search_plugins.settings`, partagés
+    avec le serveur MCP autonome.
     """
-    settings: dict = {
-        "plugins": None,
-        "directory": None,
-        "errors": [],
-        "persisted": False,
-    }
-    path = _pipeline_plugins_path()
-    if not path.is_file():
-        return settings
-    settings["persisted"] = True
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        settings["errors"].append(
-            f"{PIPELINE_PLUGINS_FILE} illisible ({type(exc).__name__})"
-        )
-        return settings
-    if not isinstance(data, dict):
-        settings["errors"].append(f"{PIPELINE_PLUGINS_FILE} : objet JSON attendu")
-        return settings
-    if "plugins" in data:
-        raw = data.get("plugins")
-        if isinstance(raw, str):
-            candidates = parse_plugin_specs(raw)
-        elif isinstance(raw, (list, tuple)):
-            candidates = parse_plugin_specs([str(item) for item in raw])
-        else:
-            settings["errors"].append(
-                f"{PIPELINE_PLUGINS_FILE} : « plugins » doit être une liste"
-            )
-            candidates = []
-        valid, errors = validate_plugin_specs(candidates)
-        settings["plugins"] = valid
-        settings["errors"].extend(errors)
-    directory = data.get("directory")
-    if directory not in (None, ""):
-        text = str(directory).strip()
-        if "\x00" in text:
-            settings["errors"].append(
-                f"{PIPELINE_PLUGINS_FILE} : « directory » invalide"
-            )
-        else:
-            settings["directory"] = text
-    return settings
+    return load_settings(_app_data_dir())
 
 
 def _save_pipeline_plugin_settings(
     plugins: Optional[list[str]], directory: Optional[str]
 ) -> Path:
     """Écrit le fichier de persistance de façon atomique ; retourne son chemin."""
-    path = _pipeline_plugins_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload: dict = {}
-    if plugins is not None:
-        payload["plugins"] = list(plugins)
-    if directory:
-        payload["directory"] = directory
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    os.replace(temporary, path)
-    return path
+    return save_settings(plugins, directory, _app_data_dir())
 
 
 def apply_saved_pipeline_plugins() -> dict:
@@ -1003,32 +980,10 @@ def apply_saved_pipeline_plugins() -> dict:
     Appelée au démarrage du pont (à l'import du module) et avant chaque
     lecture d'état. Une variable **déjà définie** par le lanceur, un test ou un
     opérateur n'est jamais écrasée : elle est signalée dans ``skipped``. Les
-    valeurs que ce module a lui-même posées suivent le fichier. Retourne
-    ``{"applied": [...], "skipped": [...], "errors": [...], "persisted": bool}``.
+    valeurs que le fichier a posées suivent le fichier. Retourne ``{"applied",
+    "skipped", "errors", "persisted"}``.
     """
-    settings = load_pipeline_plugin_settings()
-    applied: list[str] = []
-    skipped: list[str] = []
-    if settings["plugins"] is not None:
-        key = PIPELINE_PLUGINS_ENV
-        if _pipeline_env_has_priority(key):
-            skipped.append(key)
-        else:
-            _set_pipeline_env(key, ",".join(settings["plugins"]))
-            applied.append(key)
-    if settings["directory"]:
-        key = PIPELINE_PLUGINS_DIR_ENV
-        if _pipeline_env_has_priority(key):
-            skipped.append(key)
-        else:
-            _set_pipeline_env(key, settings["directory"])
-            applied.append(key)
-    return {
-        "applied": applied,
-        "skipped": skipped,
-        "errors": list(settings["errors"]),
-        "persisted": settings["persisted"],
-    }
+    return apply_settings_to_environment(_app_data_dir())
 
 
 def set_pipeline_plugin_allowlist(names) -> dict:
@@ -1036,7 +991,7 @@ def set_pipeline_plugin_allowlist(names) -> dict:
 
     ``names`` accepte une liste (ou une chaîne séparée par des virgules). Les
     entrées sont validées comme celles du chargeur
-    (``^[a-z0-9_]+$`` non réservé, ou ``module:Classe``) ; une entrée invalide
+    (``^[a-z0-9_]+$`` non réservé) ; une entrée invalide
     fait lever ``ValueError`` **sans rien écrire**. Persiste le fichier, pose
     ``BRAINED_PIPELINE_PLUGINS`` et vide le cache d'orchestrateurs. Retourne
     ``{"plugins", "path", "message"}``.
@@ -1052,7 +1007,7 @@ def set_pipeline_plugin_allowlist(names) -> dict:
         raise ValueError("; ".join(errors))
     settings = load_pipeline_plugin_settings()
     path = _save_pipeline_plugin_settings(valid, settings["directory"])
-    _set_pipeline_env(PIPELINE_PLUGINS_ENV, ",".join(valid))
+    set_environment_value(ALLOWLIST_ENV, ",".join(valid))
     clear_orchestrators()
     return {
         "plugins": valid,
@@ -1084,7 +1039,7 @@ def set_pipeline_plugins_root(path) -> dict:
     directory = str(root)
     settings = load_pipeline_plugin_settings()
     saved = _save_pipeline_plugin_settings(settings["plugins"], directory)
-    _set_pipeline_env(PIPELINE_PLUGINS_DIR_ENV, directory)
+    set_environment_value(ROOT_ENV, directory)
     clear_orchestrators()
     return {
         "root": directory,
@@ -1125,7 +1080,10 @@ def plugin_dashboard_state(root=None) -> dict:
     """
     apply_result = apply_saved_pipeline_plugins()
     raw_dir = os.environ.get(PIPELINE_PLUGINS_DIR_ENV, "")
-    names = _plugin_names(os.environ.get(PIPELINE_PLUGINS_ENV, ""))
+    # allowlist effective : la variable si elle est présente (même vide), sinon
+    # les plugins intégrés — l'affiche ce qui tourne réellement, et un
+    # enregistrement de l'interface reconduit les défauts au lieu de les écraser
+    names = default_plugin_specs()
     root_path = _plugins_root(raw_dir)
     preview = bool(root not in (None, ""))
     if preview:
@@ -1170,8 +1128,8 @@ def plugin_dashboard_state(root=None) -> dict:
         "plugins": plugins,
         "errors": errors,
         "sources": {
-            "allowlist": _pipeline_env_source(PIPELINE_PLUGINS_ENV),
-            "root": _pipeline_env_source(PIPELINE_PLUGINS_DIR_ENV),
+            "allowlist": environment_source(ALLOWLIST_ENV),
+            "root": environment_source(ROOT_ENV),
         },
         "persisted": settings["persisted"],
         "persisted_path": str(_pipeline_plugins_path()),
@@ -1287,7 +1245,7 @@ def configuration_fingerprint() -> str:
     Composition (JSON canonique, clés triées) :
 
     - ``BRAINED_PIPELINE_PLUGINS`` (liste ordonnée), ``BRAINED_PIPELINE_PLUGINS_DIR``
-      (ou sa racine par défaut ``brained_plugins``) et, pour chaque plugin de
+      (ou sa racine par défaut ``saves/plugins``) et, pour chaque plugin de
       la liste, les champs du manifeste (``name``, ``active_version``,
       ``entry_point``), ceux qui pilotent le pipeline (``target``, ``uses``,
       ``profiles``, ``local``, ``enabled``, ``version``, ``versions``) et le

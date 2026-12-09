@@ -11,14 +11,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from brained_search.config import BrainedSearchConfig
 from brained_search.mcp_local import ToolSpec
 from brained_search.mcp_server import create_server
 from brained_search.models import Claim, Passage, SearchResult, Trace
 from ktem.brained_search_tools import ChatToolbox
 from ktem.reasoning import brained_agents as ba
+from ktem.utils import plugins as plugins_api
 
 from kotaemon.base import LLMInterface, ToolMessage
 
@@ -131,7 +134,7 @@ class FakeServer:
 class ScriptedLLM:
     """Modèle scripté : chaque tour est un dict ``tools``/``text``."""
 
-    def __init__(self, turns: list[dict]) -> None:
+    def __init__(self, turns: list[dict | Exception]) -> None:
         self.turns = list(turns)
         self.calls: list[dict] = []
 
@@ -161,7 +164,13 @@ def install(
 ) -> ChatToolbox:
     """Branche le faux serveur et le modèle scripté sur les agents."""
     toolbox = ChatToolbox(server=server, specs=specs)
-    monkeypatch.setattr(ba, "build_toolbox", lambda app, user_id: toolbox)
+    monkeypatch.setattr(
+        ba,
+        "build_toolbox",
+        lambda app, user_id, local=(): ChatToolbox(
+            server=server, specs=specs, local=tuple(local)
+        ),
+    )
     monkeypatch.setattr(ba.llms, "get", lambda name, default=None: llm)
     return toolbox
 
@@ -449,10 +458,16 @@ def test_each_agent_is_selectable_and_unique():
         ba.AgentRapidePipeline,
         ba.AgentRechercheProfondePipeline,
         ba.AgentOptimisationPipeline,
+        ba.AgentPluginPipeline,
     )
     ids = [cls.get_info()["id"] for cls in classes]
-    assert ids == ["agent_rapide", "agent_recherche_profonde", "agent_optimisation"]
-    assert len(set(ids)) == 3
+    assert ids == [
+        "agent_rapide",
+        "agent_recherche_profonde",
+        "agent_optimisation",
+        "agent_plugin",
+    ]
+    assert len(set(ids)) == 4
     for cls in classes:
         info = cls.get_info()
         assert info["name"] and info["description"]
@@ -471,3 +486,400 @@ def test_search_agents_name_their_preferred_tool():
     assert "fast_search" in fast._system_prompt()
     assert "deep_brained_search" in deep._system_prompt()
     assert "settings" in fast._system_prompt()
+
+
+# ---------------------------------------------------------------------------
+# Runs sauvegardés (agent d'optimisation) et brouillons (agent plugin)
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def saves_directory(tmp_path, monkeypatch):
+    """Dossier des sauvegardes isolé, comme le fait ``BRAINED_SAVES_DIR``."""
+    from theflow.settings import settings as flowsettings
+
+    directory = tmp_path / "saves"
+    monkeypatch.setattr(flowsettings, "BRAINED_SAVES_DIR", str(directory))
+    monkeypatch.setattr(flowsettings, "KH_APP_DATA_DIR", str(tmp_path / "app_data"))
+    return directory
+
+
+def test_a_run_goes_round_the_whole_cycle(saves_directory):
+    ba.save_run("run-1", {"objective": "mesurer", "metrics": {"mrr": 0.4}})
+    ba.save_run("run-2", {"objective": "mesurer", "metrics": {"mrr": 0.5}})
+
+    rows = ba.list_runs()
+    assert [row["name"] for row in rows] == ["run-2", "run-1"]
+    assert (saves_directory / "optimization" / "run-1.json").is_file()
+
+    loaded = ba.load_run("run-1")
+    assert loaded["kind"] == "optimization"
+    assert loaded["payload"]["metrics"] == {"mrr": 0.4}
+
+    diff = ba.compare_runs("run-1", "run-2")
+    assert diff["a"] == "run-1" and diff["b"] == "run-2"
+    assert diff["changed"] == {"metrics.mrr": {"a": 0.4, "b": 0.5}}
+    assert "moins" not in diff["summary_md"]
+    assert diff["summary_md"]
+
+    # la suppression exige le nom répété : un nom qui ne correspond pas ne
+    # supprime rien
+    with pytest.raises(Exception, match="non confirmée"):
+        ba.delete_run("run-2")
+    assert [row["name"] for row in ba.list_runs()] == ["run-2", "run-1"]
+
+    removed = ba.delete_run("run-2", confirm_name="run-2")
+    assert removed["deleted"] == "run-2"
+    # le fichier est déplacé, pas effacé : la suppression est réversible
+    assert Path(removed["trash"]).is_file()
+    assert Path(removed["trash"]).parent.name == "deleted"
+    assert "restore" in removed
+    assert [row["name"] for row in ba.list_runs()] == ["run-1"]
+    with pytest.raises(Exception, match="introuvable"):
+        ba.load_run("run-2")
+
+
+def test_a_run_is_never_overwritten_without_a_confirmation(saves_directory):
+    ba.save_run("run-1", {"objective": "premier"})
+
+    with pytest.raises(Exception, match="existe déjà"):
+        ba.save_run("run-1", {"objective": "second"})
+    assert ba.load_run("run-1")["payload"]["objective"] == "premier"
+
+    ba.save_run("run-1", {"objective": "second"}, overwrite=True)
+    assert ba.load_run("run-1")["payload"]["objective"] == "second"
+
+
+def test_the_optimizer_agent_exposes_the_run_tools(saves_directory):
+    pipeline = ba.AgentOptimisationPipeline.get_pipeline(SETTINGS, STATES)
+    tools = {tool.spec.name: tool for tool in pipeline._local_tools()}
+
+    assert set(tools) == {
+        # lecture de l'état réel et des mesures
+        "effective_config",
+        "settings_reference",
+        "recent_searches",
+        "search_metrics",
+        # écriture contrôlée (proposition, application, sauvegardes, rollback)
+        "propose_config_change",
+        "apply_config_change",
+        "list_config_backups",
+        "rollback_config_change",
+        # banc d'essai (cas de référence, exécution bornée, verdict)
+        "benchmark_cases",
+        "add_benchmark_case",
+        "run_benchmark",
+        "list_benchmarks",
+        "compare_benchmarks",
+        # runs enregistrés
+        "save_run",
+        "list_runs",
+        "load_run",
+        "compare_runs",
+        "delete_run",
+    }
+    saved = json.loads(
+        tools["save_run"].handler(
+            {"name": "run-1", "data": {"objective": "mesurer", "api_key": "sk-x"}}
+        )
+    )
+    assert saved["name"] == "run-1"
+    assert "sk-x" not in json.dumps(ba.load_run("run-1"))
+
+    # une erreur d'outil arrive au modèle comme un contenu, pas comme une
+    # exception qui casserait le tour
+    toolbox = ChatToolbox(server=object(), specs=(), local=pipeline._local_tools())
+    result = toolbox.call("load_run", {"name": "absent"})
+    assert result.is_error
+    assert "introuvable" in result.text
+
+
+def test_delete_run_needs_the_name_repeated_and_keeps_the_file(saves_directory):
+    """Supprimer un run exige une confirmation et reste réversible."""
+    pipeline = ba.AgentOptimisationPipeline.get_pipeline(SETTINGS, STATES)
+    toolbox = ChatToolbox(server=object(), specs=(), local=pipeline._local_tools())
+    ba.save_run("run-1", {"objective": "mesurer"})
+
+    refused = toolbox.call("delete_run", {"name": "run-1"})
+    assert refused.is_error
+    assert "confirm_name" in refused.text
+    assert [row["name"] for row in ba.list_runs()] == ["run-1"]
+
+    wrong = toolbox.call("delete_run", {"name": "run-1", "confirm_name": "run-2"})
+    assert wrong.is_error
+    assert [row["name"] for row in ba.list_runs()] == ["run-1"]
+
+    removed = json.loads(
+        toolbox.call("delete_run", {"name": "run-1", "confirm_name": "run-1"}).text
+    )
+    assert removed["deleted"] == "run-1"
+    assert Path(removed["trash"]).is_file(), "le fichier est déplacé, pas effacé"
+    assert ba.list_runs() == []
+
+
+def test_the_optimizer_prompt_documents_the_run_tools():
+    prompt = ba.optimizer_system_prompt()
+
+    for name in (
+        "save_run",
+        "list_runs",
+        "load_run",
+        "compare_runs",
+        "delete_run",
+        "effective_config",
+        "settings_reference",
+        "recent_searches",
+        "search_metrics",
+        "propose_config_change",
+        "apply_config_change",
+        "list_config_backups",
+        "rollback_config_change",
+        "benchmark_cases",
+        "add_benchmark_case",
+        "run_benchmark",
+        "compare_benchmarks",
+    ):
+        assert name in prompt
+    assert "overwrite" in prompt, "la règle anti-écrasement est écrite noir sur blanc"
+    assert "max_provider_calls" in prompt, "le plafond de coût est nommé"
+    assert "confirm_name" in prompt, "la confirmation de suppression est nommée"
+    assert "serveur MCP autonome" in prompt, "l'autre hôte et sa relance sont dits"
+
+
+def test_effective_config_shows_provenance_and_never_a_secret(
+    saves_directory, monkeypatch
+):
+    """La configuration effective porte sa provenance ; aucune clé ne sort."""
+    from ktem import optimizer_kit
+
+    monkeypatch.setenv("LANGSEARCH_API_KEY", "sk-langsearch-secret")
+    monkeypatch.setenv("DECODO_API_KEY", "sk-decodo-secret")
+    (saves_directory.parent / "app_data").mkdir(parents=True, exist_ok=True)
+    (saves_directory.parent / "app_data" / "profiles.json").write_text(
+        json.dumps({"profiles": {"brained_search": {"max_urls": 12}}}),
+        encoding="utf-8",
+    )
+
+    payload = optimizer_kit.effective_config()
+    text = json.dumps(payload, ensure_ascii=False)
+    assert "sk-langsearch-secret" not in text
+    assert "sk-decodo-secret" not in text
+
+    providers = {item["name"]: item for item in payload["providers"]}
+    assert providers["langsearch"]["configured"] is True
+    assert providers["decodo"]["configured"] is True
+    assert providers["anysearch"]["configured"] is False
+
+    balanced = payload["profiles"]["balanced"]
+    # la surcharge du fichier est appliquée **et** annoncée comme telle : une
+    # valeur venue de profiles.json ne se présente jamais comme celle du profil
+    # le fichier a été écrit mais **pas relu** : la valeur effective reste celle
+    # du code, et la valeur en attente est nommée plutôt que présentée comme
+    # appliquée
+    assert balanced["values"]["max_urls"]["value"] == 8
+    assert balanced["values"]["max_urls"]["source"] == "surcharge non appliquée"
+    assert balanced["values"]["max_urls"]["pending"] == 12
+    assert payload["overrides_applied"] == ["balanced"]
+    assert balanced["code_only"]["stage_share"]["search"] == 0.16
+    assert balanced["values"]["max_urls"]["editable"] is True
+
+
+def test_effective_config_says_what_needs_a_restart(saves_directory):
+    """L'agent sait ce qui est immédiat et ce qui exige une relance.
+
+    L'application et le serveur MCP autonome lisent les mêmes fichiers, mais
+    seul le premier relit les réglages à chaud : sans cette distinction, un
+    changement est annoncé actif pour un client externe qui ne le voit pas.
+    """
+    from ktem import optimizer_kit
+
+    deployment = optimizer_kit.effective_config()["deployment"]
+
+    assert "application" in deployment["process"]
+    assert "autonome" in deployment["other_host"]
+    immediate = " ".join(deployment["applies_without_restart"])
+    assert "profiles.json" in immediate
+    assert "plugin" in immediate
+    restart = deployment["restart_required"]
+    assert "environment" in restart and ".env" in restart["environment"]
+    assert "mcp_endpoint" in restart and "standalone_server" in restart
+    assert "pipeline_plugins.json" in " ".join(deployment["shared_files"])
+    assert "relance" in deployment["note"]
+
+
+def test_the_search_journal_feeds_the_optimizer_tools(saves_directory):
+    """Le journal écrit par l'orchestrateur se lit dans les deux outils."""
+    from brained_search.trace_journal import TraceJournal, build_record
+    from ktem import optimizer_kit
+
+    journal = TraceJournal(optimizer_kit.journal_path(), 50)
+    journal.append(
+        build_record(
+            None,
+            profile="balanced",
+            config_fingerprint="abc",
+            provider_calls={"searxng": {"calls": 2, "errors": 0, "duration_s": 1.5}},
+            lang=["fr"],
+        )
+    )
+
+    metrics = optimizer_kit.search_metrics()
+    assert metrics["records"] == 1
+    assert metrics["provider_calls"] == {"searxng": 2}
+    assert metrics["profiles"] == {"balanced": 1}
+
+    latest = optimizer_kit.recent_searches()
+    assert latest["count"] == 1
+    assert latest["searches"][0]["profile"] == "balanced"
+
+
+def test_the_settings_reference_is_generated_from_the_code():
+    """La référence des réglages suit le code : bornes, profils et secrets."""
+    from brained_search import settings_reference as ref
+
+    markdown = ref.render_markdown()
+    for profile in ref.PROFILES:
+        assert f"## Profil `{profile}`" in markdown
+    assert "stage_share" in markdown and "locks" in markdown
+    assert "1 – 50" in markdown, "les bornes viennent de SearchOptions"
+    # un champ secret est nommé mais sa valeur par défaut n'est jamais écrite
+    assert "`anysearch_api_key`" in markdown
+    secrets = {
+        item["name"] for item in ref.request_settings_catalog() if item["secret"]
+    }
+    assert "anysearch_api_key" in secrets
+    assert all(
+        item["default"] == "secret"
+        for item in ref.request_settings_catalog()
+        if item["secret"]
+    )
+
+
+def test_the_plugin_agent_exposes_the_creation_kit_and_never_activates(
+    monkeypatch, tmp_path, saves_directory
+):
+    """Le kit crée et valide ; il n'active, ne supprime et n'importe jamais."""
+    root = tmp_path / "brained_plugins"
+    root.mkdir()
+    monkeypatch.setenv("BRAINED_PIPELINE_PLUGINS_DIR", str(root))
+    monkeypatch.setenv("BRAINED_PIPELINE_PLUGINS", "")
+    pipeline = ba.AgentPluginPipeline.get_pipeline(SETTINGS, STATES)
+
+    tools = {tool.spec.name: tool for tool in pipeline._local_tools()}
+    assert set(tools) == {
+        "list_plugins",
+        "plugin_template",
+        "create_plugin",
+        "create_url_plugin",
+        "read_plugin_file",
+        "write_plugin_file",
+        "validate_plugin",
+        "test_plugin",
+        "snapshot_plugin",
+        "list_plugin_versions",
+    }
+    for forbidden in ("activate", "delete", "import", "allowlist", "enable"):
+        assert not any(forbidden in name for name in tools), forbidden
+
+    created = json.loads(
+        tools["create_plugin"].handler(
+            {
+                "name": "mon_plugin",
+                "target": "output",
+                "uses": "both",
+                "template": "data",
+            }
+        )
+    )
+    assert created["created"]["enabled"] is False
+    assert created["created"]["test_state"] == "never"
+    assert (root / "mon_plugin" / "config.toml").read_text() == "enabled = false\n"
+
+    validation = json.loads(tools["validate_plugin"].handler({"name": "mon_plugin"}))
+    assert validation["ok"] is True, validation["errors"]
+
+    read = json.loads(
+        tools["read_plugin_file"].handler(
+            {"name": "mon_plugin", "filename": "manifest.json"}
+        )
+    )
+    assert json.loads(read["content"])["api_version"] == 1
+
+    # une syntaxe invalide est refusée avant écriture : le fichier reste intact
+    with pytest.raises(Exception):
+        tools["write_plugin_file"].handler(
+            {
+                "name": "mon_plugin",
+                "filename": "plugin.py",
+                "content": "class Plugin(:\n",
+            }
+        )
+    assert "class Plugin(:" not in (root / "mon_plugin" / "plugin.py").read_text()
+
+    # le test exige un jeton venu de l'interface : sans lui, rien n'est exécuté
+    with pytest.raises(Exception, match="authorization"):
+        tools["test_plugin"].handler({"name": "mon_plugin", "brief": "un brief"})
+    with pytest.raises(Exception, match="inconnu"):
+        tools["test_plugin"].handler(
+            {
+                "name": "mon_plugin",
+                "brief": "un brief",
+                "authorization": "0" * 32,
+            }
+        )
+
+    brief = "un brief suffisant pour le contrat"
+    granted = plugins_api.issue_test_authorization(
+        str(root), "mon_plugin", brief, [["test"]], []
+    )
+    report = json.loads(
+        tools["test_plugin"].handler(
+            {
+                "name": "mon_plugin",
+                "brief": brief,
+                "keyword_sets": [["test"]],
+                "authorization": granted["token"],
+            }
+        )
+    )
+    assert report["ok"] is True, report["errors"]
+    assert report["test_state"] == "tested"
+    assert (saves_directory / "plugin_tests.json").is_file()
+
+    # usage unique : le même jeton ne sert pas deux fois
+    with pytest.raises(Exception, match="déjà utilisé"):
+        tools["test_plugin"].handler(
+            {
+                "name": "mon_plugin",
+                "brief": brief,
+                "keyword_sets": [["test"]],
+                "authorization": granted["token"],
+            }
+        )
+
+    # aucune activation n'a eu lieu
+    state = json.loads(tools["list_plugins"].handler({}))
+    entry = next(item for item in state["plugins"] if item["name"] == "mon_plugin")
+    assert entry["enabled"] is False and entry["active"] is False
+
+
+def test_the_plugin_prompt_documents_the_creation_kit():
+    prompt = ba.plugin_agent_system_prompt()
+
+    for name in (
+        "list_plugins",
+        "plugin_template",
+        "create_plugin",
+        "create_url_plugin",
+        "read_plugin_file",
+        "write_plugin_file",
+        "validate_plugin",
+        "test_plugin",
+        "snapshot_plugin",
+    ):
+        assert name in prompt
+    assert "authorization" in prompt, "le test exige un jeton, pas un booléen"
+    assert "confirmed" not in prompt, "un booléen du modèle ne prouve aucun accord"
+    assert "Resources → Plugins" in prompt, "l'activation reste un geste utilisateur"
+    # économie de tours : plan court, lectures groupées, budget inchangé
+    assert "six tours" in prompt
+    assert "filenames" in prompt
+    assert ba.MAX_TOOL_STEPS == 6, "le budget ne bouge pas sans mesure du parcours"

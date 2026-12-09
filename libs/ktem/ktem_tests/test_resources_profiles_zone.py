@@ -82,7 +82,7 @@ def test_save_tool_files_writes_one_file_per_tool_with_settings(tab, tmp_path):
         (tools_dir / "deep_brained_search.json").read_text(encoding="utf-8")
     )
     assert search["data"]["settings"]["max_urls"] == PROFILES["extended"]["max_urls"]
-    assert search["data"]["settings"]["deadline_s"] == 135.0
+    assert search["data"]["settings"]["deadline_s"] == 159.0
 
     # et l'état global des réglages est exporté avec le défaut
     settings_dump = json.loads(

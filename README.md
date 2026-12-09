@@ -101,8 +101,8 @@ brief + keyword sets ──┬─► RAG   (1 query per keyword set, hybrid BM25
 | Profile (tool)        | Max URLs | Passages | Tokens | Deadline | Query variants | Second pass | sum_LLM synthesis | Keyword sets |
 | --------------------- | -------- | -------- | ------ | -------- | -------------- | ----------- | ----------------- | ------------ |
 | `fast_search`         | 4        | 28       | 45 k   | 29 s     | locked 0       | locked off  | no (extracts)     | 3            |
-| `brained_search`      | 8        | 40       | 60 k   | 75 s     | locked 0       | optional    | yes               | 3            |
-| `deep_brained_search` | 15       | 80       | 120 k  | 135 s    | 3              | locked on   | yes               | 5            |
+| `brained_search`      | 8        | 40       | 60 k   | 87 s     | locked 0       | optional    | yes               | 3            |
+| `deep_brained_search` | 15       | 80       | 120 k  | 159 s    | 3              | locked on   | yes               | 5            |
 
 All three profiles cap passages per URL at 7 (per-profile results per query and
 RAG top-k: 25 and 15 for `fast_search`, 20 and 15 for `brained_search`, 30 and
@@ -386,7 +386,7 @@ accepted in existing settings.
 | `BRAINED_MCP_USER`                                                                               | `default`                                                       | User whose read rights apply to MCP calls                                                                                                                                                                                                                                                          |
 | `BRAINED_MCP_HOST`, `BRAINED_MCP_PORT`                                                           | `127.0.0.1`, `8765`                                             | MCP listen address (`0.0.0.0:8765` in Compose)                                                                                                                                                                                                                                                     |
 | `BRAINED_MCP_ENABLED`                                                                            | enabled                                                         | `false` disables the endpoint even with a token                                                                                                                                                                                                                                                    |
-| `BRAINED_MCP_TOOLS`                                                                              | all                                                             | Comma-separated subset of `brained_search,deep_brained_search,fast_search,rag_search,list_collections,settings,get_source`                                                                                                                                                                         |
+| `BRAINED_MCP_TOOLS`                                                                              | all but `rag_search`                                            | Comma-separated subset of `brained_search,deep_brained_search,fast_search,rag_search,list_collections,settings,get_source`                                                                                                                                                                         |
 | `BRAINED_MCP_DEADLINE_S`                                                                         | `29`                                                            | Default budget of `fast_search`; keep it under the client timeout (30 s on mammouth.ai), otherwise the call is cut instead of returning partial results                                                                                                                                            |
 | `BRAINED_MCP_OAUTH_CLIENT_ID`, `BRAINED_MCP_OAUTH_CLIENT_SECRET`                                 | empty                                                           | Pre-registered OAuth2 client for the endpoint's mini authorization server (platforms like Mammouth.ai, "Manual connection"); empty = OAuth off                                                                                                                                                     |
 | `BRAINED_MCP_OAUTH_DCR`                                                                          | `false`                                                         | `true` enables open dynamic client registration ("Automatic connection")                                                                                                                                                                                                                           |
@@ -399,6 +399,9 @@ accepted in existing settings.
 | `BRAINED_VERIFIER_NAME`, `BRAINED_RERANKER_NAME`                                                 | pool defaults                                                   | citation judge / reranker (precise model name, as shown in the GUI)                                                                                                                                                                                                                                |
 | `BRAINED_LLM1_TIMEOUT_S`, `BRAINED_LLM2_TIMEOUT_S`, `BRAINED_VERIFIER_TIMEOUT_S`                 | `60`, `15`, `20`                                                | LLM timeouts (capped by the remaining request deadline)                                                                                                                                                                                                                                            |
 | `BRAINED_LLM_ATTEMPT_TIMEOUT_S`                                                                  | `15`                                                            | Ceiling of **one attempt** of the sum_LLM/sel_LLM cascade (one model), and the step by which a call's envelope grows per available fallback: a slow model no longer consumes the budget of the next ones. Raise it if a synthesis needs more than 15 s on the first model                          |
+| `BRAINED_LLM2_SIZE`                                                                              | `little`                                                        | Preselection model size: `medium` widens the sel_LLM candidate pool and raises every per-provider cap of the `general` plan by half (Brave+DuckDuckGo and Decodo 15 → 23, AnySearch 12 → 18, Keenable 17 → 26, LangSearch 10 → 15)                                                                 |
+| `BRAINED_LLM2_SYSTEM_PROMPT`, `BRAINED_LLM2_REASONING`                                           | empty                                                           | Defaults of a **sel_LLM preset** when the call brings none (MCP server): instructions prepended to the preselection prompt, and the reasoning level sent to the provider (`low`, `medium`, `high`…; empty = nothing sent). In the GUI these come from `saves/sel_LLM/presets.json`                 |
+| `BRAINED_LLM2_MAX_INPUT_TOKENS`, `BRAINED_LLM2_MAX_OUTPUT_TOKENS`                                | `0`                                                             | sel_LLM token caps (0 = no cap): the preselection prompt is brought down to the input cap by dropping the last candidates, and the output cap is sent to the provider with every call                                                                                                              |
 | `BRAINED_PLAN_TIMEOUT_S`                                                                         | `45`                                                            | Budget of the GUI research plan (one sel*LLM call made \_before* the search): its own deadline, not `BRAINED_LLM2_TIMEOUT_S`, which the model often exceeds while writing a full plan                                                                                                              |
 | `BRAINED_CACHE_URL`                                                                              | empty (in-process memory)                                       | `redis://valkey:6379/1` in Docker                                                                                                                                                                                                                                                                  |
 | `BRAINED_SEARCH_CACHE_TTL_S`, `BRAINED_PAGE_CACHE_TTL_S`, `BRAINED_ROBOTS_CACHE_TTL_S`           | `86400`, `3600`, `21600`                                        | Cache lifetimes                                                                                                                                                                                                                                                                                    |
@@ -496,6 +499,16 @@ shared cache.
 
 - brief, keyword sets, sources (RAG and/or web), collections, sum_LLM and sel_LLM,
   and their fallbacks (2 per role: provider + exact model name);
+- _sel_LLM preset_: the menu only picks a name; everything else is set in
+  `saves/sel_LLM/presets.json` (a hand-edited file the application never
+  rewrites; "Reload presets" re-reads it without restarting). A preset carries
+  the **size** of sel_LLM (**little**: 4 × k candidate URLs in the preselection
+  prompt, unchanged `general`-plan caps; **medium**: 7 × k, caps raised by half
+  — k being the scraped URLs plus the reserve), the **system prompt** prepended
+  to the preselection prompt, the **reasoning level** sent to the provider
+  (`low`, `medium`, `high`…, empty = nothing sent) and the **token caps** for
+  input (the last candidates are dropped from the prompt) and output. The
+  little/medium choice is no longer in the GUI: it duplicated the preset;
 - _research plan_: with "Plan the search from the brief (sel_LLM)" checked (the
   default), sel_LLM writes 2 to 4 queries, the search languages, the recency and
   the SearXNG category from the brief, filling only the fields you left empty;
@@ -582,7 +595,9 @@ Notes:
   you need host access.
 - Which tools are exposed, by priority: the selection ticked in
   _Resources → MCP tools_ (persisted in `ktem_app_data/mcp_tools.json`), then
-  `BRAINED_MCP_TOOLS`, then all tools.
+  `BRAINED_MCP_TOOLS`, then all tools **except `rag_search`**, which stays
+  unticked until someone enables it (document search over the internal
+  indices is opt-in).
 - A standalone server also exists for use outside the app
   (`python -m brained_search.mcp_server`, stdio or HTTP). It has no access to the
   Kotaemon indices: its RAG comes from a documents directory
@@ -656,20 +671,31 @@ attribute in the tailnet ACLs. The token and OAuth remain the only barrier.
 
 ## Pipeline plugins
 
-Plugins add optional **steps** to the search pipeline (target `llm2`,
-`scraper`, `llm1` or `output`). They never replace a Web provider, and they run
-as **trusted Python code**: there is no sandbox and no signature — only enable
-code you have read.
+Two different extension mechanisms live in this repository, with different
+lifecycles — neither replaces the other:
+
+|                        | **search provider**                                                              | **pipeline plugin**                                                                               |
+| ---------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| what it is             | a `pip install`ed package declaring an entry point in `brained_search.providers` | a versioned folder (`plugin.py`, `manifest.json`, `config.toml`) under the plugins root           |
+| what it returns        | Web results, like SearXNG or LangSearch                                          | one pipeline step: `hits` (`llm2`, `scraper`), `passages`/`documents` (`llm1`), `data` (`output`) |
+| where you configure it | `Resources → Categories` (per application category)                              | `Resources → Plugins` (install, activate, allow)                                                  |
+| disable it by          | removing the name from the category                                              | `enabled = false` and/or removing it from the allowlist                                           |
+
+**Pipeline plugins** add optional **steps** to the search pipeline. They run as
+**trusted Python code**: there is no sandbox and no signature — only enable code
+you have read.
 
 A plugin lives in the plugins folder (`BRAINED_PIPELINE_PLUGINS_DIR`, default
-`./brained_plugins`): `manifest.json`, `plugin.py`, `config.toml`, optional
+`saves/plugins` at the root of the app): `manifest.json`, `plugin.py`, `config.toml`, optional
 `README.md` and `versions/vNNNN` snapshots. Three states are kept separate:
 
 1. **installed** — the folder exists (copy, ZIP import, skeleton, or created
    from a URL); an installed plugin never runs;
 2. **active** — `enabled = true` in its `config.toml`;
-3. **allowed** — listed in the ordered allowlist (`BRAINED_PIPELINE_PLUGINS`,
-   or the persisted `<KH_APP_DATA_DIR>/pipeline_plugins.json`).
+3. **allowed** — listed in the ordered allowlist, persisted in
+   `saves/pipeline_plugins.json` (root of the app): the app **and** the standalone MCP
+   server read that file, and `BRAINED_PIPELINE_PLUGINS` is only a deployment
+   override (a variable set in the environment, even empty, wins).
 
 `Resources → Plugins` shows the overview and does the gestures: **Activate**
 (writes `enabled` **and** adds to the allowlist after a trust checkbox),
@@ -693,7 +719,8 @@ in _Unified search_, and an MCP tool **`plugin_<name>`** (`query` required,
 used by the _Interroger un plugin directement_ accordion. The tool list is frozen when the MCP server
 is built: activating a plugin, changing the allowlist or the MCP selection
 (`mcp_tools.json`) requires restarting the hosted endpoint (the Activate button
-does it) or the standalone server.
+does it) or the standalone server — which reads `pipeline_plugins.json` at
+startup, so the same allowlist applies to both.
 
 Contract, management API, archive security and limits:
 [`plugins-api.md`](plugins-api.md). A ready-to-copy example, disabled by

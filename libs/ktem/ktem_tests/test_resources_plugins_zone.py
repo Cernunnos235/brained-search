@@ -77,7 +77,9 @@ def plugins_root(tmp_path, monkeypatch):
     root = tmp_path / "brained_plugins"
     root.mkdir()
     monkeypatch.setenv("BRAINED_PIPELINE_PLUGINS_DIR", str(root))
-    monkeypatch.delenv("BRAINED_PIPELINE_PLUGINS", raising=False)
+    # allowlist « aucun plugin » explicite : une variable absente laisserait
+    # jouer les plugins intégrés (actifs par défaut) dans les tests de câblage
+    monkeypatch.setenv("BRAINED_PIPELINE_PLUGINS", "")
     monkeypatch.delenv("BRAINDED_PIPELINE_PLUGINS", raising=False)
     monkeypatch.setattr(flowsettings, "BRAINED_SAVES_DIR", str(tmp_path / "saves"))
     monkeypatch.setattr(flowsettings, "KH_APP_DATA_DIR", str(tmp_path / "app_data"))
@@ -104,8 +106,10 @@ def test_overview_is_built_from_manifests_without_importing_code(tab, plugins_ro
     assert tab.plugin_allowlist_display.value == ""
     assert tab.plugin_table.value["headers"] == plugin_api.TABLE_HEADERS
     rows = _table_rows(tab)
-    assert len(rows) == 1
-    row = list(rows[0])
+    own = [list(r) for r in rows if list(r)[0] == "demo"]
+    assert len(own) == 1, "la racine testée décrit exactement son plugin"
+    assert len(rows) == 3, "le plugin factice + les deux intégrés du paquet"
+    row = own[0]
     assert row[0] == "demo"
     assert row[1] == "oui", "installé"
     assert row[2] == "non", "pas dans la liste (allowlist vide)"
@@ -129,10 +133,39 @@ def test_active_state_requires_enabled_and_allowlist(plugins_root, monkeypatch):
     assert row[3] == "oui", "enabled + autorisé = actif"
 
 
-def test_empty_root_shows_a_clear_message(plugins_root, tmp_path, monkeypatch):
+def test_empty_root_still_lists_the_builtin_plugins(
+    plugins_root, tmp_path, monkeypatch
+):
+    """Instance neuve : une racine vide montre les intégrés, pas un message."""
+    from brained_search.search_plugins import BUILTIN_PLUGIN_SPECS
+
     empty = tmp_path / "empty_plugins"
     empty.mkdir()
     monkeypatch.setenv("BRAINED_PIPELINE_PLUGINS_DIR", str(empty))
+
+    built = _build_tab()
+
+    assert "Aucun plugin" not in built.plugins_empty_message.value
+    names = {list(row)[0] for row in _table_rows(built)}
+    assert names == set(BUILTIN_PLUGIN_SPECS)
+
+
+def test_no_plugins_at_all_shows_a_clear_message(plugins_root, tmp_path, monkeypatch):
+    """Sans aucun plugin (intégrés absents du paquet) : le message guide."""
+    empty = tmp_path / "empty_plugins"
+    empty.mkdir()
+    monkeypatch.setattr(
+        plugin_api,
+        "safe_dashboard_state",
+        lambda root=None: {
+            "root": str(empty),
+            "exists": True,
+            "allowlist": [],
+            "plugins": [],
+            "errors": [],
+            "mcp": "",
+        },
+    )
 
     built = _build_tab()
 
@@ -161,7 +194,7 @@ def test_activation_adds_to_the_list_and_enables_the_plugin(tab, monkeypatch):
 
 
 def test_activation_falls_back_to_allowlist_and_enabled(tab, monkeypatch):
-    calls = []
+    calls: list[tuple[object, ...]] = []
 
     def unavailable(payload):
         raise plugin_api.PluginApiUnavailable("apply_plugin_settings")
@@ -354,8 +387,59 @@ def test_test_plugin_shows_bounded_output_and_keeps_activation_state(tab, monkey
     assert len(long) < 6_000
 
 
+def test_the_tab_test_always_runs_in_the_sandbox(tab, plugins_root, monkeypatch):
+    """L'essai de l'interface est isolé, même quand les services sont fournis.
+
+    C'est le point de 2.8 : un test exécute du code fraîchement écrit, donc il
+    tourne dans un sous-processus, sans les services (ni les clés) de
+    l'application.
+    """
+    seen: dict = {}
+
+    def fake_test(**kwargs):
+        seen.update(kwargs)
+        return {"ok": True, "output": {"hits": 0}, "errors": []}
+
+    # le pont tient une référence au socle, importée une fois : c'est elle
+    # qu'un essai traverse
+    monkeypatch.setattr(plugin_api, "_test_plugin", fake_test)
+
+    message = tab.test_plugin("demo", "un brief", "python", "fr")
+
+    assert seen["isolate"] is True
+    assert seen["include_disabled"] is True
+    assert "testé" in message
+
+
+def test_the_agent_authorization_is_issued_by_the_interface_only(tab, plugins_root):
+    """Le jeton du chat ne s'obtient que par un clic, jamais dans la conversation."""
+    message = tab.authorize_plugin_test(
+        "demo", "un brief suffisamment long", "python, version\njournal", "fr, en"
+    )
+
+    assert "Jeton d'autorisation" in message
+    token = message.split("```text\n", 1)[1].split("```", 1)[0].strip()
+    assert len(token) == 32
+
+    record = plugin_api._read_authorizations()[token]
+    assert record["name"] == "demo"
+    assert record["fingerprint"] == plugin_api.plugin_fingerprint(plugins_root, "demo")
+    assert record["languages"] == ["fr", "en"]
+
+    # le même jeton ouvre exactement ce test, une fois
+    plugin_api.consume_test_authorization(
+        plugins_root,
+        "demo",
+        token,
+        "un brief suffisamment long",
+        [["python", "version"], ["journal"]],
+        ["fr", "en"],
+    )
+    assert "Sélectionnez" in tab.authorize_plugin_test(None, "brief", "python", "fr")
+
+
 def test_snapshot_activate_and_restore_call_the_agreed_api(tab, monkeypatch):
-    calls = []
+    calls: list[tuple[object, ...]] = []
 
     def _create_snapshot(root, name):
         calls.append(("snapshot", name))
@@ -404,19 +488,52 @@ def test_export_and_import_archives(tab, monkeypatch, tmp_path):
     assert imported == {"path": str(archive), "overwrite": True}
 
 
+def test_validation_runs_without_importing_the_plugin(tab):
+    """Valider lit la structure ; le ``plugin.py`` du fixture lève à l'import."""
+    message = tab.validate_plugin("demo")
+
+    # la structure est jugée sans exécuter le module : l'attribut `Plugin`
+    # manque dans ce fixture, mais l'erreur d'import du code n'apparaît pas
+    assert "attribut « Plugin » absent de plugin.py" in message
+    assert "plugin code imported at render" not in message
+    assert "aucun code exécuté" in message
+    assert "jamais testé" in message
+
+
+def test_validation_reports_the_manifest_errors(tab, plugins_root):
+    base = plugins_root / "demo"
+    (base / "plugin.py").write_text("class Plugin(:\n", encoding="utf-8")
+
+    message = tab.validate_plugin("demo")
+
+    assert "erreur" in message
+    assert "syntaxe invalide" in message
+    assert "aucun code exécuté" in message
+
+
+def test_validation_needs_a_selection(tab):
+    assert "Sélectionnez" in tab.validate_plugin("")
+
+
 def test_create_skeleton_calls_the_agreed_api(tab, monkeypatch):
     created: dict = {}
 
-    def _create_plugin(root, name, target, uses):
-        created.update(name=name, target=target, uses=uses)
+    def _create_plugin(root, name, target, uses, template="echo"):
+        created.update(name=name, target=target, uses=uses, template=template)
         return {"name": name}
 
     monkeypatch.setattr(plugin_api, "create_plugin", _create_plugin)
 
-    message = tab.create_plugin("demo2", "scraper", "both")
+    message = tab.create_plugin("demo2", "scraper", "both", "hits")
 
     assert "créé" in message
-    assert created == {"name": "demo2", "target": "scraper", "uses": "both"}
+    assert "désactivé" in message
+    assert created == {
+        "name": "demo2",
+        "target": "scraper",
+        "uses": "both",
+        "template": "hits",
+    }
 
 
 def test_create_url_plugin_and_its_test_activate_actions(tab, monkeypatch):

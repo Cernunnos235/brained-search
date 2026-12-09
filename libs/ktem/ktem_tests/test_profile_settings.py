@@ -53,7 +53,7 @@ def test_missing_file_means_code_values_and_default_tool(profile_file):
 
     assert settings == {"default": None, "profiles": {}}
     assert bridge.default_profile_tool() == "brained_search"
-    assert PROFILES["balanced"]["deadline_s"] == 75.0
+    assert PROFILES["balanced"]["deadline_s"] == 87.0
 
 
 def test_save_then_load_round_trip_with_tool_names(profile_file):
@@ -142,7 +142,7 @@ def test_invalid_values_are_refused_and_reported(profile_file):
     )
 
     assert len(rejected) == 2
-    assert PROFILES["balanced"]["deadline_s"] == 75.0
+    assert PROFILES["balanced"]["deadline_s"] == 87.0
     assert PROFILES["balanced"]["stage_share"] == {
         "search": 0.16,
         "select": 0.10,

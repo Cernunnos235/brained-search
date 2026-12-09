@@ -1,7 +1,7 @@
 """Chargement explicite des plugins de pipeline, et application du manifeste.
 
 Ce module exécute le code des plugins, mais seulement ceux **déclarés**
-(``BRAINED_PIPELINE_PLUGINS``, entrées ``module:Classe`` ou dossiers sous la
+(``BRAINED_PIPELINE_PLUGINS``, noms de dossiers sous la
 racine). Aucun dossier n'est parcouru à l'aveugle. Il s'appuie sur
 :mod:`storage` pour lire manifestes et configuration, et sur :mod:`contract`
 pour le contrat et ses bornes.
@@ -10,11 +10,11 @@ pour le contrat et ses bornes.
 from __future__ import annotations
 
 import asyncio
-import importlib
 import importlib.util
 import inspect
 import json
 import logging
+import os
 import re
 import sys
 import threading
@@ -40,8 +40,16 @@ from .contract import (
     validate_output_for_target,
     validate_plugin,
 )
-from .plugin_policy import MAX_TEST_DATA_CHARS, clamp_timeout
+from .plugin_policy import (
+    DEFAULT_PLUGIN_TIMEOUT_S,
+    MAX_PLUGIN_TIMEOUT_S,
+    MAX_TEST_DATA_CHARS,
+    PLUGIN_CALL_GATE,
+    clamp_timeout,
+)
 from .storage import (
+    BUILTIN_PLUGIN_SPECS,
+    BUILTIN_PLUGINS_ROOT,
     _confined,
     _manifest_metadata,
     _normalize_config,
@@ -60,8 +68,39 @@ PLUGINS_ENV = "BRAINED_PIPELINE_PLUGINS"
 # ``config._env_str`` ajoute lui-même le préfixe ``BRAINED_`` : on lui passe
 # donc le nom sans préfixe (et ``BRAINDED_`` reste accepté pour compatibilité).
 _ENV_PLUGINS = "PIPELINE_PLUGINS"
+#: Nom historique (faute de frappe) de l'allowlist, accepté pour compatibilité.
+_LEGACY_PLUGINS_ENV = "BRAINDED_PIPELINE_PLUGINS"
 
-_MODULE_RE = re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$")
+
+def _allowlist_configured() -> bool:
+    """Vrai si l'allowlist est un **choix explicite** : variable présente.
+
+    La présence compte, pas la valeur : ``BRAINED_PIPELINE_PLUGINS=""`` (ou son
+    nom historique ``BRAINDED_…``) est le choix explicite de n'autoriser
+    **aucun** plugin — c'est le moyen documenté de retirer jusqu'aux plugins
+    intégrés. Une variable absente laisse au contraire jouer les défauts
+    (:data:`~brained_search.search_plugins.storage.BUILTIN_PLUGIN_SPECS`).
+    """
+    return (
+        os.environ.get(PLUGINS_ENV) is not None
+        or os.environ.get(_LEGACY_PLUGINS_ENV) is not None
+    )
+
+
+def default_plugin_specs() -> list[str]:
+    """Allowlist effective quand aucun argument n'est donné au chargeur.
+
+    - variable **présente** (même vide) : sa valeur, découpée comme d'habitude
+      — vide veut dire « aucun plugin », déploiement compris ;
+    - variable absente : les plugins **intégrés** actifs par défaut, donc une
+      instance neuve fonctionne sans racine à créer ni allowlist à écrire.
+    """
+    if _allowlist_configured():
+        raw = _env_str(_ENV_PLUGINS)
+    else:
+        raw = ",".join(BUILTIN_PLUGIN_SPECS)
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
 
 # ---------------------------------------------------------------------------
 # Chargement des modules
@@ -186,49 +225,6 @@ def _sources_config(
 # ---------------------------------------------------------------------------
 # Chargement d'une entrée
 # ---------------------------------------------------------------------------
-
-
-def _load_module_entry(
-    entry: str,
-    services: PluginServices,
-    errors: list[str],
-) -> Any:
-    """Charge une entrée ``module:Classe`` (module déjà installé).
-
-    Une fabrique ``create_plugin(services)`` définie dans ce module est
-    prioritaire sur l'attribut nommé, comme pour un ``plugin.py`` de dossier.
-    """
-    module_name, _, attribute = entry.rpartition(":")
-    module_name = module_name.strip()
-    attribute = attribute.strip()
-    if not _MODULE_RE.match(module_name) or not attribute.isidentifier():
-        errors.append(
-            f"{entry} : entrée invalide (module:Classe attendu, "
-            "identifiants Python uniquement)"
-        )
-        return None
-    try:
-        module = importlib.import_module(module_name)
-    except Exception as exc:
-        errors.append(f"{entry} : import impossible ({_exc_text(exc)})")
-        return None
-    factory = getattr(module, "create_plugin", None)
-    target = factory if callable(factory) else getattr(module, attribute, None)
-    if target is None:
-        errors.append(f"{entry} : attribut « {attribute} » absent du module")
-        return None
-    try:
-        plugin = _instantiate(target, services)
-    except Exception as exc:
-        errors.append(f"{entry} : instanciation impossible ({_exc_text(exc)})")
-        return None
-    _ensure_defaults(plugin)
-    public_errors = _apply_public_attributes(plugin, {}, {}, {})
-    plugin_errors = validate_plugin(plugin) + public_errors
-    if plugin_errors:
-        errors.append(f"{entry} : " + "; ".join(plugin_errors))
-        return None
-    return plugin
 
 
 def _load_directory_entry(
@@ -530,13 +526,14 @@ def _assign(plugin: Any, attribute: str, value: Any) -> bool:
 
 
 def _parse_specs(specs: Iterable[str] | str | None) -> list[str]:
-    """Liste des entrées à charger (argument ou ``BRAINED_PIPELINE_PLUGINS``)."""
+    """Liste des entrées à charger (argument ou allowlist effective).
+
+    ``None`` suit :func:`default_plugin_specs` : variable **présente** (même
+    vide) = choix explicite ; variable absente = plugins intégrés par défaut.
+    """
     if specs is None:
-        raw = _env_str(_ENV_PLUGINS)
-    elif isinstance(specs, str):
-        raw = specs
-    else:
-        raw = ",".join(str(item) for item in specs)
+        return default_plugin_specs()
+    raw = specs if isinstance(specs, str) else ",".join(str(item) for item in specs)
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
@@ -549,11 +546,14 @@ def load_plugins(
     """Charge les plugins déclarés explicitement.
 
     ``specs`` est une liste d'entrées ``nom`` (dossier sous la racine) ou
-    ``module:Classe``. ``None`` lit ``BRAINED_PIPELINE_PLUGINS`` ; une liste
-    vide ou une variable absente ne charge rien (aucun scan de dossier).
-    ``root`` remplace ``BRAINED_PIPELINE_PLUGINS_DIR`` (défaut
-    ``./brained_plugins``) ; ``include_disabled`` ajoute la raison « désactivé »
-    aux erreurs au lieu d'ignorer silencieusement le plugin.
+    ``None`` suit l'allowlist effective (:func:`default_plugin_specs`) :
+    variable **présente** (même vide) = choix explicite — vide ne charge
+    rien ; variable absente = plugins **intégrés** actifs par défaut. ``root``
+    remplace ``BRAINED_PIPELINE_PLUGINS_DIR`` (défaut
+    ``<racine de l'appli>/saves/plugins``) ;
+    un dossier de même nom sous la racine demandée **éclipse** la version
+    intégrée, qui sert de repli sinon ; ``include_disabled`` ajoute la raison
+    « désactivé » aux erreurs au lieu d'ignorer silencieusement le plugin.
 
     Retourne ``(plugins, erreurs)``. **Ne lève jamais** pour un plugin
     défectueux : l'erreur est ajoutée à la liste et les autres plugins sont
@@ -575,11 +575,19 @@ def load_plugins(
     for entry in entries:
         try:
             if ":" in entry:
-                plugin = _load_module_entry(entry, base_services, errors)
-            else:
-                plugin = _load_directory_entry(
-                    root_path, entry, base_services, errors, include_disabled
-                )
+                errors.append(f"{entry} : entrée invalide (nom de dossier attendu)")
+                continue
+            # la racine demandée prime ; le plugin intégré sert de repli quand
+            # le dossier n'y existe pas (surcharge locale par copie éclipsante)
+            target_root = (
+                root_path
+                if (root_path / entry).is_dir()
+                or not (BUILTIN_PLUGINS_ROOT / entry).is_dir()
+                else BUILTIN_PLUGINS_ROOT
+            )
+            plugin = _load_directory_entry(
+                target_root, entry, base_services, errors, include_disabled
+            )
         except Exception as exc:  # dernier filet : aucun plugin ne casse l'appel
             errors.append(f"{entry} : chargement impossible ({_exc_text(exc)})")
             continue
@@ -612,30 +620,15 @@ def validate_plugin_specs(
     """Valide une allowlist ; retourne ``(entrées_valides, erreurs)``.
 
     Une entrée est valide si c'est un nom de dossier (``^[a-z0-9_]+$``, non
-    réservé) ou un ``module:Classe`` (identifiants Python). Les doublons sont
+    réservé). Les doublons sont
     écartés en conservant l'ordre. Les erreurs ne contiennent que l'entrée
     fautive, jamais un contenu de fichier.
     """
     valid: list[str] = []
     errors: list[str] = []
     for entry in parse_plugin_specs(specs):
-        if ":" in entry:
-            module_name, _, attribute = entry.rpartition(":")
-            if (
-                not _MODULE_RE.match(module_name.strip())
-                or not attribute.strip().isidentifier()
-            ):
-                errors.append(
-                    f"{entry} : entrée invalide (module:Classe attendu, "
-                    "identifiants Python uniquement)"
-                )
-                continue
-            valid.append(entry)
-            continue
         if not _NAME_RE.match(entry):
-            errors.append(
-                f"{entry} : nom invalide (^[a-z0-9_]+$ attendu) " "ou module:Classe"
-            )
+            errors.append(f"{entry} : nom invalide (^[a-z0-9_]+$ attendu)")
             continue
         if entry in RESERVED_NAMES:
             errors.append(f"{entry} : nom réservé par le pipeline")
@@ -661,36 +654,34 @@ def load_plugin(
     donne ``"désactivé"`` (et un plugin chargé si ``include_disabled``), un
     contrat invalide donne ses erreurs. ``root`` évite de dépendre de
     ``BRAINED_PIPELINE_PLUGINS_DIR`` ; ``name`` accepte aussi une entrée
-    ``module:Classe``.
+    nom de dossier sous la racine. Un dossier de même nom sous la racine
+    demandée **éclipse** la version intégrée, qui sert de repli sinon.
     """
     errors: list[str] = []
     entry = str(name or "").strip()
     if not entry:
-        return None, ["plugin : nom vide (nom de dossier ou module:Classe attendu)"]
+        return None, ["plugin : nom de dossier vide"]
+    if not _NAME_RE.match(entry):
+        return None, [f"plugin « {entry} » : nom invalide (^[a-z0-9_]+$ attendu)"]
     base_services = services if services is not None else PluginServices()
     root_path = plugins_root(root)
     try:
-        if ":" in entry:
-            plugin = _load_module_entry(entry, base_services, errors)
-        else:
-            if not _NAME_RE.match(entry):
-                errors.append(
-                    f"plugin « {entry} » : nom invalide (^[a-z0-9_]+$ attendu)"
-                )
-                return None, errors
-            if not (root_path / entry).is_dir():
+        if not (root_path / entry).is_dir():
+            if (BUILTIN_PLUGINS_ROOT / entry).is_dir():
+                root_path = BUILTIN_PLUGINS_ROOT
+            else:
                 errors.append(
                     f"plugin « {entry} » : non trouvé sous la racine des plugins"
                 )
                 return None, errors
-            plugin = _load_directory_entry(
-                root_path,
-                entry,
-                base_services,
-                errors,
-                include_disabled,
-                explain_disabled=True,
-            )
+        plugin = _load_directory_entry(
+            root_path,
+            entry,
+            base_services,
+            errors,
+            include_disabled,
+            explain_disabled=True,
+        )
     except Exception as exc:  # dernier filet : la fonction ne lève jamais
         errors.append(f"{entry} : chargement impossible ({_exc_text(exc)})")
         return None, errors
@@ -719,17 +710,14 @@ def _normalize_keyword_sets(value: Any) -> list[list[str]]:
     return sets
 
 
-def _run_plugin_once(
+def _execute_plugin_once(
     plugin: Any, ctx: PluginContext, timeout_s: float
 ) -> tuple[Any, str]:
     """Exécute ``plugin.search(ctx)`` hors de la boucle, borné, sans lever.
 
-    Le plugin tourne dans un fil dédié (avec sa propre boucle asyncio) : la
-    fonction s'appelle donc sans risque depuis du code synchrone, y compris
-    depuis un contexte où une boucle tourne déjà. Un plugin ``blocking=True``
-    y est appelé directement, sinon en attente bornée par ``timeout_s``. Si le
-    fil ne rend pas la main à l'échéance, il est abandonné (fil démon) et
-    l'erreur est retournée : aucun plugin ne bloque l'interface.
+    Le plugin tourne dans un fil dédié (avec sa propre boucle asyncio). Le
+    timeout abandonne l'attente, mais ne termine pas le thread Python sous-jacent;
+    le thread est daemonisé et conserve son créneau de concurrence jusqu'à sa fin.
     """
     outcome: dict[str, Any] = {}
 
@@ -747,8 +735,26 @@ def _run_plugin_once(
         except Exception as exc:  # les erreurs du plugin sont rapportées
             outcome["error"] = exc
 
-    worker = threading.Thread(target=_target, name="brained-plugin-test", daemon=True)
-    worker.start()
+    # A process-wide semaphore, not a loop-local asyncio semaphore, bounds
+    # plugin threads across MCP, direct UI calls and test UI calls.
+    if not PLUGIN_CALL_GATE.acquire(timeout=timeout_s):
+        return None, "concurrence maximale de plugins atteinte"
+
+    def _guarded_target() -> None:
+        try:
+            _target()
+        finally:
+            PLUGIN_CALL_GATE.release()
+
+    worker = threading.Thread(
+        target=_guarded_target, name="brained-plugin-run", daemon=True
+    )
+    try:
+        worker.start()
+    except Exception:
+        PLUGIN_CALL_GATE.release()
+        raise
+    # Timeout abandons waiting; Python cannot terminate the underlying thread.
     worker.join(timeout_s + 0.5)
     if worker.is_alive():
         return None, f"délai dépassé ({timeout_s:g} s)"
@@ -760,7 +766,7 @@ def _run_plugin_once(
     return outcome.get("result"), ""
 
 
-def test_plugin(
+def run_plugin_once(
     name: str | None = None,
     root: str | Path | None = None,
     plugin: Any = None,
@@ -768,10 +774,12 @@ def test_plugin(
     keyword_sets: Any = None,
     languages: Any = None,
     services: PluginServices | None = None,
-    timeout_s: float = 5.0,
+    timeout_s: float | None = 5.0,
     include_disabled: bool = False,
 ) -> dict[str, Any]:
-    """Exécute un plugin une fois, borné, et rend un compte rendu sérialisable.
+    """Exécute un plugin actif une fois; refuse les plugins désactivés.
+
+    Le délai abandonne l'attente mais ne termine pas le thread Python sous-jacent.
 
     ``plugin`` peut être fourni directement (objet chargé) ; sinon ``name`` est
     chargé par :func:`load_plugin` (``include_disabled`` est honoré). Le
@@ -813,7 +821,7 @@ def test_plugin(
         "truncated": False,
     }
     try:
-        limit = clamp_timeout(timeout_s, 5.0, MAX_TEST_TIMEOUT_S)
+        limit = clamp_timeout(timeout_s, DEFAULT_PLUGIN_TIMEOUT_S, MAX_PLUGIN_TIMEOUT_S)
 
         if plugin is None:
             # L'essai fournit le service ``fetch_url`` même hors orchestrateur :
@@ -855,7 +863,7 @@ def test_plugin(
             timeout_s=limit,
             search_id="test_plugin",
         )
-        raw, run_error = _run_plugin_once(plugin, ctx, limit)
+        raw, run_error = _execute_plugin_once(plugin, ctx, limit)
         if run_error:
             errors.append(f"exécution : {run_error}")
             return result
@@ -913,10 +921,12 @@ def test_plugin(
             return result
         result["output"] = payload
         result["counts"] = raw_counts
-        result["truncated"] = any(
-            raw_counts[key] != len(payload[key])
-            for key in ("hits", "passages", "documents")
-        )
+        kept = {
+            "hits": len(bounded.hits),
+            "passages": len(bounded.passages),
+            "documents": len(bounded.documents),
+        }
+        result["truncated"] = any(raw_counts[key] != kept[key] for key in kept)
         return result
     except Exception as exc:  # dernier filet : aucune exception ne sort
         errors.append(f"essai impossible ({_exc_text(exc)})")
@@ -924,3 +934,68 @@ def test_plugin(
     finally:
         result["duration_ms"] = round((time.monotonic() - started) * 1000.0, 1)
         result["ok"] = not errors
+
+
+def test_plugin(
+    name: str | None = None,
+    root: str | Path | None = None,
+    plugin: Any = None,
+    brief: str = "",
+    keyword_sets: Any = None,
+    languages: Any = None,
+    services: PluginServices | None = None,
+    timeout_s: float | None = 5.0,
+    include_disabled: bool = True,
+    isolate: bool | None = None,
+) -> dict[str, Any]:
+    """Essai d'un plugin, **désactivé compris**, dans un bac à sable par défaut.
+
+    ``isolate=None`` (défaut) exécute l'essai dans un sous-processus vidé de
+    son environnement (:func:`sandbox.run_isolated`) dès que le plugin est
+    désigné par son nom et sans services injectés — c'est le cas d'un essai
+    depuis l'interface ou depuis l'agent, où le code du plugin est du code
+    fraîchement écrit. Un objet ``plugin`` déjà chargé ou des ``services``
+    fournis par l'appelant gardent le chemin en processus (le pipeline, qui a
+    un orchestrateur à passer) ; ``isolate=False`` force ce chemin.
+
+    Les deux chemins rendent le **même rapport** ; celui du bac à sable porte en
+    plus un bloc ``sandbox`` (réseau coupé ou déclaré, processus tué ou non).
+    """
+    if isolate is None:
+        isolate = plugin is None and services is None
+    if isolate and plugin is None:
+        from .sandbox import run_isolated
+
+        return run_isolated(
+            name or "",
+            root=root,
+            brief=brief,
+            keyword_sets=keyword_sets,
+            languages=languages,
+            timeout_s=timeout_s,
+            include_disabled=include_disabled,
+        )
+    report = run_plugin_once(
+        name=name,
+        root=root,
+        plugin=plugin,
+        brief=brief,
+        keyword_sets=keyword_sets,
+        languages=languages,
+        services=services,
+        timeout_s=timeout_s,
+        include_disabled=include_disabled,
+    )
+    if isinstance(report, dict):
+        report.setdefault(
+            "sandbox",
+            {
+                "isolated": False,
+                "reason": (
+                    "plugin fourni en mémoire"
+                    if plugin is not None
+                    else "services injectés par l'appelant"
+                ),
+            },
+        )
+    return report

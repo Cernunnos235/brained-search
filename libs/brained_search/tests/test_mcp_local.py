@@ -106,7 +106,17 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         # `category` — d'où les deux clés séparées
         self.assertTrue(payload["search_categories"])
         self.assertTrue(payload["searxng_categories"])
-        self.assertIn("max_passages", payload["advanced_parameters"])
+        # les réglages de pipeline ne sont plus exposés aux outils : ils ne
+        # sont plus documentés non plus, seuls les paramètres acceptés le sont
+        self.assertIn("max_tokens", payload["advanced_parameters"])
+        for gone in (
+            "max_passages",
+            "use_reranker",
+            "verify_citations",
+            "llm1_name",
+            "safesearch",
+        ):
+            self.assertNotIn(gone, payload["advanced_parameters"])
 
     async def test_invalid_arguments_are_reported_as_content(self):
         server = create_server(_FakeOrchestrator())

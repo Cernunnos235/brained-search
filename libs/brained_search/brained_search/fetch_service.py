@@ -20,6 +20,7 @@ from dataclasses import replace
 from typing import Any, Optional
 
 from .config import BrainedSearchConfig
+from .parallel_service import parallel_web_search
 from .scrape import _get_robots_cache, extract_page_content, html_to_passages
 from .search_plugins.contract import (
     MAX_PASSAGE_CHARS,
@@ -145,12 +146,16 @@ def default_plugin_services() -> PluginServices:
     """Services par défaut d'un plugin hors runtime (essai, appel direct).
 
     SearXNG absent (aucun client partagé hors orchestrateur) mais ``fetch_url``
-    présent : un plugin de cible ``output`` (page / modèle d'URL) est donc
-    **testable** depuis l'interface sans dépendre d'une recherche. La lecture
-    passe par le scraper gardé ; elle attend la fin et respecte le délai du
-    plugin (``timeout`` borné à 60 s).
+    et ``parallel_search`` présents : un plugin de cible ``output`` (page /
+    modèle d'URL, Parallel) est donc **testable** depuis l'interface sans
+    dépendre d'une recherche. La lecture passe par le scraper gardé, Parallel
+    par le service étroit ; chacun attend la fin et respecte le délai du
+    plugin (bornés à 60 s et 30 s).
     """
-    return PluginServices(fetch_url=make_fetch_url())
+    return PluginServices(
+        fetch_url=make_fetch_url(),
+        parallel_search=parallel_web_search,
+    )
 
 
 def build_plugin_services(
@@ -168,6 +173,7 @@ def build_plugin_services(
         searxng=searxng,
         config=dict(config or {}),
         fetch_url=make_fetch_url(orchestrator),
+        parallel_search=parallel_web_search,
     )
 
 
@@ -175,11 +181,20 @@ def complete_plugin_services(services: Optional[PluginServices]) -> PluginServic
     """Complète des services fournis par l'appelant (``fetch_url`` manquant).
 
     ``None`` donne :func:`default_plugin_services`. Un ``PluginServices`` sans
-    ``fetch_url`` (cas d'un appel direct ou d'un essai) est complété par le
-    service par défaut, sans écraser ``searxng``/``config`` fournis.
+    ``fetch_url`` ni ``parallel_search`` (cas d'un appel direct ou d'un essai)
+    est complété par le service par défaut, sans écraser ``searxng``/``config``
+    fournis.
     """
     if services is None:
         return default_plugin_services()
-    if getattr(services, "fetch_url", None) is not None:
+    missing_fetch = getattr(services, "fetch_url", None) is None
+    missing_parallel = getattr(services, "parallel_search", None) is None
+    if not missing_fetch and not missing_parallel:
         return services
-    return replace(services, fetch_url=make_fetch_url())
+    return replace(
+        services,
+        fetch_url=make_fetch_url() if missing_fetch else services.fetch_url,
+        parallel_search=(
+            parallel_web_search if missing_parallel else services.parallel_search
+        ),
+    )

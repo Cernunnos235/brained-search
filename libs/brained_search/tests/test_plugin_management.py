@@ -23,6 +23,7 @@ import tempfile
 import time
 import unittest
 import zipfile
+from collections.abc import Mapping
 from pathlib import Path
 from unittest import mock
 
@@ -207,7 +208,9 @@ def write_plugin(
     return base
 
 
-def make_zip(entries: dict[str, str | bytes], *, symlink: str | None = None) -> bytes:
+def make_zip(
+    entries: Mapping[str, str | bytes], *, symlink: str | None = None
+) -> bytes:
     """Construit une archive zip en mémoire (une entrée par nom)."""
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
@@ -245,7 +248,7 @@ class DescribeStateTests(TempRootTestCase):
     def test_enabled_and_files_are_exposed(self):
         write_plugin(self.root, "alpha", config="enabled = false\n")
 
-        (entry,) = sp.describe_plugins(self.root)
+        (entry,) = [e for e in sp.describe_plugins(self.root) if e["name"] == "alpha"]
 
         self.assertFalse(entry["enabled"])
         self.assertTrue(entry["has_plugin_py"])
@@ -258,7 +261,7 @@ class DescribeStateTests(TempRootTestCase):
         write_plugin(self.root, "alpha")
         sp.create_snapshot(self.root, "alpha")
 
-        (entry,) = sp.describe_plugins(self.root)
+        (entry,) = [e for e in sp.describe_plugins(self.root) if e["name"] == "alpha"]
 
         self.assertEqual(entry["source"], "version")
         self.assertEqual(entry["active_version"], "v0001")
@@ -277,7 +280,7 @@ class DescribeStateTests(TempRootTestCase):
             config='api_key = "s3cr3t-value"\nenabled = true\n',
         )
 
-        (entry,) = sp.describe_plugins(self.root)
+        (entry,) = [e for e in sp.describe_plugins(self.root) if e["name"] == "alpha"]
 
         self.assertTrue(entry["enabled"])
         self.assertNotIn("s3cr3t-value", repr(entry))
@@ -724,7 +727,7 @@ class FileEditorTests(TempRootTestCase):
             HITS_PLUGIN.format(name="alpha", max_results=5, count=2),
         )
 
-        (entry,) = sp.describe_plugins(self.root)
+        (entry,) = [e for e in sp.describe_plugins(self.root) if e["name"] == "alpha"]
         self.assertEqual(entry["source"], "version")
         # Le snapshot reste actif : une seule URL, celle du code figé.
         report = sp.test_plugin("alpha", root=self.root)
@@ -851,7 +854,7 @@ class ArchiveTests(TempRootTestCase):
 
     def test_manifest_is_validated_before_writing(self):
         payload = zip_names(sp.export_plugin_archive(self._exportable(), "alpha"))
-        cases = (
+        cases: tuple[dict[str, str | bytes], ...] = (
             dict(payload, **{"alpha/manifest.json": b"{ pas du json"}),
             dict(
                 payload,
@@ -987,9 +990,9 @@ class LoadApiTests(TempRootTestCase):
     def test_spec_normalization_and_validation(self):
         self.assertEqual(sp.parse_plugin_specs(" a , b,,"), ["a", "b"])
         valid, errors = sp.validate_plugin_specs("alpha, searxng, ../x, mod:Cls")
-        self.assertEqual(valid, ["alpha", "mod:Cls"])
-        self.assertEqual(len(errors), 2)
-        self.assertEqual(sp.validate_plugin_specs("mod:Cls,mod:Cls")[0], ["mod:Cls"])
+        self.assertEqual(valid, ["alpha"])
+        self.assertEqual(len(errors), 3)
+        self.assertEqual(sp.validate_plugin_specs("mod:Cls,mod:Cls")[0], [])
 
 
 class TestPluginTests(TempRootTestCase):
@@ -1129,11 +1132,11 @@ class TestPluginTests(TempRootTestCase):
         write_plugin(self.root, "alpha", config="enabled = false\n")
 
         report = sp.test_plugin("alpha", root=self.root)
+        self.assertTrue(report["ok"], report["errors"])
+
+        report = sp.run_plugin_once("alpha", root=self.root)
         self.assertFalse(report["ok"])
         self.assertIn("désactivé", report["errors"][0])
-
-        report = sp.test_plugin("alpha", root=self.root, include_disabled=True)
-        self.assertTrue(report["ok"], report["errors"])
 
     def test_unknown_plugin_never_raises(self):
         report = sp.test_plugin("absent", root=self.root)
@@ -1615,9 +1618,17 @@ class UrlPluginServiceTests(UrlPluginTests):
             seen.update(kwargs)
             return "Titre", "Un texte de page.", None
 
+        # ``isolate=False`` : ce test vérifie le câblage des services en
+        # processus (le chemin du pipeline). Un essai isolé reconstruit ses
+        # propres services dans le sous-processus, donc ce mock ne le verrait
+        # pas — c'est le test suivant qui couvre le bac à sable.
         with mock.patch("brained_search.fetch_service.extract_page_content", fake):
             report = sp.test_plugin(
-                name="veille", root=self.root, brief="x", include_disabled=True
+                name="veille",
+                root=self.root,
+                brief="x",
+                include_disabled=True,
+                isolate=False,
             )
 
         self.assertTrue(report["ok"], report["errors"])

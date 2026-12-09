@@ -40,12 +40,23 @@ KH_OLLAMA_URL = config("KH_OLLAMA_URL", default="http://localhost:11434/v1/")
 KH_APP_DATA_DIR = this_dir / "ktem_app_data"
 KH_APP_DATA_EXISTS = KH_APP_DATA_DIR.exists()
 KH_APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
+# Le paquet brained_search ne lit pas ce fichier : le dossier de données est
+# donc publié dans l'environnement pour qu'il calcule les mêmes chemins que
+# l'application — racine par défaut des plugins, « saves/plugins » à côté.
+# Une variable de déploiement déjà posée reste prioritaire.
+os.environ.setdefault("KH_APP_DATA_DIR", str(KH_APP_DATA_DIR))
 
 # Dossier des sauvegardes JSON par partie de l'appli (ktem.saves) : chaque
 # bouton « Save to file » y écrit son fichier, et le champ de l'onglet
 # « Unified search » accepte aussi des chemins absolus. Vide = dossier par
 # défaut, « <racine du dépôt>/saves ».
 BRAINED_SAVES_DIR = config("BRAINED_SAVES_DIR", default="")
+if BRAINED_SAVES_DIR:
+    # Les plugins de pipeline vivent eux aussi sous « saves/ » (racine des
+    # plugins et ``pipeline_plugins.json``). Ceux-là sont résolus par le paquet
+    # brained_search, qui ne lit pas ce fichier : la variable est donc posée
+    # dans l'environnement pour qu'il trouve le même dossier.
+    os.environ.setdefault("BRAINED_SAVES_DIR", str(BRAINED_SAVES_DIR))
 
 # User data directory
 KH_USER_DATA_DIR = KH_APP_DATA_DIR / "user_data"
@@ -872,6 +883,7 @@ KH_REASONINGS = [
     "ktem.reasoning.brained_agents.AgentRapidePipeline",
     "ktem.reasoning.brained_agents.AgentRechercheProfondePipeline",
     "ktem.reasoning.brained_agents.AgentOptimisationPipeline",
+    "ktem.reasoning.brained_agents.AgentPluginPipeline",
     "ktem.reasoning.simple.FullQAPipeline",
     "ktem.reasoning.simple.FullDecomposeQAPipeline",
     "ktem.reasoning.react.ReactAgentPipeline",

@@ -445,13 +445,13 @@ class MCPToolTests(unittest.IsolatedAsyncioTestCase):
             "deep_brained_search",
             {
                 "brief": "A sufficiently detailed deep research brief",
-                "keyword_sets": [{"keywords": ["RAG"]}] * 5,
+                "keyword_sets": [{"keywords": ["RAG"]}] * 4,
             },
         )
         self.assertEqual(
             [r.profile for r in orchestrator.requests], ["balanced", "extended"]
         )
-        self.assertEqual(len(orchestrator.requests[1].web_queries), 5)
+        self.assertEqual(len(orchestrator.requests[1].web_queries), 4)
 
     async def test_group_limit_is_enforced(self):
         """Trois groupes passent (local + chinois), le quatrième est refusé."""

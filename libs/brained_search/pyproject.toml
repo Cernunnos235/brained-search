@@ -24,3 +24,14 @@ all = ["trafilatura>=1.6", "mcp>=1.0.0", "redis>=5"]
 
 [tool.setuptools.packages.find]
 include = ["brained_search*"]
+
+# Plugins de pipeline intégrés (builtin_plugins/) : des données non-Python,
+# sans __init__.py — sans cette déclaration, un wheel ne les embarquerait pas
+# et l'allowlist par défaut ne trouverait rien à charger.
+[tool.setuptools.package-data]
+brained_search = [
+    "builtin_plugins/*/manifest.json",
+    "builtin_plugins/*/config.toml",
+    "builtin_plugins/*/plugin.py",
+    "builtin_plugins/*/README.md",
+]

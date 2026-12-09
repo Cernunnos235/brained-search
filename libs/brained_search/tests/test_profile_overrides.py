@@ -65,12 +65,13 @@ class ApplyProfileOverridesTests(unittest.TestCase):
         )
 
     def test_out_of_bounds_is_refused_and_keeps_the_previous_value(self):
+        previous = PROFILES["balanced"]["max_passages"]
         rejected = apply_profile_overrides(
             {"balanced": {"deadline_s": 0.0, "max_passages": -5}}
         )
         self.assertEqual(len(rejected), 2)
-        self.assertEqual(PROFILES["balanced"]["deadline_s"], 75.0)
-        self.assertEqual(PROFILES["balanced"]["max_passages"], 40)
+        self.assertEqual(PROFILES["balanced"]["deadline_s"], 87.0)
+        self.assertEqual(PROFILES["balanced"]["max_passages"], previous)
 
     def test_non_numeric_value_is_refused(self):
         rejected = apply_profile_overrides({"balanced": {"max_urls": "beaucoup"}})

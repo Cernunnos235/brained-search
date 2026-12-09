@@ -11,6 +11,12 @@ argument, and returns a ``SearchProvider``. Providers declare ``categories`` to
 indicate their defaults (usually ``("general",)``). An administrator can route
 them to specific application categories in Resources > Categories.
 
+A provider is **not** a pipeline plugin (``brained_search.search_plugins``): a
+provider answers with Web results in place of SearXNG, while a pipeline plugin
+is a versioned folder that runs one step of the pipeline. The two mechanisms
+have different lifecycles (installed package vs. versioned directory) and are
+deliberately kept apart.
+
 Loading Python plugins executes third-party code: install only trusted packages.
 No remote search result is treated as a provider registration or instruction.
 """
@@ -74,13 +80,9 @@ class SearchPluginRegistry:
             return
         self._loaded = True
         try:
+            # ``select(group=…)`` : l'API d'``importlib.metadata`` depuis 3.10
             entries = metadata.entry_points()
-            selected = (
-                entries.select(group=ENTRY_POINT_GROUP)
-                if hasattr(entries, "select")
-                else entries.get(ENTRY_POINT_GROUP, [])
-            )
-            for entry in selected:
+            for entry in entries.select(group=ENTRY_POINT_GROUP):
                 try:
                     self.register(entry.name, entry.load())
                 except Exception as exc:
@@ -132,7 +134,9 @@ class SearchPluginRegistry:
             if isinstance(factory, SearchProvider):
                 provider = factory
             elif inspect.isclass(factory) and issubclass(factory, SearchProvider):
-                provider = factory(self.config)
+                # l'ABC ne déclare pas ``__init__`` : un fournisseur installé
+                # peut prendre la configuration courante
+                provider = factory(self.config)  # type: ignore[call-arg]
             else:
                 try:
                     signature = inspect.signature(factory)

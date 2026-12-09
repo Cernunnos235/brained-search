@@ -57,10 +57,17 @@ def test_the_full_ui_builds():
     assert page.plugin_results is not None
     assert page.settings_path is not None
     assert page.btn_settings_save is not None
+    # le preset de sel_LLM (taille, prompt, raisonnement, tokens : dans le
+    # fichier ``saves/sel_LLM/presets.json``) remplace le choix little/medium
+    assert page.llm2_preset is not None
+    assert page.llm2_preset_summary is not None
+    assert page.btn_preset_reload is not None
     assert page.settings_file is not None
     assert page.btn_settings_load is not None
     assert page.btn_settings_apply_tool is not None
     assert page.chk_set_default_tool is not None
+    # « Recharger les défauts » : le formulaire repart des valeurs du code
+    assert page.btn_settings_defaults is not None
     # les plugins de pipeline ont leur accordéon : allowlist ordonnée, racine,
     # composants par plugin (aucun ici) et bouton Apply
     assert page.plugins_root is not None
@@ -102,10 +109,11 @@ def test_the_full_ui_builds():
         "brained_search",
         "deep_brained_search",
     )
-    # les 18 sorties de « Run search » n'ont pas changé
+    # 19 sorties de « Run search » : les 18 précédentes plus le `search_id` de
+    # la recherche, qui rattache l'avis 👍/👎 à sa ligne de journal
     run_outputs = [
         len(block_function.outputs or [])
         for block_function in demo.fns.values()
         if getattr(block_function.fn, "__name__", "") == "_run"
     ]
-    assert run_outputs == [18]
+    assert run_outputs == [19]

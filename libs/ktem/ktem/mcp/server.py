@@ -17,7 +17,8 @@ Outils exposés (ordre de priorité) :
   1. la sélection cochée dans la GUI (Resources → Outils MCP), persistée dans
      ``KH_APP_DATA_DIR/mcp_tools.json`` ;
   2. ``BRAINED_MCP_TOOLS`` (liste séparée par des virgules) ;
-  3. tous les outils.
+  3. tous les outils fixes sauf ceux de :data:`DEFAULT_DISABLED_TOOLS`
+     (``rag_search``, décoché par défaut) et tous les outils de plugins actifs.
 ``restart_mcp_server`` relance l'endpoint à chaud après un changement.
 
 Exposition sur le tailnet : avec ``BRAINED_MCP_TAILSCALE_SERVE=true``, l'app
@@ -86,7 +87,12 @@ def write_tools_selection(tools: Optional[set]) -> None:
 
 
 def selected_tools() -> Optional[set]:
-    """Outils à exposer : sélection GUI > ``BRAINED_MCP_TOOLS`` > tous."""
+    """Outils à exposer : sélection GUI > ``BRAINED_MCP_TOOLS`` > défaut.
+
+    ``None`` signifie « aucune sélection enregistrée » : la sélection par
+    défaut est alors :func:`default_tools`, plus tous les outils de plugins
+    actifs (voir :func:`selected_plugin_tools`).
+    """
     gui = read_tools_selection()
     if gui is not None:
         return gui
@@ -94,6 +100,31 @@ def selected_tools() -> Optional[set]:
     from brained_search.mcp_server import env_value, parse_tools
 
     return parse_tools(env_value("MCP_TOOLS"))
+
+
+#: Outils décochés dans Resources → MCP tools tant que personne ne les coche.
+#: ``rag_search`` interroge les index documentaires internes : le laisser
+#: exposé par défaut élargit la surface sans qu'on l'ait demandé.
+DEFAULT_DISABLED_TOOLS: tuple[str, ...] = ("rag_search",)
+
+
+def default_tools() -> set:
+    """Sélection par défaut : tous les outils fixes sauf les décochés.
+
+    C'est ce qu'expose l'endpoint (et la boîte à outils des agents du Chat)
+    sans ``mcp_tools.json`` ni ``BRAINED_MCP_TOOLS``. Une sélection explicite
+    qui contient ``rag_search`` l'expose normalement.
+    """
+    from brained_search.mcp_server import ALL_TOOLS
+
+    return set(ALL_TOOLS) - set(DEFAULT_DISABLED_TOOLS)
+
+
+def tool_enabled(tool: str, selection: Optional[set]) -> bool:
+    """L'outil est-il exposé pour cette sélection (``None`` = défaut) ?"""
+    if selection is None:
+        return tool not in DEFAULT_DISABLED_TOOLS
+    return tool in selection
 
 
 #: Préfixe des outils MCP dynamiques (un par plugin de pipeline ``output``).
@@ -155,7 +186,7 @@ def build_mcp_server(app, user_id: str = DEFAULT_MCP_USER):
     mêmes droits, mêmes modèles. ``create_server`` en déduit la branche RAG
     (``rag_search`` / ``list_collections``) via ``config.rag_backend``, et
     n'expose que les outils sélectionnés (GUI, sinon ``BRAINED_MCP_TOOLS``,
-    sinon tous).
+    sinon :func:`default_tools` — donc sans ``rag_search``, décoché par défaut).
 
     Les outils de plugins (``plugin_<name>``) suivent la **même** sélection :
     ``plugin_tools=None`` (sélection « tous ») expose tous les plugins actifs,
@@ -166,9 +197,10 @@ def build_mcp_server(app, user_id: str = DEFAULT_MCP_USER):
     from ktem.brained_search_bridge import get_orchestrator
 
     selection = selected_tools()
+    fixed = selected_fixed_tools(selection)
     return create_server(
         get_orchestrator(app, user_id),
-        tools=selected_fixed_tools(selection),
+        tools=default_tools() if fixed is None else fixed,
         plugin_tools=selected_plugin_tools(selection),
     )
 
@@ -372,8 +404,8 @@ def restart_mcp_server(app) -> str:
             "réappliquez)."
         )
 
-    tools = selected_tools()
-    exposed = "all" if tools is None else (", ".join(sorted(tools)) or "none")
+    tools = selected_fixed_tools(selected_tools())
+    exposed = ", ".join(sorted(default_tools() if tools is None else tools)) or "none"
 
     if not _endpoint_enabled():
         return (
