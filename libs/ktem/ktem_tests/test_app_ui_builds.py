@@ -66,6 +66,8 @@ def test_the_full_ui_builds():
     assert page.btn_settings_load is not None
     assert page.btn_settings_apply_tool is not None
     assert page.chk_set_default_tool is not None
+    # « Recharger les défauts » : le formulaire repart des valeurs du code
+    assert page.btn_settings_defaults is not None
     # les plugins de pipeline ont leur accordéon : allowlist ordonnée, racine,
     # composants par plugin (aucun ici) et bouton Apply
     assert page.plugins_root is not None

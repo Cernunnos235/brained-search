@@ -180,8 +180,8 @@ class PresetAndToggleTests(unittest.TestCase):
 
     def test_profile_deadlines(self):
         self.assertEqual(bs_config.PROFILES["fast"]["deadline_s"], 29.0)
-        self.assertEqual(bs_config.PROFILES["balanced"]["deadline_s"], 75.0)
-        self.assertEqual(bs_config.PROFILES["extended"]["deadline_s"], 135.0)
+        self.assertEqual(bs_config.PROFILES["balanced"]["deadline_s"], 87.0)
+        self.assertEqual(bs_config.PROFILES["extended"]["deadline_s"], 159.0)
 
     def test_profiles_mirror_the_mcp_tools(self):
         """Chaque profil porte le nom et les valeurs de l'outil équivalent."""
@@ -200,7 +200,7 @@ class PresetAndToggleTests(unittest.TestCase):
         self.assertEqual(bs_config.resolve_profile("long"), "extended")
         self.assertEqual(
             bs_config.BrainedSearchConfig().profile_settings("deep")["deadline_s"],
-            135.0,
+            159.0,
         )
         self.assertFalse(bs_config.profile_synthesizes("fast_search"))
         self.assertTrue(bs_config.profile_synthesizes("brained_search"))

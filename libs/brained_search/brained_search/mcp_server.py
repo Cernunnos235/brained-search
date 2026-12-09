@@ -6,7 +6,7 @@ Outils exposés :
   réponse structurée (faits, extraits sourcés, contradictions, manquants,
   erreurs partielles, trace) ;
 - ``deep_brained_search`` : idem, profil ``long`` (15 URL, second tour,
-  135 s). L'outil garde son nom : c'est le **profil** ``deep`` de
+  159 s). L'outil garde son nom : c'est le **profil** ``deep`` de
   ``brained_search`` qui a été renommé ``long`` (``config.PROFILES``) ;
 - ``fast_search`` : idem, mais **sans synthèse sum_LLM** — les résultats
   (passages triés) sont renvoyés tels quels, directement comme réponse ;
@@ -154,10 +154,11 @@ def env_value(
 DEFAULT_MCP_DEADLINE_S = 29.0
 
 #: Budget par défaut de l'outil ``brained_search``, en secondes : il rédige une
-#: synthèse sum_LLM et a donc besoin de plus que les outils « raw ». Un
-#: ``deadline_s`` explicite dans l'appel reste prioritaire, y compris pour
-#: l'allonger ou le raccourcir.
-DEFAULT_BRAINED_SEARCH_DEADLINE_S = 75.0
+#: synthèse sum_LLM et a donc besoin de plus que les outils « raw » (75 s,
+#: relevés de 12 s pour laisser la synthèse se terminer). Un ``deadline_s``
+#: explicite dans l'appel reste prioritaire, y compris pour l'allonger ou le
+#: raccourcir.
+DEFAULT_BRAINED_SEARCH_DEADLINE_S = 87.0
 
 
 def mcp_deadline_s(environ: Optional[Mapping[str, str]] = None) -> float:
@@ -985,7 +986,7 @@ def create_server(
         mythology, physics, psychology, mathematics, science_other): call `settings`
         for their engines.
 
-        Defaults: 8 URLs read, 32 passages, 75 s deadline (each stage capped). A slow
+        Defaults: 8 URLs read, 32 passages, 87 s deadline (each stage capped). A slow
         source is cut and reported in partial_errors; you get what was found.
 
         Args:
@@ -1078,7 +1079,7 @@ def create_server(
         mythology, physics, psychology, mathematics, science_other): call `settings`
         for their engines.
 
-        Defaults: 10 URLs read, 60 passages, 120k tokens, 135 s, 3 sel_LLM variants;
+        Defaults: 10 URLs read, 60 passages, 120k tokens, 159 s, 3 sel_LLM variants;
         a slow source is cut and named in partial_errors. The second pass is decided
         by sum_LLM (it judges coverage and writes the follow-up groups).
 

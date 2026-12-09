@@ -911,7 +911,7 @@ class AgentRechercheProfondePipeline(_MCPAgent):
             "id": "agent_recherche_profonde",
             "name": "Deep research agent",
             "description": (
-                "MCP tool client: calls deep_brained_search (15 URLs, 135 s, "
+                "MCP tool client: calls deep_brained_search (15 URLs, 159 s, "
                 "query variants, second pass on gaps) and answers with claims "
                 "tied to their sources, contradictions, missing information and "
                 "trace. Same tool surface as an external MCP client."

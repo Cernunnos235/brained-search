@@ -101,8 +101,8 @@ brief + keyword sets ──┬─► RAG   (1 query per keyword set, hybrid BM25
 | Profile (tool)        | Max URLs | Passages | Tokens | Deadline | Query variants | Second pass | sum_LLM synthesis | Keyword sets |
 | --------------------- | -------- | -------- | ------ | -------- | -------------- | ----------- | ----------------- | ------------ |
 | `fast_search`         | 4        | 28       | 45 k   | 29 s     | locked 0       | locked off  | no (extracts)     | 3            |
-| `brained_search`      | 8        | 40       | 60 k   | 75 s     | locked 0       | optional    | yes               | 3            |
-| `deep_brained_search` | 15       | 80       | 120 k  | 135 s    | 3              | locked on   | yes               | 5            |
+| `brained_search`      | 8        | 40       | 60 k   | 87 s     | locked 0       | optional    | yes               | 3            |
+| `deep_brained_search` | 15       | 80       | 120 k  | 159 s    | 3              | locked on   | yes               | 5            |
 
 All three profiles cap passages per URL at 7 (per-profile results per query and
 RAG top-k: 25 and 15 for `fast_search`, 20 and 15 for `brained_search`, 30 and

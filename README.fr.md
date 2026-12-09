@@ -101,8 +101,8 @@ brief + ensembles de mots-clés ─┬─► RAG    (1 requête / ensemble, BM25
 | Profil (outil)        | URL max | Passages | Tokens | Délai | Variantes  | Second tour | Synthèse sum_LLM | Ensembles de mots-clés |
 | --------------------- | ------- | -------- | ------ | ----- | ---------- | ----------- | ---------------- | ---------------------- |
 | `fast_search`         | 4       | 28       | 45 k   | 29 s  | figées à 0 | décoché     | non (extraits)   | 3                      |
-| `brained_search`      | 8       | 40       | 60 k   | 75 s  | figées à 0 | libre       | oui              | 3                      |
-| `deep_brained_search` | 15      | 80       | 120 k  | 135 s | 3          | forcé       | oui              | 5                      |
+| `brained_search`      | 8       | 40       | 60 k   | 87 s  | figées à 0 | libre       | oui              | 3                      |
+| `deep_brained_search` | 15      | 80       | 120 k  | 159 s | 3          | forcé       | oui              | 5                      |
 
 Les trois profils plafonnent les passages par URL à 7 (résultats par requête et
 top-k RAG : 25 et 15 pour `fast_search`, 20 et 15 pour `brained_search`, 30 et

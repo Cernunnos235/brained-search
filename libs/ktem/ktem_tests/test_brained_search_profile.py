@@ -71,7 +71,7 @@ def test_brained_search_presets_match_the_tool():
     balanced = PROFILES["balanced"]
     assert updates[MAX_URLS]["value"] == balanced["max_urls"] == 8
     assert updates[MAX_PASSAGES]["value"] == balanced["max_passages"] == 32
-    assert updates[DEADLINE]["value"] == balanced["deadline_s"] == 75.0
+    assert updates[DEADLINE]["value"] == balanced["deadline_s"] == 87.0
     assert updates[VARIANTS]["value"] == 0
     assert updates[VARIANTS]["interactive"] is False
     # l'outil expose second_pass : la case reste modifiable
@@ -86,7 +86,7 @@ def test_deep_brained_search_presets_match_the_tool():
     deep = PROFILES["extended"]
     assert updates[MAX_URLS]["value"] == deep["max_urls"] == 10
     assert updates[MAX_PASSAGES]["value"] == deep["max_passages"] == 60
-    assert updates[DEADLINE]["value"] == deep["deadline_s"] == 135.0
+    assert updates[DEADLINE]["value"] == deep["deadline_s"] == 159.0
     assert updates[VARIANTS]["value"] == deep["query_variants"] == 3
     assert updates[VARIANTS]["interactive"] is True
     assert updates[SECOND_PASS]["value"] is True

@@ -70,7 +70,7 @@ class ApplyProfileOverridesTests(unittest.TestCase):
             {"balanced": {"deadline_s": 0.0, "max_passages": -5}}
         )
         self.assertEqual(len(rejected), 2)
-        self.assertEqual(PROFILES["balanced"]["deadline_s"], 75.0)
+        self.assertEqual(PROFILES["balanced"]["deadline_s"], 87.0)
         self.assertEqual(PROFILES["balanced"]["max_passages"], previous)
 
     def test_non_numeric_value_is_refused(self):

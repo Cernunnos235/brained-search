@@ -163,8 +163,10 @@ DEFAULT_LLM_ATTEMPT_TIMEOUT_S = 45.0
 # l'interface et du chat comme le fait chaque outil.
 #
 # ``max_passages_per_url`` vaut 4 / 6 / 7 selon le profil (fast, balanced,
-# extended) ; délais globaux : 29, 75 et 135 s (le budget client du MCP pour
-# ``fast_search``, un budget plus large pour les deux outils qui synthétisent).
+# extended) ; délais globaux : 29, 87 et 159 s (le budget client du MCP pour
+# ``fast_search``, un budget plus large pour les deux outils qui synthétisent :
+# 75 et 135 s, relevés de 12 et 24 s pour laisser à sum_LLM le temps d'une
+# synthèse lente sans que le client coupe).
 #
 # ``stage_caps`` plafonne **chaque étape** du pipeline, en secondes
 # (``orchestrator._stage_budget``). Sans plafond, la première étape lente
@@ -189,8 +191,8 @@ DEFAULT_LLM_ATTEMPT_TIMEOUT_S = 45.0
 # les 18 s restantes et a été coupée avant de répondre (22 passages, zéro
 # synthèse — 4.md §4.28/§4.29). Une part fixe garde le temps de sum_LLM quelle que
 # soit la deadline demandée par l'appelant : 16 % recherche + 10 % présélection
-# + 30 % scraping laissent **44 %** à la fusion et à la synthèse (33 s à 75 s,
-# 59 s à 135 s), pour une synthèse mesurée entre 10 et 31 s selon le modèle.
+# + 30 % scraping laissent **44 %** à la fusion et à la synthèse (38 s à 87 s,
+# 70 s à 159 s), pour une synthèse mesurée entre 10 et 31 s selon le modèle.
 PROFILES: dict[str, dict] = {
     "fast": {
         "results_per_query": 24,
@@ -216,7 +218,7 @@ PROFILES: dict[str, dict] = {
         "rag_top_k": 15,
         "max_passages": 32,
         "max_tokens": 60_000,
-        "deadline_s": 75.0,
+        "deadline_s": 87.0,
         "max_passages_per_url": 6,
         "use_llm2": True,
         "query_variants": 0,
@@ -234,7 +236,7 @@ PROFILES: dict[str, dict] = {
         "rag_top_k": 27,
         "max_passages": 60,
         "max_tokens": 120_000,
-        "deadline_s": 135.0,
+        "deadline_s": 159.0,
         "max_passages_per_url": 7,
         "use_llm2": True,
         "query_variants": 3,

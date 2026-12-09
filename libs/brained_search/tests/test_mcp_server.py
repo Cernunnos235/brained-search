@@ -314,7 +314,7 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(orchestrator.raw_requests[0].options.deadline_s, 18)
 
     async def test_brained_search_uses_its_own_deadline(self):
-        """`brained_search` vise 75 s par défaut, au-delà du profil (67,5 s)."""
+        """`brained_search` vise 87 s par défaut, au-delà du profil (78,3 s)."""
         orchestrator = _FakeOrchestrator()
         server = create_server(orchestrator)
         await server.call_tool(
@@ -325,7 +325,7 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
             orchestrator.requests[0].options.deadline_s,
             DEFAULT_BRAINED_SEARCH_DEADLINE_S,
         )
-        self.assertEqual(orchestrator.requests[0].options.deadline_s, 75.0)
+        self.assertEqual(orchestrator.requests[0].options.deadline_s, 87.0)
 
     async def test_brained_search_respects_explicit_deadline(self):
         orchestrator = _FakeOrchestrator()

@@ -172,7 +172,7 @@ def test_apply_makes_the_form_limits_effective_for_the_tool(tmp_path):
     # appliqué au moteur : le profil de l'outil est changé, les autres non
     assert PROFILES["extended"]["deadline_s"] == 90.0
     assert PROFILES["extended"]["second_pass"] is False
-    assert PROFILES["balanced"]["deadline_s"] == 75.0
+    assert PROFILES["balanced"]["deadline_s"] == 87.0
 
 
 def test_apply_without_the_default_flag_keeps_the_saved_default(tmp_path):

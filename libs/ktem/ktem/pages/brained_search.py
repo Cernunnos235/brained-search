@@ -239,6 +239,31 @@ SAVE_FIELD_COMPONENTS = (
 #: Sous-dossier de ``saves/`` qui porte les presets nommés de cet onglet.
 PRESETS_KIND = "unified_search"
 
+#: Champs pré-remplis par le profil sélectionné, dans l'ordre des sorties de
+#: ``BrainedSearchPage._profile_limits`` (voir ``config.PROFILES``).
+PROFILE_LIMIT_FIELDS = (
+    "max_urls",
+    "max_passages",
+    "max_tokens",
+    "deadline",
+    "results_per_query",
+    "query_variants",
+    "rag_top_k",
+    "second_pass",
+    "max_passages_per_url",
+    "output",
+)
+
+#: Champs de clé d'API : « Recharger les défauts » les laisse tels quels (un
+#: secret n'a pas de défaut, et vider le champ retirerait une clé saisie).
+SECRET_FIELDS = tuple(
+    name for name in SAVE_FIELD_COMPONENTS if name.endswith("_api_key")
+)
+
+#: Champs que « Recharger les défauts » ne touche pas : les secrets ci-dessus et
+#: le profil sélectionné, qui commande justement les limites rechargées.
+KEPT_FIELDS = SECRET_FIELDS + ("profile",)
+
 
 def _split_expressions(line: str) -> list[str]:
     """Découpe sur les virgules, en respectant les expressions entre guillemets.
@@ -653,8 +678,12 @@ class BrainedSearchPage(BasePage):
                         step=1000,
                         label="Approximate token budget for sum_LLM",
                     )
+                    # pas de 1 s : les deadlines par défaut des profils (87 s
+                    # pour ``brained_search``, 159 s pour
+                    # ``deep_brained_search``) tombent sur la grille du
+                    # curseur, qui les affiche telles quelles.
                     self.deadline = gr.Slider(
-                        10, 300, value=75, step=2.5, label="Overall deadline (s)"
+                        10, 300, value=87, step=1, label="Overall deadline (s)"
                     )
                     with gr.Row():
                         self.results_per_query = gr.Slider(
@@ -1375,6 +1404,19 @@ class BrainedSearchPage(BasePage):
                         self.btn_settings_refresh = gr.Button(
                             "Rafraîchir", size="sm", scale=0
                         )
+                    with gr.Row():
+                        self.btn_settings_defaults = gr.Button(
+                            "Recharger les défauts", size="sm"
+                        )
+                    gr.Markdown(
+                        "*« Recharger les défauts » remet le formulaire dans son "
+                        "état de premier chargement : les limites reprennent "
+                        "celles du profil sélectionné (`config.PROFILES`, donc "
+                        "les délais de 87 s / 159 s) et les autres champs leur "
+                        "valeur d'origine. Le profil sélectionné et les clés "
+                        "d'API déjà saisies sont conservés — un secret n'a pas "
+                        "de défaut, et c'est le profil qui donne les limites.*"
+                    )
                     self.preset_index = gr.State(value=-1)
                     self.settings_status = gr.Markdown()
                     self.settings_path = gr.Textbox(
@@ -1493,6 +1535,18 @@ class BrainedSearchPage(BasePage):
                     self.details = gr.Markdown("")
                     self.errors = gr.JSON(label="Partial errors")
                     self.trace = gr.JSON(label="Trace")
+
+        # Valeurs de construction du formulaire : « Recharger les défauts » les
+        # restaure (``_reload_settings_defaults``). Relevées ici, une fois tous
+        # les composants créés, parce que la page ne les garde nulle part
+        # ailleurs et qu'un composant ne rend que sa valeur courante.
+        self._form_default_values = {
+            name: getattr(self, name).value for name in SAVE_FIELD_COMPONENTS
+        }
+        self._plugin_default_values = {
+            component: component.value
+            for component in self._plugin_setting_components()
+        }
 
     def _collection_choices(self):
         try:
@@ -1915,11 +1969,13 @@ class BrainedSearchPage(BasePage):
         if not isinstance(settings, dict):
             raise SaveError("No “settings” object in the file.")
         updates = [
-            gr.update(value=settings[name])
-            if name in settings
-            and settings[name] is not None
-            and settings[name] != MASK
-            else gr.update()
+            (
+                gr.update(value=settings[name])
+                if name in settings
+                and settings[name] is not None
+                and settings[name] != MASK
+                else gr.update()
+            )
             for name in SAVE_FIELD_COMPONENTS
         ]
         plugin_updates = (
@@ -1959,6 +2015,43 @@ class BrainedSearchPage(BasePage):
         return (
             f"Loaded {loaded} setting(s) from `{resolve_save_path(path)}`.",
             *updates,
+        )
+
+    def _reload_settings_defaults(self, profile):
+        """Remet le formulaire dans l'état de son premier chargement.
+
+        Les curseurs de limites reprennent les valeurs du profil sélectionné
+        (:data:`brained_search.config.PROFILES`) — c'est aussi ce que fait le
+        chargement de la page — et les autres champs leur valeur de
+        construction, relevée au moment où la page a été bâtie. Les clés
+        d'API saisies sont conservées : un secret n'a pas de défaut, et vider
+        le champ retirerait une clé que l'utilisateur vient de coller. Le
+        profil sélectionné non plus n'est pas touché : c'est lui qui donne les
+        limites rechargées.
+        """
+        defaults = getattr(self, "_form_default_values", None) or {}
+        limits = dict(zip(PROFILE_LIMIT_FIELDS, self._profile_limits(profile)))
+        updates = []
+        for name in SAVE_FIELD_COMPONENTS:
+            if name in KEPT_FIELDS:
+                updates.append(gr.update())
+            elif name in limits:
+                updates.append(limits[name])
+            else:
+                updates.append(gr.update(value=defaults.get(name)))
+        plugin_defaults = getattr(self, "_plugin_default_values", None) or {}
+        plugin_updates = [
+            gr.update(value=plugin_defaults.get(component))
+            for component in self._plugin_setting_components()
+        ]
+        restored = sum(1 for update in updates + plugin_updates if "value" in update)
+        return (
+            f"Défauts rechargés ({restored} réglage(s)) : limites du profil "
+            f"`{self.profile.value}` (délais 29 / 87 / 159 s) et valeurs "
+            "d'origine des autres champs. Les clés d'API saisies sont "
+            "conservées.",
+            *updates,
+            *plugin_updates,
         )
 
     def _apply_settings_to_tool(
@@ -2063,7 +2156,8 @@ class BrainedSearchPage(BasePage):
             return f"❌ {exc}"
         except Exception as exc:  # noqa: BLE001 - message affiché dans l'UI
             return (
-                "❌ Réglages des plugins non appliqués : " f"{type(exc).__name__}: {exc}"
+                "❌ Réglages des plugins non appliqués : "
+                f"{type(exc).__name__}: {exc}"
             )
 
         message = (
@@ -2184,21 +2278,11 @@ class BrainedSearchPage(BasePage):
         )
 
     def on_register_events(self):
+        profile_limit_outputs = [getattr(self, name) for name in PROFILE_LIMIT_FIELDS]
         self.profile.change(
             self._profile_limits,
             inputs=[self.profile],
-            outputs=[
-                self.max_urls,
-                self.max_passages,
-                self.max_tokens,
-                self.deadline,
-                self.results_per_query,
-                self.query_variants,
-                self.rag_top_k,
-                self.second_pass,
-                self.max_passages_per_url,
-                self.output,
-            ],
+            outputs=profile_limit_outputs,
         )
         # Au chargement de la page : aligner les curseurs sur le profil par
         # défaut (celui de ``profiles.json``, sinon ``brained_search``) — le
@@ -2207,18 +2291,7 @@ class BrainedSearchPage(BasePage):
         self._app.app.load(
             self._profile_limits,
             inputs=[self.profile],
-            outputs=[
-                self.max_urls,
-                self.max_passages,
-                self.max_tokens,
-                self.deadline,
-                self.results_per_query,
-                self.query_variants,
-                self.rag_top_k,
-                self.second_pass,
-                self.max_passages_per_url,
-                self.output,
-            ],
+            outputs=profile_limit_outputs,
         )
         self.refresh_collections.click(
             lambda: gr.update(choices=self._collection_choices()),
@@ -2426,6 +2499,17 @@ class BrainedSearchPage(BasePage):
             self._refresh_presets,
             inputs=[self.preset_index],
             outputs=[self.settings_presets, self.settings_index, self.preset_index],
+            show_progress="hidden",
+        )
+        # « Recharger les défauts » : le formulaire repart de zéro (limites du
+        # profil, valeurs de construction des autres champs), sans toucher aux
+        # presets enregistrés ni aux clés d'API.
+        self.btn_settings_defaults.click(
+            self._reload_settings_defaults,
+            inputs=[self.profile],
+            outputs=[self.settings_status]
+            + [getattr(self, name) for name in SAVE_FIELD_COMPONENTS]
+            + self._plugin_setting_components(),
             show_progress="hidden",
         )
         # UploadButton : le clic ouvre le sélecteur de fichiers du système,
