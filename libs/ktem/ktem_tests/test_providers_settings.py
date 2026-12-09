@@ -162,6 +162,43 @@ def test_a_failing_callback_still_returns_a_message(
     assert _run_connection_test("openai").startswith("❌")
 
 
+def test_search_api_keys_reach_the_search_page() -> None:
+    """Les 7 clés vivent dans Settings mais restent des attributs de la page.
+
+    « Unified search » les lit sous les mêmes noms qu'avant (lancement,
+    réglages enregistrés, rechargement des défauts) : ce rattachement est fait
+    dans ``on_register_events``, donc après la construction de Settings.
+    """
+    from ktem.pages.brained_search import BrainedSearchPage
+    from ktem.pages.search_api_settings import SEARCH_API_KEY_NAMES
+
+    sentinel = {name: object() for name in SEARCH_API_KEY_NAMES}
+
+    class FakeSettings:
+        search_api_keys = sentinel
+
+    class FakeApp:
+        settings_page = FakeSettings()
+
+    page = BrainedSearchPage.__new__(BrainedSearchPage)
+    page._app = FakeApp()
+    page._attach_search_api_keys()
+    for name in SEARCH_API_KEY_NAMES:
+        assert getattr(page, name) is sentinel[name]
+
+
+def test_search_api_keys_report_a_missing_field() -> None:
+    from ktem.pages.brained_search import BrainedSearchPage
+
+    class FakeApp:
+        settings_page = None
+
+    page = BrainedSearchPage.__new__(BrainedSearchPage)
+    page._app = FakeApp()
+    with pytest.raises(RuntimeError):
+        page._attach_search_api_keys()
+
+
 def test_connection_test_without_key_is_a_message() -> None:
     message = _run_connection_test("openrouter")
     assert message.startswith("❌")

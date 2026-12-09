@@ -6,6 +6,7 @@ from ktem.components import reasonings
 from ktem.db.models import Settings, User, engine
 from ktem.mcp.manager import MCP_TOOL_PREFIX, mcp_manager
 from ktem.pages.providers_settings import build_providers_section
+from ktem.pages.search_api_settings import build_search_api_settings_section
 from sqlmodel import Session, select
 from theflow.settings import settings as flowsettings
 
@@ -138,6 +139,7 @@ class SettingsPage(BasePage):
         self.index_tab()
         self.reasoning_tab()
         self.providers_tab()
+        self.search_api_tab()
 
     def on_subscribe_public_events(self):
         """
@@ -333,6 +335,16 @@ class SettingsPage(BasePage):
         """
         with gr.Tab("Provider settings"):
             build_providers_section()
+
+    def search_api_tab(self):
+        """Clés des API de recherche (LangSearch, Decodo, Bright Data, …).
+
+        Les champs étaient saisis au milieu des options de requête de l'onglet
+        « Unified search ». La page de recherche les récupère sous ses propres
+        noms dans ``on_register_events`` (voir ``build_search_api_settings_section``).
+        """
+        with gr.Tab("Search API settings"):
+            self.search_api_keys = build_search_api_settings_section()
 
     def reasoning_tab(self):
         with gr.Tab("Reasoning settings", visible=self._render_reasoning_tab):

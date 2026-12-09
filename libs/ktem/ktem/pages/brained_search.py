@@ -68,6 +68,7 @@ from ktem.brained_search_bridge import (
     save_profile_settings,
 )
 from ktem.llms.manager import llms
+from ktem.pages.search_api_settings import SEARCH_API_KEY_NAMES
 from ktem.saves import (
     MASK,
     SaveError,
@@ -795,12 +796,7 @@ class BrainedSearchPage(BasePage):
                             label="Jina Reader fallback",
                             info="The URL is sent to a third party (Jina).",
                         )
-                        self.jina_api_key = gr.Textbox(
-                            label="Jina Reader key (optional)",
-                            value="",
-                            type="password",
-                            info="Empty = JINA_API_KEY from the environment.",
-                        )
+                        gr.Markdown("Clé : **Settings → Search API settings**.")
                 with gr.Accordion("SearXNG engines", open=False):
                     self.engines = gr.Textbox(
                         label="Engines to query (comma-separated, empty = those "
@@ -893,12 +889,7 @@ class BrainedSearchPage(BasePage):
                         label="Query LangSearch in parallel with SearXNG",
                         info="Uncheck to fall back to SearXNG alone.",
                     )
-                    self.langsearch_api_key = gr.Textbox(
-                        label="LangSearch API key",
-                        value="",
-                        type="password",
-                        info="Empty = LANGSEARCH_API_KEY from the environment.",
-                    )
+                    gr.Markdown("Clé : **Settings → Search API settings**.")
                     with gr.Row():
                         self.langsearch_count = gr.Slider(
                             1,
@@ -960,16 +951,7 @@ class BrainedSearchPage(BasePage):
                         "unlimited, like LangSearch: no arbitrage, one more "
                         "index in parallel.",
                     )
-                    self.anysearch_api_key = gr.Textbox(
-                        label="AnySearch API key",
-                        value="",
-                        type="password",
-                        info="Empty = BRAINED_ANYSEARCH_API_KEY from the "
-                        "environment. Free key: "
-                        "https://www.anysearch.com/console/api-keys. Without a "
-                        "key the call is skipped (the API only allows a few "
-                        "anonymous requests per day).",
-                    )
+                    gr.Markdown("Clé : **Settings → Search API settings**.")
                 self.quota_mode = gr.Radio(
                     label="How much do you search? (providers with a quota)",
                     choices=[
@@ -1013,13 +995,7 @@ class BrainedSearchPage(BasePage):
                         "ReefAPI) only.",
                     )
                     with gr.Row():
-                        self.decodo_api_key = gr.Textbox(
-                            label="Decodo API key",
-                            value="",
-                            type="password",
-                            info="Empty = DECODO_API_KEY (or DECODO) from the "
-                            "environment.",
-                        )
+                        gr.Markdown("Clé : **Settings → Search API settings**.")
                         self.decodo_timeout = gr.Slider(
                             2,
                             60,
@@ -1052,13 +1028,7 @@ class BrainedSearchPage(BasePage):
                         info="Uncheck to leave the slot to Decodo and " "ReefAPI only.",
                     )
                     with gr.Row():
-                        self.keenable_api_key = gr.Textbox(
-                            label="Keenable API key (optional)",
-                            value="",
-                            type="password",
-                            info="Empty = KEENABLE_API_KEY from the "
-                            "environment, or the free keyless path.",
-                        )
+                        gr.Markdown("Clé : **Settings → Search API settings**.")
                         self.keenable_timeout = gr.Slider(
                             2,
                             60,
@@ -1093,13 +1063,7 @@ class BrainedSearchPage(BasePage):
                         info="Uncheck to spend nothing on the Chinese set.",
                     )
                     with gr.Row():
-                        self.brightdata_api_key = gr.Textbox(
-                            label="Bright Data API key",
-                            value="",
-                            type="password",
-                            info="Empty = BRAINED_BRIGHTDATA_API_KEY from the "
-                            "environment.",
-                        )
+                        gr.Markdown("Clé : **Settings → Search API settings**.")
                         self.brightdata_zone = gr.Textbox(
                             label="Bright Data SERP zone",
                             value="",
@@ -1135,13 +1099,7 @@ class BrainedSearchPage(BasePage):
                         info="Uncheck to disable the ReefAPI call.",
                     )
                     with gr.Row():
-                        self.reefapi_api_key = gr.Textbox(
-                            label="ReefAPI key",
-                            value="",
-                            type="password",
-                            info="Empty = BRAINED_REEFAPI_API_KEY from the "
-                            "environment.",
-                        )
+                        gr.Markdown("Clé : **Settings → Search API settings**.")
                         self.reefapi_engine = gr.Dropdown(
                             label="ReefAPI engine",
                             choices=["bing", "brave"],
@@ -1537,12 +1495,10 @@ class BrainedSearchPage(BasePage):
                     self.trace = gr.JSON(label="Trace")
 
         # Valeurs de construction du formulaire : « Recharger les défauts » les
-        # restaure (``_reload_settings_defaults``). Relevées ici, une fois tous
-        # les composants créés, parce que la page ne les garde nulle part
-        # ailleurs et qu'un composant ne rend que sa valeur courante.
-        self._form_default_values = {
-            name: getattr(self, name).value for name in SAVE_FIELD_COMPONENTS
-        }
+        # restaure (``_reload_settings_defaults``). Relevées dans
+        # ``on_register_events``, une fois tous les composants connus — les
+        # clés d'API sont construites dans Settings → « Search API settings »,
+        # donc après cette page (voir ``_attach_search_api_keys``).
         self._plugin_default_values = {
             component: component.value
             for component in self._plugin_setting_components()
@@ -2277,7 +2233,38 @@ class BrainedSearchPage(BasePage):
             ),
         )
 
+    def _attach_search_api_keys(self) -> None:
+        """Rattache les champs de clé construits dans Settings à cette page.
+
+        Les sept clés se saisissent dans Settings → « Search API settings » ; la
+        page de recherche continue de les traiter comme ses propres attributs
+        (``self.langsearch_api_key``, …), donc le lancement, l'enregistrement
+        des réglages et « Recharger les défauts » n'ont pas changé.
+        """
+        settings_page = getattr(self, "_app", None)
+        settings_page = getattr(settings_page, "settings_page", None)
+        fields = getattr(settings_page, "search_api_keys", None) or {}
+        missing = [name for name in SEARCH_API_KEY_NAMES if fields.get(name) is None]
+        if missing:
+            raise RuntimeError(
+                "champs de clé absents de Settings → « Search API settings » : "
+                + ", ".join(missing)
+            )
+        for name in SEARCH_API_KEY_NAMES:
+            setattr(self, name, fields[name])
+
     def on_register_events(self):
+        # Les clés des API de recherche vivent dans Settings → « Search API
+        # settings » : rattachées ici, avant le moindre événement, pour que tout
+        # le reste (lancement, réglages enregistrés, rechargement des défauts)
+        # continue de lire self.<champ>.
+        self._attach_search_api_keys()
+        # Valeurs de construction du formulaire (« Recharger les défauts » les
+        # restaure) : relevées maintenant, une fois les champs de clé rattachés
+        # et tous les composants connus.
+        self._form_default_values = {
+            name: getattr(self, name).value for name in SAVE_FIELD_COMPONENTS
+        }
         profile_limit_outputs = [getattr(self, name) for name in PROFILE_LIMIT_FIELDS]
         self.profile.change(
             self._profile_limits,
