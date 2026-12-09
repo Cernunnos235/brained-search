@@ -118,7 +118,7 @@ PROVIDERS: dict[str, dict[str, Any]] = {
         "default_chat_model_env": None,
         "models": [
             _model("claude-sonnet-5.5"),
-            _model("claude-haiku-4.5"),
+            _model("claude-haiku-5.5"),
         ],
     },
     "google": {
@@ -130,6 +130,7 @@ PROVIDERS: dict[str, dict[str, Any]] = {
         "models": [
             _model("gemini-3.8-flash"),
             _model("gemini-3.5-flash-lite"),
+            _model("gemini-4-neon"),
         ],
     },
     "mistral": {
@@ -138,7 +139,11 @@ PROVIDERS: dict[str, dict[str, Any]] = {
         "base_url": "https://api.mistral.ai/v1",
         "api_key_env": "MISTRAL_API_KEY",
         "default_chat_model_env": None,
-        "models": [_model("mistral-small-latest")],
+        "models": [
+            _model("mistral-small-latest"),
+            _model("deepseek-v4-1-flash-1017"),
+            _model("zai-glm-5-4"),
+        ],
     },
     "deepseek": {
         "label": "DeepSeek",
@@ -157,7 +162,7 @@ PROVIDERS: dict[str, dict[str, Any]] = {
         "base_url": "https://api.z.ai/api/paas/v4",
         "api_key_env": "ZAI_API_KEY",
         "default_chat_model_env": None,
-        "models": [_model("glm-4.6")],
+        "models": [_model("glm-5.4")],
     },
     "moonshot": {
         "label": "Moonshot AI",
@@ -165,7 +170,7 @@ PROVIDERS: dict[str, dict[str, Any]] = {
         "base_url": "https://api.moonshot.ai/v1",
         "api_key_env": "MOONSHOT_API_KEY",
         "default_chat_model_env": None,
-        "models": [_model("kimi-k2-0905-preview")],
+        "models": [_model("kimi-k3.1-pro")],
     },
     "llmgateway": {
         "label": "LLMGateway",
@@ -188,6 +193,10 @@ PROVIDERS: dict[str, dict[str, Any]] = {
         "models": [
             _model("gpt-oss:20b"),
             _model("glm-5.3-flash"),
+            _model("deepseek-v4.1-flash:cloud"),
+            _model("ergo:cloud"),
+            _model("glm-5.4:cloud"),
+            _model("mimo-v2.6-flash:cloud"),
         ],
     },
     "openrouter": {
@@ -201,6 +210,7 @@ PROVIDERS: dict[str, dict[str, Any]] = {
             _model("liquid/lfm-3-1.7b:free"),
             _model("nvidia/nemotron-3.5-super-vl:free"),
             _model("nvidia/nemotron-3.5-lightning:free"),
+            _model("meta/muse-ember-1.1:free"),
         ],
     },
 }

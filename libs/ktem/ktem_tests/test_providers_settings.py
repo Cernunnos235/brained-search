@@ -1,9 +1,10 @@
-"""La section « Fournisseurs » de la page Réglages se construit sans clé.
+"""La section « Fournisseurs » (sous-onglet de Settings) se construit sans clé.
 
-Deux choses sont vérifiées ici, qu'aucun test de logique ne peut voir : les
+Trois choses sont vérifiées ici, qu'aucun test de logique ne peut voir : les
 composants Gradio acceptent les arguments utilisés (la version installée fait
-foi) et l'écran n'affiche **jamais** de clé d'API — seulement le nom de la
-variable, l'état « configuré / pas de clé » et le fichier de surcharges.
+foi), l'écran n'affiche **jamais** de clé d'API — seulement le nom de la
+variable, l'état « configuré / pas de clé » et le fichier de surcharges — et le
+tableau des modèles s'enregistre (contexte « token in » et vision).
 """
 
 from __future__ import annotations
@@ -17,9 +18,11 @@ from brained_search.llm_providers import PROVIDERS, load_providers
 from ktem.pages.providers_settings import (
     MODEL_HEADERS,
     _badge,
-    _models_table,
-    _save_base_url,
+    _models_grid,
+    _provider_card,
     _run_connection_test,
+    _save_base_url,
+    _save_models,
     build_providers_section,
 )
 
@@ -50,6 +53,20 @@ def test_the_section_builds_without_any_key() -> None:
     assert not any(entry["configured"] for entry in entries.values())
 
 
+def test_a_provider_card_builds() -> None:
+    """La carte elle-même : un argument refusé par cette version de Gradio se voit ici.
+
+    ``build_providers_section`` place les cartes dans un ``gr.render`` : leur
+    construction n'a lieu qu'au rendu, pas à la compilation. Sans ce test, un
+    argument invalide (``info=`` sur ``gr.Dataframe``, par exemple) ne casse
+    qu'à l'exécution — écran vide, seuls le chapô et le formulaire d'ajout
+    restant visibles.
+    """
+    entry = load_providers()["openai"]
+    with gr.Blocks(analytics_enabled=False):
+        _provider_card("openai", entry)
+
+
 def test_badges_never_show_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-not-displayable")
     entry = load_providers()["openrouter"]
@@ -64,14 +81,53 @@ def test_badges_never_show_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "sk-not-displayable" not in _badge(entry)
 
 
-def test_models_table_shows_unknown_values_as_dashes() -> None:
-    table = _models_table([{"id": "m1", "context_window": 128000, "vision": True}])
-    header = "| " + " | ".join(MODEL_HEADERS) + " |"
-    assert header in table
-    assert "`m1`" in table
-    assert "128 000" in table
-    assert "oui" in table
-    assert "—" in _models_table([{"id": "m2"}])
+def test_models_grid_leaves_unknown_values_empty() -> None:
+    grid = _models_grid(
+        [
+            {"id": "m1", "context_window": 128000, "vision": True},
+            {"id": "m2"},
+        ]
+    )
+    assert grid == [["m1", 128000, True], ["m2", None, None]]
+    assert MODEL_HEADERS[1].startswith("Contexte") and MODEL_HEADERS[2] == "Vision"
+
+
+def test_saving_models_persists_context_and_vision(no_keys: Path) -> None:
+    message = _save_models(
+        "openai",
+        [
+            ["gpt-luna", 200000, "oui"],
+            ["", None, None],  # ligne vide : ignorée
+            ["gpt-luna-mini", "32 000", "non"],
+        ],
+    )
+    assert message.startswith("✅"), message
+    written = json.loads(no_keys.read_text(encoding="utf-8"))["providers"]["openai"]
+    assert written["models"] == [
+        {"id": "gpt-luna", "context_window": 200000, "vision": True},
+        {"id": "gpt-luna-mini", "context_window": 32000, "vision": False},
+    ]
+    # la fusion garde le catalogue : gpt-luna est complété, pas dupliqué
+    merged = load_providers()["openai"]["models"]
+    assert [model["id"] for model in merged] == ["gpt-luna", "gpt-luna-mini"]
+    assert merged[0]["context_window"] == 200000
+    assert "sk-" not in no_keys.read_text(encoding="utf-8")
+
+
+def test_saving_models_refuses_an_unreadable_cell(no_keys: Path) -> None:
+    for rows in ([["gpt-luna", "beaucoup", None]], [["gpt-luna", -1, None]]):
+        message = _save_models("openai", rows)
+        assert message.startswith("❌"), message
+    assert not no_keys.exists()
+
+
+def test_saving_an_empty_grid_clears_the_override(no_keys: Path) -> None:
+    _save_models("openai", [["gpt-luna", 100, None]])
+    assert no_keys.exists()
+    message = _save_models("openai", [])
+    assert message.startswith("✅")
+    # plus de surcharge de modèles : le catalogue reprend tel quel
+    assert load_providers()["openai"]["models"][0]["context_window"] is None
 
 
 def test_saving_a_base_url_is_persisted(no_keys: Path) -> None:
@@ -100,6 +156,7 @@ def test_a_failing_callback_still_returns_a_message(
 
     monkeypatch.setattr("ktem.pages.providers_settings.update_provider", boom)
     assert _save_base_url("openai", "https://proxy.example/v1").startswith("❌")
+    assert _save_models("openai", [["gpt-luna", 1, None]]).startswith("❌")
 
     monkeypatch.setattr("ktem.pages.providers_settings.test_connection", boom)
     assert _run_connection_test("openai").startswith("❌")

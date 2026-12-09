@@ -78,6 +78,30 @@ def test_parse_model_ref_returns_none_for_unknown_prefix() -> None:
     assert parse_model_ref("acme/m1", providers=["acme"]) == ("acme", "m1")
 
 
+def test_the_catalog_lists_the_configured_models() -> None:
+    """Les identifiants retenus par fournisseur sont bien dans le catalogue."""
+    expected = {
+        "anthropic": {"claude-haiku-5.5"},
+        "google": {"gemini-4-neon"},
+        "mistral": {"deepseek-v4-1-flash-1017", "zai-glm-5-4"},
+        "zai": {"glm-5.4"},
+        "moonshot": {"kimi-k3.1-pro"},
+        "ollama": {
+            "deepseek-v4.1-flash:cloud",
+            "ergo:cloud",
+            "glm-5.4:cloud",
+            "mimo-v2.6-flash:cloud",
+        },
+        "openrouter": {
+            "meta/muse-ember-1.1:free",
+            "nvidia/nemotron-3.5-lightning:free",
+        },
+    }
+    for provider, model_ids in expected.items():
+        catalog = {model["id"] for model in PROVIDERS[provider]["models"]}
+        assert model_ids <= catalog, provider
+
+
 def test_is_configured_checks_provider_key(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not is_configured("openai")
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")

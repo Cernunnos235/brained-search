@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, Mapping
+from typing import Any, Mapping, Optional
 
 import gradio as gr
 from brained_search.llm_providers import (
@@ -38,8 +38,8 @@ from brained_search.llm_providers import (
 
 logger = logging.getLogger(__name__)
 
-#: En-têtes du tableau des modèles d'une carte.
-MODEL_HEADERS = ("Modèle", "Contexte", "Vision")
+#: En-têtes du tableau des modèles d'une carte (modifiable dans l'interface).
+MODEL_HEADERS = ("Modèle", "Contexte (tokens)", "Vision")
 
 
 def _caption(entries: Mapping[str, Mapping[str, Any]]) -> str:
@@ -56,22 +56,94 @@ def _caption(entries: Mapping[str, Mapping[str, Any]]) -> str:
     )
 
 
-def _models_table(models: Any) -> str:
-    """Tableau Markdown des modèles connus d'un fournisseur."""
-    rows = [model for model in (models or []) if isinstance(model, Mapping)]
-    if not rows:
-        return (
-            "_Aucun modèle déclaré : les noms viennent des variables `*_CHAT_MODEL`._"
-        )
-    lines = ["| " + " | ".join(MODEL_HEADERS) + " |"]
-    lines.append("| " + " | ".join("---" for _ in MODEL_HEADERS) + " |")
-    for model in rows:
+def _models_grid(models: Any) -> list[list[Any]]:
+    """Lignes du tableau éditable : ``[identifiant, contexte, vision]``.
+
+    Une valeur inconnue reste vide dans la grille (``None``) plutôt que « 0 »
+    ou « non » : c'est la seule façon de distinguer « on ne sait pas » de
+    « pas de vision ».
+    """
+    rows: list[list[Any]] = []
+    for model in models or []:
+        if not isinstance(model, Mapping):
+            continue
         context = model.get("context_window")
-        context_text = f"{int(context):,}".replace(",", " ") if context else "—"
         vision = model.get("vision")
-        vision_text = "—" if vision is None else ("oui" if vision else "non")
-        lines.append(f"| `{model.get('id') or '—'}` | {context_text} | {vision_text} |")
-    return "\n".join(lines)
+        rows.append(
+            [
+                str(model.get("id") or ""),
+                int(context) if context else None,
+                None if vision is None else bool(vision),
+            ]
+        )
+    return rows
+
+
+def _vision_value(raw: Any) -> Optional[bool]:
+    """Vision d'une cellule : ``None`` (vide), booléen, ou texte oui/non."""
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return bool(raw)
+    text = str(raw).strip().lower()
+    if text in ("oui", "true", "1", "yes", "vrai"):
+        return True
+    if text in ("non", "false", "0", "no", "faux"):
+        return False
+    raise ValueError(f"vision « {raw} » : attendu oui / non (ou vide)")
+
+
+def _context_value(raw: Any) -> Optional[int]:
+    """Fenêtre de contexte d'une cellule : entier positif, ou ``None`` (vide)."""
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, bool):
+        raise ValueError("contexte : un nombre de tokens attendu")
+    try:
+        value = int(float(str(raw).replace(" ", "").replace(",", "")))
+    except (TypeError, ValueError):
+        raise ValueError(f"contexte « {raw} » : un nombre de tokens attendu") from None
+    if value < 0:
+        raise ValueError("contexte : une valeur négative n'a pas de sens")
+    return value
+
+
+def _save_models(provider_id: str, rows: Any) -> str:
+    """Enregistre le tableau des modèles (identifiant, contexte, vision).
+
+    Une ligne sans identifiant est ignorée ; un contexte ou une vision
+    illisibles refusent l'enregistrement en nommant la ligne, plutôt que
+    d'écrire une valeur corrigée en silence.
+    """
+    models: list[dict[str, Any]] = []
+    try:
+        for index, row in enumerate(rows or [], start=1):
+            values = list(row) if isinstance(row, (list, tuple)) else []
+            values += [None] * (3 - len(values))
+            model_id = str(values[0] or "").strip()
+            if not model_id:
+                continue
+            models.append(
+                {
+                    "id": model_id,
+                    "context_window": _context_value(values[1]),
+                    "vision": _vision_value(values[2]),
+                }
+            )
+    except ValueError as exc:
+        logger.info("modèles de %s refusés : %s", provider_id, exc)
+        return f"❌ non enregistré : {exc}"
+    try:
+        update_provider(provider_id, {"models": models})
+    except Exception as exc:  # noqa: BLE001 - l'interface doit rester utilisable
+        logger.warning("modèles de %s non enregistrés : %s", provider_id, exc)
+        return f"❌ non enregistré : {exc}"
+    return (
+        f"✅ {len(models)} modèle(s) enregistré(s) dans `{providers_path()}`"
+        " — cliquez sur **Recharger** pour relire le catalogue fusionné."
+    )
 
 
 def _badge(entry: Mapping[str, Any]) -> str:
@@ -176,13 +248,28 @@ def _provider_card(provider_id: str, entry: Mapping[str, Any]) -> None:
             save = gr.Button("Enregistrer", size="sm", scale=0)
             reset = gr.Button("Défaut", size="sm", scale=0)
         gr.Markdown(
-            f"**Modèles connus** · source d'URL de base : "
-            f"`{entry.get('base_url_source') or 'catalog'}`\n\n"
-            + _models_table(entry.get("models"))
+            "**Modèles** · contexte = tokens d'entrée (« token in »), vision = "
+            "oui/non ; une cellule vide veut dire « inconnu ». Source de l'URL "
+            f"de base : `{entry.get('base_url_source') or 'catalog'}`."
         )
+        models = gr.Dataframe(
+            headers=list(MODEL_HEADERS),
+            datatype=["str", "number", "bool"],
+            value=_models_grid(entry.get("models")),
+            type="array",
+            interactive=True,
+            wrap=True,
+            label="Modèles (modifiable)",
+        )
+        save_models = gr.Button("Enregistrer les modèles", size="sm")
         with gr.Row():
             test = gr.Button("Tester la connexion", size="sm")
         message = gr.Markdown()
+        save_models.click(
+            lambda rows, pid=provider_id: _save_models(pid, rows),
+            inputs=[models],
+            outputs=[message],
+        )
         save.click(
             lambda value, pid=provider_id: _save_base_url(pid, value),
             inputs=[base_url],
