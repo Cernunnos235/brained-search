@@ -68,7 +68,6 @@ from ktem.brained_search_bridge import (
     save_profile_settings,
 )
 from ktem.llms.manager import llms
-from ktem.pages.providers_settings import build_providers_section
 from ktem.saves import (
     MASK,
     SaveError,
@@ -657,10 +656,6 @@ class BrainedSearchPage(BasePage):
                             label="sel_LLM — fallback 2: model",
                             value=llm2_defaults[1],
                         )
-                # Catalogue des fournisseurs d'inférence (cartes, état des clés,
-                # URL de base, test de connexion) : construit dans son propre
-                # module, sans état local — voir ktem.pages.providers_settings.
-                build_providers_section()
                 with gr.Accordion("Limits & budget", open=True):
                     self.max_urls = gr.Slider(
                         1,

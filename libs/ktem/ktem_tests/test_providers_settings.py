@@ -40,8 +40,10 @@ def no_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_the_section_builds_without_any_key() -> None:
+    # même contexte que l'application : un sous-onglet de la page Settings
     with gr.Blocks(analytics_enabled=False):
-        build_providers_section()
+        with gr.Tab("Provider settings"):
+            build_providers_section()
     # le catalogue reste entier : un fournisseur sans clé n'en retire aucun
     entries = load_providers()
     assert len(entries) == len(PROVIDERS)

@@ -5,6 +5,7 @@ from ktem.app import BasePage
 from ktem.components import reasonings
 from ktem.db.models import Settings, User, engine
 from ktem.mcp.manager import MCP_TOOL_PREFIX, mcp_manager
+from ktem.pages.providers_settings import build_providers_section
 from sqlmodel import Session, select
 from theflow.settings import settings as flowsettings
 
@@ -136,6 +137,7 @@ class SettingsPage(BasePage):
         self.app_tab()
         self.index_tab()
         self.reasoning_tab()
+        self.providers_tab()
 
     def on_subscribe_public_events(self):
         """
@@ -321,6 +323,16 @@ class SettingsPage(BasePage):
                             self._llms.append(obj)
                         if si.special_type == "embedding":
                             self._embeddings.append(obj)
+
+    def providers_tab(self):
+        """Fournisseurs d'inférence : catalogue, état des clés, test de connexion.
+
+        C'est un réglage d'application comme les autres (il vaut pour le chat
+        et pour la recherche unifiée) : il vit donc ici, et non dans la colonne
+        de la page de recherche.
+        """
+        with gr.Tab("Provider settings"):
+            build_providers_section()
 
     def reasoning_tab(self):
         with gr.Tab("Reasoning settings", visible=self._render_reasoning_tab):

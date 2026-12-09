@@ -203,10 +203,12 @@ def _provider_card(provider_id: str, entry: Mapping[str, Any]) -> None:
 def build_providers_section() -> None:
     """Construit la section « Fournisseurs » dans le contexte Gradio courant.
 
-    À appeler depuis une page, dans un ``gr.Blocks`` : la fonction crée son
-    propre ``gr.Accordion``.
+    À appeler depuis une page, dans un ``gr.Blocks`` : elle remplit le
+    conteneur courant (le sous-onglet « Provider settings » de la page
+    Settings, comme ``reasoning_tab`` remplit le sien). Le regroupement est
+    celui de l'appelant, pas un accordéon de plus.
     """
-    with gr.Accordion("Fournisseurs d'inférence", open=False):
+    with gr.Group():
         with gr.Row():
             reload_btn = gr.Button("Recharger", size="sm", scale=0)
             # Compteur invisible : dans Gradio 4.39, ``gr.render`` ne se
