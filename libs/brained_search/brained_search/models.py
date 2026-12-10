@@ -694,6 +694,16 @@ class Trace(BaseModel):
     stages: dict = Field(
         default_factory=dict, description="durée par étape en secondes"
     )
+    memory: dict = Field(
+        default_factory=dict,
+        description=(
+            "ce que la mémoire de recherche a apporté et coûté : rappel "
+            "(``hits``, ``recall_ms``), court-circuit de scraping "
+            "(``urls_from_memory``), impasses évitées (``impasses_skipped``) "
+            "et écriture après réponse (``wrote``). Vide = mémoire désactivée "
+            "ou silencieuse (fail-open)"
+        ),
+    )
 
 
 class SearchResult(BaseModel):

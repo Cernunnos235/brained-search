@@ -1197,6 +1197,85 @@ class BrainedSearchConfig:
     #: Empreinte non secrète de la configuration effective (calculée par
     #: l'application). Un run comparé à un autre doit porter la même empreinte.
     config_fingerprint: str = field(default_factory=lambda: "")
+    # --- Mémoire de recherche & mémoire personnelle (Mémoire/12.md) ---
+    #: Mémoire **de recherche** : garder ce que le pipeline a déjà payé
+    #: (sélection, scraping, synthèse) pour ne pas le repayer. Cœur de la
+    #: valeur ajoutée : active par défaut, et son rappel est interne — une
+    #: chatbox qui n'appelle que ``brained_search`` en bénéficie sans rien
+    #: savoir (étape 4).
+    web_memory_enabled: bool = field(
+        default_factory=lambda: _env_bool("WEB_MEMORY_ENABLED", True)
+    )
+    #: Mémoire **personnelle** (faits explicites « retiens que… ») : inactive
+    #: par défaut — un client MCP externe pourrait appeler ``memory_save_fact``
+    #: sans demande de l'utilisateur ; l'option est le consent gate, et la
+    #: base ``personal_memory.db`` n'est même pas ouverte quand elle vaut
+    #: false (12.md, correction 5).
+    personal_memory_enabled: bool = field(
+        default_factory=lambda: _env_bool("PERSONAL_MEMORY_ENABLED", False)
+    )
+    #: Dossier racine des deux bases (un sous-dossier par utilisateur).
+    #: Vide = mémoire désactivée : aucun fichier n'est créé à l'aveugle.
+    #: L'app ktem le fixe à ``ktem_app_data/memory`` ; un serveur autonome
+    #: le règle par ``BRAINED_MEMORY_DIR``.
+    memory_dir: str = field(default_factory=lambda: _env_str("MEMORY_DIR", ""))
+    #: Utilisateur du magasin (l'app ktem injecte l'utilisateur connecté ;
+    #: un serveur autonome laisse ``default``).
+    memory_user_id: str = field(default_factory=lambda: _env_str("MEMORY_USER", "default"))
+    #: Embedder de la mémoire : ``list[str] -> list[list[float]]``, **le même
+    #: modèle que celui de l'utilisateur** (celui du RAG), jamais un second —
+    #: sinon les scores ne sont pas comparables et le coût double (Synthèse
+    #: §4, décision finale). ``None`` = recherche 100 % lexicale (FTS5).
+    memory_embedder: Optional[Callable[[list[str]], list[list[float]]]] = None
+    #: Nom informatif de l'embedder, figé dans la table ``meta`` de la base.
+    memory_embed_model: str = field(
+        default_factory=lambda: _env_str("MEMORY_EMBED_MODEL", "")
+    )
+    #: Plafond disque par magasin (~1 Go) : au-delà, éviction des fenêtres
+    #: expirées puis des entrées les moins utilisées.
+    memory_max_db_bytes: int = field(
+        default_factory=lambda: _env_int("MEMORY_MAX_DB_BYTES", 1_000_000_000)
+    )
+    #: File d'écriture : 256 entrées, drop si pleine — une recherche ne doit
+    #: jamais attendre sa mémoire (étape 3).
+    memory_queue_size: int = field(
+        default_factory=lambda: _env_int("MEMORY_QUEUE_SIZE", 256)
+    )
+    #: Rappel : nombre de souvenirs injectés par recherche et budget (ms) —
+    #: fail-open : un rappel en échec ou trop lent ne doit jamais casser une
+    #: recherche.
+    memory_recall_k: int = field(default_factory=lambda: _env_int("MEMORY_RECALL_K", 5))
+    memory_recall_budget_ms: int = field(
+        default_factory=lambda: _env_int("MEMORY_RECALL_BUDGET_MS", 200)
+    )
+    #: Le brief est tronqué à cette longueur pour le rappel : c'est une clé de
+    #: recherche, pas un contexte.
+    memory_recall_brief_chars: int = field(
+        default_factory=lambda: _env_int("MEMORY_RECALL_BRIEF_CHARS", 600)
+    )
+    #: Chemin brut (``fast_search``) : top-N passages retenus écrits en
+    #: mémoire, `cited_count = 0` — sans cela, un utilisateur qui n'utilise
+    #: que ``fast_search`` ne remplit jamais sa mémoire (12.md, correction 2).
+    memory_raw_top_n: int = field(default_factory=lambda: _env_int("MEMORY_RAW_TOP_N", 5))
+    #: Poids de la branche mémoire dans la fusion : délibérément inférieur à
+    #: une source fraîche — la mémoire ne peut ni être noyée ni dominer.
+    memory_fusion_weight: float = field(
+        default_factory=lambda: _env_float("MEMORY_FUSION_WEIGHT", 0.7)
+    )
+    #: Impasses de scraping : une URL n'est plus candidate après ce nombre
+    #: d'échecs **répétés** dans la fenêtre (un seul échec reste une panne
+    #: passagère).
+    memory_url_fail_skip_count: int = field(
+        default_factory=lambda: _env_int("MEMORY_URL_FAIL_SKIP_COUNT", 2)
+    )
+    memory_url_fail_window_s: float = field(
+        default_factory=lambda: _env_float("MEMORY_URL_FAIL_WINDOW_S", 7 * 86400)
+    )
+    #: Purge physique des fenêtres expirées : au plus une passe par jour et
+    #: par magasin, dans le worker (jamais dans le chemin d'une recherche).
+    memory_purge_interval_s: float = field(
+        default_factory=lambda: _env_float("MEMORY_PURGE_INTERVAL_S", 86400)
+    )
     extra: dict = field(default_factory=dict)
 
     def profile_settings(self, profile: str) -> dict:

@@ -2602,6 +2602,29 @@ class BrainedSearchPage(BasePage):
                 "**Web providers** (queried in parallel): "
                 + ", ".join(result.trace.providers),
             ]
+        memory = getattr(result.trace, "memory", None) or {}
+        if memory:
+            lines += ["", "**Memory**", ""]
+            lines.append(
+                f"- recall: {memory.get('hits', 0)} hit(s) in "
+                f"{memory.get('recall_ms', 0)} ms"
+            )
+            if memory.get("urls_from_memory"):
+                lines.append(
+                    "- pages served from memory (not re-fetched): "
+                    + ", ".join(memory["urls_from_memory"])
+                )
+            if memory.get("impasses_skipped"):
+                lines.append(
+                    f"- {memory['impasses_skipped']} known-dead URL(s) skipped"
+                )
+            wrote = memory.get("wrote") or {}
+            if wrote.get("entries"):
+                lines.append(
+                    f"- stored: {wrote['entries']} entrie(s), "
+                    f"{wrote.get('urls_ok', 0)} URL(s) read, "
+                    f"{wrote.get('urls_failed', 0)} dead end(s)"
+                )
         lines += ["", "**Stages**", ""]
         lines += [
             f"- {stage} : {duration}s"
@@ -3200,7 +3223,15 @@ class BrainedSearchPage(BasePage):
         passage_rows = [
             [
                 p.id,
-                "RAG" if p.kind == "rag" else "Web",
+                (
+                    "RAG"
+                    if p.kind == "rag"
+                    else (
+                        "Web (memory)"
+                        if (p.metadata or {}).get("memory")
+                        else "Web"
+                    )
+                ),
                 p.source,
                 p.page_label or "",
                 p.date or "",

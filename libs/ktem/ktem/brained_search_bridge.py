@@ -705,6 +705,43 @@ def trace_journal_path() -> Path:
     return saves.kind_dir("optimization") / "search_traces.jsonl"
 
 
+def memory_dir() -> Path:
+    """Dossier des deux bases mémoire : ``<app_data>/memory``.
+
+    Un sous-dossier par utilisateur (``memory/<user>/web_memory.db``) : la
+    suppression d'un utilisateur emporte son magasin, et deux utilisateurs
+    ne partagent jamais leurs souvenirs.
+    """
+    return _app_data_dir() / "memory"
+
+
+def _memory_embedder():
+    """L'embedder de la mémoire : **celui du RAG de l'utilisateur**, jamais
+    un second (Synthèse §4, décision finale) — sinon les vecteurs de la
+    mémoire et ceux du RAG ne sont pas comparables et le coût double.
+
+    Rend ``(callable, nom)`` depuis le pool d'embeddings de l'app, ou
+    ``(None, "")`` : la mémoire retombe alors sur ``BRAINED_EMBED_*``
+    (serveur autonome) ou reste 100 % lexicale.
+    """
+    try:
+        from ktem.embeddings.manager import embedding_models_manager
+
+        model = embedding_models_manager.get_default()
+        name = embedding_models_manager.get_default_name()
+        if model is None or not name:
+            return None, ""
+
+        def _embed(texts: list) -> list:
+            out = model.invoke([str(t) for t in texts])
+            return [list(item.embedding or []) for item in out]
+
+        return _embed, str(name)
+    except Exception as exc:  # noqa: BLE001 - la mémoire reste lexicale
+        logger.info("embedder de la mémoire indisponible: %s", exc)
+        return None, ""
+
+
 def build_orchestrator(app, user_id) -> UnifiedSearchOrchestrator:
     """Construit l'orchestrateur pour un utilisateur donné de l'app ktem.
 
@@ -728,6 +765,7 @@ def build_orchestrator(app, user_id) -> UnifiedSearchOrchestrator:
         safesearch=provider_config.searxng_safesearch,
     )
     category_settings = load_category_settings()
+    memory_embedder = _memory_embedder()
     config = BrainedSearchConfig(
         category_engines=category_settings["engines"],
         category_providers=category_settings["providers"],
@@ -755,6 +793,12 @@ def build_orchestrator(app, user_id) -> UnifiedSearchOrchestrator:
         # Empreinte non secrète de la configuration : deux runs comparables
         # portent la même ; comparer deux empreintes différentes est invalide.
         config_fingerprint=configuration_fingerprint(),
+        # Mémoire de recherche (Mémoire/12.md) : magasin par utilisateur sous
+        # ``<app_data>/memory``, embedder = celui du RAG de l'utilisateur.
+        memory_dir=str(memory_dir()),
+        memory_user_id=str(user_id or "default"),
+        memory_embedder=memory_embedder[0],
+        memory_embed_model=memory_embedder[1],
     )
     return UnifiedSearchOrchestrator(config)
 

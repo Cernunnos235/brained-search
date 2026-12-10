@@ -140,6 +140,7 @@ class SettingsPage(BasePage):
         self.reasoning_tab()
         self.providers_tab()
         self.search_api_tab()
+        self.memory_tab()
 
     def on_subscribe_public_events(self):
         """
@@ -345,6 +346,19 @@ class SettingsPage(BasePage):
         """
         with gr.Tab("Search API settings"):
             self.search_api_keys = build_search_api_settings_section()
+
+    def memory_tab(self):
+        """Les deux mémoires : interrupteurs, état, revue des faits, oubli.
+
+        La mémoire de recherche est un réglage d'application (elle vaut pour
+        l'onglet, les agents et le serveur MCP de la même instance) ; la
+        mémoire personnelle est un consentement utilisateur. Les deux vivent
+        ici, à côté des autres réglages, pas dans la colonne de recherche.
+        """
+        from ktem.pages.memory_settings import build_memory_settings_section
+
+        with gr.Tab("Memory settings"):
+            self.memory_components = build_memory_settings_section(self._app)
 
     def reasoning_tab(self):
         with gr.Tab("Reasoning settings", visible=self._render_reasoning_tab):

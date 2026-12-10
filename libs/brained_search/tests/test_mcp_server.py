@@ -187,6 +187,12 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
                 "get_source",
                 "scrape_urls",
                 "settings",
+                # les trois outils mémoire font partie de la surface de base
+                # (Mémoire/12.md, étape 5) : la mémoire de recherche est
+                # interne, les faits personnels refusés sans consentement
+                "memory_recall",
+                "memory_save_fact",
+                "memory_forget",
             },
         )
 
@@ -204,6 +210,9 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
                 "get_source",
                 "scrape_urls",
                 "settings",
+                "memory_recall",
+                "memory_save_fact",
+                "memory_forget",
             },
         )
 

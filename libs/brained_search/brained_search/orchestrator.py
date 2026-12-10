@@ -100,6 +100,7 @@ from .llm2 import (
     select_urls,
     size_factor,
 )
+from .memory_writer import SearchMemory
 from .models import (
     Claim,
     Contradiction,
@@ -462,6 +463,10 @@ class UnifiedSearchOrchestrator:
         # tour) est tenu par le runtime, donc deux recherches simultanées sur
         # la même instance ne le mélangent pas.
         self.plugin_runtime = PluginRuntime(self)
+        # Mémoire de recherche (Mémoire/12.md) : garde ce qui est déjà payé.
+        # ``None`` quand elle est désactivée ou sans dossier de base — aucune
+        # lecture, aucune écriture, rien dans la trace.
+        self.memory = SearchMemory(self.config)
         if self.config.provider_plugins is None:
             from .provider_plugins import SearchPluginRegistry
 
@@ -2992,6 +2997,36 @@ class UnifiedSearchOrchestrator:
         )
         return [item["url"] for item in preselection.selected][:k]
 
+    def _memory_known_pages(self, urls: list[str]) -> dict[str, dict]:
+        """Pages déjà lues et **encore valides**, par URL, pour le court-circuit.
+
+        Rend des dictionnaires au format de :func:`scrape_urls`
+        (``url``/``text``/``title``/``date``), augmentés de
+        ``memory_hit_id``/``memory_fetched_at`` : la mémoire rend ici le
+        travail qu'une recherche précédent a payé, scrape compris. Fail-open
+        par construction (:meth:`SearchMemory.passages_for_urls` ne lève
+        jamais) — une mémoire muette redonne le scraping réseau, sans
+        dégrader la recherche.
+        """
+        if self.memory is None or not self.memory.enabled:
+            return {}
+        hits = self.memory.passages_for_urls(urls)
+        pages: dict[str, dict] = {}
+        for url in urls:
+            canon = normalize_url(url or "")
+            hit = hits.get(canon)
+            if hit is None:
+                continue
+            pages[url] = {
+                "url": url,
+                "text": str(getattr(hit, "text", "") or ""),
+                "title": str(getattr(hit, "title", "") or ""),
+                "date": str(getattr(hit, "published_at", "") or ""),
+                "memory_hit_id": getattr(hit, "id", ""),
+                "memory_fetched_at": str(getattr(hit, "fetched_at", "") or ""),
+            }
+        return pages
+
     async def _scrape_web_hits(
         self,
         request: SearchRequest,
@@ -3021,6 +3056,17 @@ class UnifiedSearchOrchestrator:
         # passage utile. L'enrichissement est borné (quelques DOI, temps
         # restant) et ne lève jamais : au pire, les URL d'origine sont lues.
         all_hits = await self._open_access_urls(request, trace, all_hits, remaining)
+        # Mémoire, impasses (étape 4) : une URL en échec **répété** et récent
+        # (404, paywall) ne consomme plus ni sélection ni vague de scraping —
+        # un seul échec reste une panne passagère et est retenté.
+        memory_known: dict[str, dict] = {}
+        if self.memory is not None and self.memory.enabled:
+            trace.memory.setdefault("enabled", True)
+            impasses = self.memory.failed_urls()
+            if impasses:
+                kept_hits = [h for h in all_hits if h.url not in impasses]
+                trace.memory["impasses_skipped"] = len(all_hits) - len(kept_hits)
+                all_hits = kept_hits
         sel = self.sel_llm_settings(request)
         llm2 = self.resolve_llm2(request.llm2_name, request.llm2_fallbacks, sel)
         selection_freshness = opts.freshness
@@ -3068,6 +3114,14 @@ class UnifiedSearchOrchestrator:
         speculative = self._speculative_urls(
             all_hits, request, opts, settings, selection_freshness
         )
+        # Mémoire, pages déjà lues (étape 4) : une URL connue et encore
+        # fraîche est servie par le souvenir, pas par le réseau — le critère
+        # physique (« zéro requête réseau pour une URL connue valide ») et le
+        # critère de fusion (« réponse sourcée quand le web tombe ») restent
+        # ainsi deux mécanismes distincts et diagnosticables.
+        if self.memory is not None and self.memory.enabled:
+            memory_known = self._memory_known_pages(speculative)
+            speculative = [u for u in speculative if u not in memory_known]
         speculative_task = (
             asyncio.create_task(
                 scrape_urls(speculative, budget_s=scrape_budget, **scrape_kwargs)
@@ -3120,6 +3174,14 @@ class UnifiedSearchOrchestrator:
         candidates = [s["url"] for s in selection.selected]
         urls = candidates[: settings.max_urls]
         reserve = candidates[settings.max_urls :]
+        # la mémoire étend son court-circuit aux URL retenues et à la
+        # réserve : elles ne seront pas téléchargées une seconde fois
+        if self.memory is not None and self.memory.enabled:
+            memory_known.update(
+                self._memory_known_pages(
+                    [u for u in urls + reserve if u not in memory_known]
+                )
+            )
 
         # Pages d'un plugin ``scraper`` : le plugin a déjà filtré, elles ne
         # passent donc ni par sel_LLM ni par la réserve. Quota et dédup d'URL
@@ -3163,6 +3225,17 @@ class UnifiedSearchOrchestrator:
             speculative_pages, _speculative_errors = await speculative_task
             raw_passages = [p for p in speculative_pages if p.get("url") in set(urls)]
         scraped = {p["url"] for p in raw_passages}
+        # pages servies par la mémoire : elles comptent comme lues sans avoir
+        # été scrapées (le texte a été payé lors d'une recherche précédente)
+        served_from_memory: list[str] = []
+        for url in urls:
+            page = memory_known.get(url)
+            if page is not None and url not in scraped:
+                raw_passages.append(page)
+                scraped.add(url)
+                served_from_memory.append(url)
+        if served_from_memory:
+            trace.memory["urls_from_memory"] = sorted(served_from_memory)
         missing = [u for u in urls if u not in scraped]
         if missing:
             # le reste partage le quota de l'étape avec la vague spéculative
@@ -3231,6 +3304,18 @@ class UnifiedSearchOrchestrator:
         passages: list[Passage] = []
         for i, p in enumerate(raw_passages, start=1):
             info = selection_meta.get(p["url"]) or {}
+            memory_meta: Optional[dict] = None
+            if p.get("memory_hit_id"):
+                # page servie par la mémoire : le marqueur porte les trois
+                # contrats (balisage sum_LLM, poids de fusion, anti-boucle à
+                # l'écriture) et l'interface peut dire « source connue, non
+                # re-fetchée »
+                memory_meta = {
+                    "hit_id": p["memory_hit_id"],
+                    "url": p["url"],
+                    "fetched_at": p.get("memory_fetched_at", ""),
+                    "published_at": p.get("date", ""),
+                }
             passages.append(
                 Passage(
                     id=f"w{i}",
@@ -3248,7 +3333,8 @@ class UnifiedSearchOrchestrator:
                             "date": info.get("date"),
                             "reason": info.get("reason", ""),
                             "used_fallback": selection.used_fallback,
-                        }
+                        },
+                        **({"memory": memory_meta} if memory_meta else {}),
                     },
                 )
             )
@@ -3337,6 +3423,14 @@ class UnifiedSearchOrchestrator:
         for i, p in enumerate(allp, start=1):
             if not p.rerank_score:
                 p.rerank_score = 1.0 / (60 + i)
+        # passages servis par la mémoire : poids délibérément inférieur à une
+        # source fraîche (étape 4) — la mémoire comble les trous quand le
+        # scraping s'écroule, elle ne domine jamais un web qui répond
+        memory_weight = float(getattr(self.config, "memory_fusion_weight", 0.7) or 0)
+        if memory_weight and memory_weight != 1.0:
+            for p in allp:
+                if (p.metadata or {}).get("memory"):
+                    p.rerank_score *= memory_weight
         allp.sort(key=lambda p: p.rerank_score, reverse=True)
         # une page très longue ne doit pas remplir tout le contexte
         allp = cap_per_source(
@@ -3515,6 +3609,103 @@ class UnifiedSearchOrchestrator:
             raise asyncio.TimeoutError()
         return future.result()
 
+    # ------------------------------------------------------------- mémoire
+    async def _memory_recall(
+        self,
+        request: SearchRequest,
+        trace: Trace,
+        remaining: Callable[[], float],
+    ) -> list:
+        """Rappel des souvenirs sur le brief, borné et fail-open.
+
+        Le budget est le sien (``MEMORY_RECALL_BUDGET_MS``, 200 ms par
+        défaut), plafonné par le temps restant de la recherche : le rappel
+        court **en parallèle** du RAG et du Web, il ne doit pas retarder la
+        réponse. Un échec (base indisponible, délai) laisse la trace dire
+        « mémoire silencieuse » au lieu de casser la recherche.
+        """
+        if self.memory is None or not self.memory.enabled:
+            return []
+        t0 = time.monotonic()
+        budget_s = max(
+            0.05,
+            min(remaining(), float(self.config.memory_recall_budget_ms) / 1000.0),
+        )
+        brief = (request.brief or "")[
+            : max(1, int(self.config.memory_recall_brief_chars))
+        ]
+        try:
+            hits = await self._run_bounded(self.memory.recall, budget_s, brief)
+        except Exception as e:
+            logger.info("rappel mémoire en échec: %s", e)
+            hits = []
+        trace.memory.update(
+            {
+                "enabled": True,
+                "recall_ms": round((time.monotonic() - t0) * 1000, 1),
+                "hits": len(hits),
+            }
+        )
+        return list(hits)
+
+    def _memory_passages(self, hits: list) -> list[Passage]:
+        """Souvenirs du rappel en passages Web marqués ``memory``.
+
+        Ils gardent leur URL et leur citation exacte : la vérification
+        lexicale des citations continue de fonctionner contre le texte
+        stocké. Le marqueur ``metadata["memory"]`` porte trois contrats —
+        balisage ``<memory_source>`` côté sum_LLM (llm1), poids réduit dans
+        la fusion, et **exclusion de l'écriture** (un rappel ne doit pas se
+        réécrire à chaque recherche).
+        """
+        passages: list[Passage] = []
+        for i, hit in enumerate(hits, start=1):
+            text = str(getattr(hit, "text", "") or "")
+            if not text.strip():
+                continue
+            url = str(getattr(hit, "url", "") or "")
+            passages.append(
+                Passage(
+                    id=f"m{i}",
+                    kind="web",
+                    text=text,
+                    quote=str(getattr(hit, "quote", "") or text[:300]),
+                    source=url or "mémoire de recherche",
+                    url=url or None,
+                    title=str(getattr(hit, "title", "") or ""),
+                    date=str(getattr(hit, "published_at", "") or "") or None,
+                    metadata={
+                        "memory": {
+                            "hit_id": getattr(hit, "id", ""),
+                            "url": url,
+                            "fetched_at": str(getattr(hit, "fetched_at", "") or ""),
+                            "published_at": str(
+                                getattr(hit, "published_at", "") or ""
+                            ),
+                            "score": getattr(hit, "score", 0.0),
+                        },
+                        "selection": {
+                            "page_type": "memory",
+                            "reason": "souvenir d'une recherche précédente",
+                            "used_fallback": False,
+                            "score": None,
+                            "date": str(getattr(hit, "published_at", "") or ""),
+                        },
+                    },
+                )
+            )
+        return passages
+
+    def _memory_after(self, result: SearchResult, *, raw: bool) -> None:
+        """Écrit la recherche finie en mémoire (après la réponse, jamais bloquant)."""
+        if self.memory is None or not self.memory.enabled:
+            return
+        try:
+            info = self.memory.after_research(result, raw=raw)
+            result.trace.memory["wrote"] = info
+        except Exception as e:  # noqa: BLE001 - la mémoire ne casse jamais la réponse
+            logger.info("écriture mémoire impossible: %s", e)
+
     async def _retrieve(
         self,
         request: SearchRequest,
@@ -3583,6 +3774,16 @@ class UnifiedSearchOrchestrator:
         web_plugin_task = asyncio.create_task(_run_plugin_group(("llm2", "scraper")))
         plugin_task = asyncio.create_task(_run_plugin_group(("llm1", "output")))
 
+        # Branche mémoire (Mémoire/12.md, étape 4) : rappel sur le brief, en
+        # parallèle du RAG et du Web. Budget propre (200 ms par défaut) et
+        # fail-open : un rappel lent ou en échec vaut une mémoire vide, la
+        # recherche ne l'attend jamais.
+        memory_task: Optional[asyncio.Task] = None
+        if self.memory is not None and self.memory.enabled:
+            memory_task = asyncio.create_task(
+                _branch("memory", self._memory_recall(request, trace, remaining))
+            )
+
         rag_task = asyncio.create_task(
             _branch("rag", self._run_rag(request, settings, trace))
         )
@@ -3614,6 +3815,8 @@ class UnifiedSearchOrchestrator:
             )
         )
         tasks = {rag_task, web_task, plugin_task}
+        if memory_task is not None:
+            tasks.add(memory_task)
         done, pending = await asyncio.wait(tasks, timeout=remaining())
 
         # une branche interrompue ne doit pas faire perdre l'autre : ce qui est
@@ -3696,6 +3899,19 @@ class UnifiedSearchOrchestrator:
         # instance ne mélangent pas leurs données de plugins ``output``
         self.plugin_runtime.store_outputs(search_id, plugin_batch, MAX_TRACKED_SEARCHES)
 
+        # souvenirs du rappel : des passages Web déjà lus, marqués ``memory``
+        # (poids de fusion réduit, balisage ``<memory_source`` côté sum_LLM,
+        # jamais réécrits en mémoire — anti-boucle)
+        memory_hits: list = []
+        if memory_task is not None:
+            if memory_task in done and not memory_task.cancelled():
+                try:
+                    memory_hits = memory_task.result()
+                except Exception as e:
+                    logger.info("rappel mémoire en échec: %s", e)
+            memory_hits = memory_hits or []
+        memory_p = self._memory_passages(memory_hits)
+
         # le reranking a son propre budget : il ne doit pas manger la synthèse
         try:
             return await self._run_bounded(
@@ -3704,7 +3920,7 @@ class UnifiedSearchOrchestrator:
                 request,
                 settings,
                 rag_p,
-                web_p + plugin_p,
+                web_p + plugin_p + memory_p,
             )
         except asyncio.TimeoutError:
             errors.append(
@@ -3766,6 +3982,8 @@ class UnifiedSearchOrchestrator:
                 },
             },
         )
+        # chemin brut : top-N final en mémoire, cited_count = 0 (correction 2)
+        self._memory_after(result, raw=True)
         self.record_search(
             result,
             request=request,
@@ -4063,6 +4281,8 @@ class UnifiedSearchOrchestrator:
                 },
             },
         )
+        # chemin avec synthèse : passages cités + entrée de synthèse
+        self._memory_after(result, raw=False)
         self.record_search(
             result,
             request=request,
