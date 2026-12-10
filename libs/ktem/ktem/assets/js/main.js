@@ -283,4 +283,73 @@ function run() {
     chatInput.dispatchEvent(new Event("input", { bubbles: true }));
     chatInput.focus();
   };
+
+  // Thème clair / sombre mémorisé dans le navigateur.
+  //
+  // Le bouton existe déjà (`elem_id="toggle-dark-button"`, page Chat) et son
+  // `js=` côté Python bascule la classe `dark` du `body` sans retenir le choix :
+  // au rechargement, l'utilisateur retombait en clair. On reprend donc la
+  // bascule ici, en un seul endroit, et on l'enregistre. Interception en phase
+  // de capture : elle passe avant le gestionnaire Gradio du bouton, donc une
+  // seule bascule et aucun aller-retour serveur.
+  const THEME_KEY = "brained-theme";
+
+  const applyTheme = (theme) => {
+    const dark = theme === "dark";
+    document.body.classList.toggle("dark", dark);
+    const button = document.getElementById("toggle-dark-button");
+    if (button) {
+      button.setAttribute("aria-pressed", dark ? "true" : "false");
+      button.title = dark ? "Switch to light mode" : "Switch to dark mode";
+    }
+  };
+
+  globalThis.toggleBrainedTheme = () => {
+    const theme = document.body.classList.contains("dark") ? "light" : "dark";
+    applyTheme(theme);
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch (e) {
+      // stockage refusé (navigation privée) : le choix ne survivra pas, l'écran
+      // reste juste
+    }
+    return theme;
+  };
+
+  const savedTheme = (() => {
+    try {
+      return localStorage.getItem(THEME_KEY);
+    } catch (e) {
+      return null;
+    }
+  })();
+  // Sans choix enregistré, on suit le système : c'est le seul défaut qui ne
+  // surprend personne dans les deux cas.
+  const systemDark =
+    window.matchMedia &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches;
+  applyTheme(savedTheme || (systemDark ? "dark" : "light"));
+
+  // Gradio peut réexécuter ce fichier (reconnexion, re-rendu) : sans ce verrou,
+  // le même clic serait traité deux fois et le thème reviendrait au départ.
+  if (!globalThis.brainedThemeMounted) {
+    globalThis.brainedThemeMounted = true;
+    document.addEventListener(
+      "click",
+      (event) => {
+        const target = event.target;
+        if (
+          !target ||
+          typeof target.closest != "function" ||
+          !target.closest("#toggle-dark-button")
+        ) {
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        globalThis.toggleBrainedTheme();
+      },
+      true
+    );
+  }
 }

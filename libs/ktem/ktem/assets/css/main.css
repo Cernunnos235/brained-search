@@ -137,7 +137,9 @@ td {
 }
 
 mark {
-  background-color: #10b981;
+  /* accent du thème, pas un vert en dur : le surlignage suit clair/sombre */
+  background-color: var(--color-accent-soft);
+  color: var(--body-text-color);
 }
 
 /* clpse */
@@ -346,7 +348,7 @@ pdfjs-viewer-element {
   /* 1 */
   height: 1em;
   width: 2em;
-  background: #8f8f8f;
+  background: var(--border-color-primary);
   border-radius: 1em;
   position: relative;
   top: 2px;
@@ -368,11 +370,11 @@ pdfjs-viewer-element {
   -webkit-transform: translate3d(100%, 0, 0);
   -moz-transform: translate3d(100%, 0, 0);
   transform: translate3d(100%, 0, 0);
-  background: #12df9a;
+  background: var(--background-fill-primary);
 }
 
 .switch:has(> input:checked) {
-  background: #0c895f;
+  background: var(--color-accent);
 }
 
 /* Bot animation */
@@ -396,7 +398,7 @@ details.evidence {
 }
 
 .message a.citation {
-  color: #10b981;
+  color: var(--link-text-color);
   text-decoration: none;
 }
 
@@ -436,7 +438,7 @@ tbody:not(.row_odd) {
 svg.markmap {
   width: 100%;
   height: 100%;
-  font-family: Quicksand, sans-serif;
+  font-family: var(--font);
   font-size: 15px;
 }
 
@@ -470,5 +472,125 @@ div.markmap {
   align-self: center;
   font-size: 18px;
   line-height: 46px;
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
+}
+
+/* Couleurs des deux boutons : sobres, sans rouge ni accent vif. ▶ prend l'encre
+   du texte (surface pleine, glyphe inversé) ; ⏹ reste un contour, pour que
+   « arrêter » ne soit pas plus voyant que « lancer ». Les deux passent par les
+   variables du thème, donc le contraste tient dans les deux modes. */
+#chat-start-btn {
+  background: var(--body-text-color) !important;
+  border: 1px solid var(--body-text-color) !important;
+  color: var(--body-background-fill) !important;
+}
+
+#chat-start-btn:hover {
+  background: var(--body-text-color-subdued) !important;
+  border-color: var(--body-text-color-subdued) !important;
+}
+
+#chat-stop-btn {
+  background: transparent !important;
+  border: 1px solid var(--border-color-primary) !important;
+  color: var(--body-text-color-subdued) !important;
+}
+
+#chat-stop-btn:hover {
+  background: var(--background-fill-secondary) !important;
+  border-color: var(--body-text-color-subdued) !important;
+  color: var(--body-text-color) !important;
+}
+
+/* ---------------------------------------------------------------------------
+   Rendu sobre et géométrique : des repères nets, pas de néon.
+
+   Aucune couleur littérale n'entre ici. Le basculement clair/sombre se fait par
+   la classe `dark` du `body` (main.js) : une valeur en dur casserait l'un des
+   deux modes. Les accents viennent donc du thème (`assets/theme.py`).
+--------------------------------------------------------------------------- */
+body {
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+/* libellés de blocs et de sous-onglets : gras et espacés, pour structurer
+   l'écran sans agrandir la police (la densité des réglages doit rester) */
+.block-label,
+.block-label span,
+.tab-nav button {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* focus clavier : le thème pose une bordure de focus de la couleur du fond des
+   champs, donc invisible ; un liseré d'accent le rend perceptible partout */
+.gradio-container input:focus-visible,
+.gradio-container textarea:focus-visible,
+.gradio-container select:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+/* tableaux (résultats de recherche, listes de réglages) : en-têtes du même
+   poids que les libellés de blocs */
+.gradio-container table thead th {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* ---------------------------------------------------------------------------
+   Boutons, onglets et surfaces : géométrie nette, contraste tenu.
+
+   Même règle que le bloc précédent — uniquement des variables du thème, donc un
+   seul jeu de règles pour le clair et le sombre. Les `elem_id` (boutons de chat,
+   barre d'en-tête, « Save & Close ») gardent leurs règles dédiées plus haut :
+   rien ici ne les cible.
+--------------------------------------------------------------------------- */
+.gradio-container button {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  transition: background-color 0.15s ease, border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+/* l'onglet actif est souligné d'un filet d'accent au lieu d'être encadré : la
+   ligne de base des libellés reste alignée, l'œil suit un seul repère */
+.tab-nav button.selected {
+  box-shadow: inset 0 -2px 0 var(--color-accent);
+}
+
+/* traces, JSON et extraits techniques : la monospace du thème, partout */
+pre,
+code,
+kbd,
+samp {
+  font-family: var(--font-mono);
+}
+
+/* accordéons (sources, réglages repliés) : titre net, même poids que les
+   libellés de blocs */
+details > summary {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+/* tableaux : en-tête sur le fond secondaire et filet bas, pour séparer
+   l'en-tête des données dans les deux modes */
+.gradio-container table thead th {
+  background: var(--background-fill-secondary);
+  border-bottom: 1px solid var(--border-color-primary);
+}
+
+/* barres de défilement : angle vif, comme le reste des surfaces */
+::-webkit-scrollbar-thumb {
+  border-radius: var(--radius-sm);
 }
