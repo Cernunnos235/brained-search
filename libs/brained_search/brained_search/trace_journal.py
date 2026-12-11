@@ -71,6 +71,23 @@ def _errors(result: Any) -> list[dict[str, str]]:
     return out
 
 
+def _selection(trace: Any) -> dict[str, Any]:
+    """Route de la présélection et délai qui lui a été accordé.
+
+    Recopiés depuis ``trace.selection`` (écrit par l'orchestrateur) : sans eux,
+    une recherche qui a rendu deux URL faute de modèle ressemble à une
+    recherche qui a jugé deux URL suffisantes.
+    """
+    selection = (
+        dict(getattr(trace, "selection", None) or {}) if trace is not None else {}
+    )
+    return {
+        "route": str(selection.get("route") or ""),
+        "used_fallback": bool(selection.get("used_fallback")),
+        "timeout_s": selection.get("timeout_s"),
+    }
+
+
 def build_record(
     result: Any,
     *,
@@ -90,6 +107,11 @@ def build_record(
     ``provider_calls`` vient de :func:`brained_search.usage.delta` : appels
     réellement envoyés par fournisseur, échecs et durée cumulée.
     """
+    # import tardif : ``config`` importe ce module, et ``models`` importe
+    # ``categories``, qui importe ``config`` — un import en tête fermerait le
+    # cycle avant que ``config`` n'existe.
+    from .models import rejection_reasons
+
     trace = getattr(result, "trace", None)
     request = getattr(result, "request", None) or {}
     settings_echo = request.get("settings") if isinstance(request, dict) else None
@@ -164,6 +186,13 @@ def build_record(
             )
             if key in tokens
         },
+        "selection": _selection(trace),
+        # ``urls_rejected`` ne dit que « combien » ; l'histogramme dit
+        # **pourquoi** une recherche a retenu deux pages sur dix-neuf, et c'est
+        # ce qui se compare d'une recherche à l'autre.
+        "rejected_reasons": rejection_reasons(
+            getattr(trace, "urls_rejected", None) or [] if trace is not None else []
+        ),
         "errors": _errors(result),
         "second_pass": second_pass,
         "first_pass": first_pass,
@@ -274,11 +303,18 @@ class TraceJournal:
         )
         profiles: dict[str, int] = {}
         calls: dict[str, int] = {}
+        routes: dict[str, int] = {}
+        reasons: dict[str, int] = {}
         for item in records:
             name = str(item.get("profile") or "?")
             profiles[name] = profiles.get(name, 0) + 1
             for provider, entry in (item.get("provider_calls") or {}).items():
                 calls[provider] = calls.get(provider, 0) + int(entry.get("calls") or 0)
+            route = str((item.get("selection") or {}).get("route") or "")
+            if route:
+                routes[route] = routes.get(route, 0) + 1
+            for reason, count in (item.get("rejected_reasons") or {}).items():
+                reasons[reason] = reasons.get(reason, 0) + int(count)
         return {
             "records": len(records),
             "window": limit,
@@ -294,6 +330,8 @@ class TraceJournal:
             ),
             "claims_verified_ratio": round(verified / claims, 3) if claims else None,
             "provider_calls": calls,
+            "selection_routes": routes,
+            "rejected_reasons": reasons,
             "second_passes": sum(1 for item in records if item.get("second_pass")),
             "journal": str(self.path),
         }

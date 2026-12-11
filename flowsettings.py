@@ -142,12 +142,12 @@ KH_EMBEDDINGS = {}
 KH_RERANKINGS = {}
 
 # Le nom de chaque entrée du pool est le **nom précis du modèle** (ex.
-# « baidu/ernie-5.5-flash-preview:free », « kimi-k3.1-pro ») : c'est ce nom qui
-# s'affiche dans tous les menus (agents du chat, recherche unifiée, Resources,
-# réglages des collections) et qui sert d'identifiant dans les réglages et les
-# variables BRAINED_LLM1_NAME / etc. Un même modèle servi par deux
-# fournisseurs reçoit le libellé du fournisseur entre parenthèses pour le
-# distinguer (voir ``_p``).
+# « nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free », « kimi-k3.1-pro ») :
+# c'est ce nom qui s'affiche dans tous les menus (agents du chat, recherche
+# unifiée, Resources, réglages des collections) et qui sert d'identifiant dans
+# les réglages et les variables BRAINED_LLM1_NAME / etc. Un même modèle servi
+# par deux fournisseurs reçoit le libellé du fournisseur entre parenthèses pour
+# le distinguer (voir ``_p``).
 # Les installations existantes sont migrées au démarrage via KH_POOL_RENAMES
 # (voir plus bas) : ancien nom du pool -> nom du modèle, sans suppression ni
 # perte des réglages, et les anciens noms (fournisseur seul, puis étiquette
@@ -185,40 +185,76 @@ _DEEPSEEK_REASONER_MODEL = config(
 _ZAI_CHAT_MODEL = config("ZAI_CHAT_MODEL", default="glm-4.6")
 _KIMI_CHAT_MODEL = config("KIMI_CHAT_MODEL", default="kimi-k2-0905-preview")
 _OPENROUTER_FLASH_MODEL = config(
-    "OPENROUTER_FLASH_MODEL", default="baidu/ernie-5.5-flash-preview:free"
+    "OPENROUTER_FLASH_MODEL",
+    default="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
 )
 # LLM1 (synthèse de la recherche unifiée) : modèle OpenRouter par défaut, puis
 # deux replis en cascade chez le même fournisseur. Le défaut doit être un slug
 # **effectivement servi** : un modèle retiré (particle-ai/particle-1:free est
-# passé payant) laisse la cascade enchaîner des modèles lents et épuise la
-# deadline de synthèse (mesuré : plus de réponse du tout).
+# passé payant, baidu/ernie-5.5-flash-preview:free a disparu du catalogue le
+# 2026-12-11, mistralai/mistral-small-3.2-24b-instruct répond 404 « no provider
+# serves this model ») laisse la cascade enchaîner des modèles muets et épuise
+# la deadline de synthèse (mesuré : plus de réponse du tout).
 #
-# Le défaut reste `baidu/ernie-5.5-flash-preview:free` : il est lent (30,6 s
-# mesurés sur 20 passages / 18,7 k caractères, contre 10,2 s pour
-# `mistral-small-3.2-24b`) mais c'est le seul qui rende une synthèse utilisable.
-# La lenteur est donc absorbée côté **budget**, pas côté modèle : `balanced`
-# réserve 33 s à la synthèse (4.md §4.29). Les replis plus rapides ne servent
-# qu'à sauver la réponse quand ernie ne répond pas.
+# Mesuré le 2026-12-11 sur le prompt de synthèse du dépôt (5 passages,
+# 3,1 k caractères, plafond de sortie à 900 jetons) :
+#
+# | modèle                                              | délai   | sortie         |
+# | --------------------------------------------------- | ------- | -------------- |
+# | nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free   | 10,7 s  | JSON valide    |
+# | nvidia/nemotron-3-ultra-550b-a55b:free               | 33,9 s  | JSON valide    |
+# | nvidia/nemotron-3.5-super-vl:free                    | 9,4 s   | **vide** (900 jetons de raisonnement, `finish_reason: length`) |
+# | recursive/flint-v1.1:free, nemotron-3.5-lightning    | 14-32 s | **vide** (idem) |
+# | google/gemma-4-31b-it:free, meta/muse-ember-1.1:free | < 1 s   | 429 « rate-limited upstream » |
+#
+# Le petit modèle libre est donc le défaut : il rend un JSON complet en 10,7 s,
+# dans les 33 s que `balanced` réserve à la synthèse (4.md §4.29). Le gros
+# nemotron libre reste le premier repli — plus lent, mais il répond — et le
+# modèle à très grand contexte ferme la marche.
 _OPENROUTER_LLM1_MODEL = config(
-    "OPENROUTER_LLM1_MODEL", default="baidu/ernie-5.5-flash-preview:free"
+    "OPENROUTER_LLM1_MODEL",
+    default="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
 )
 _OPENROUTER_LLM1_FALLBACK1_MODEL = config(
-    "OPENROUTER_LLM1_FALLBACK1_MODEL", default="nvidia/nemotron-3.5-super-vl:free"
+    "OPENROUTER_LLM1_FALLBACK1_MODEL",
+    default="nvidia/nemotron-3-ultra-550b-a55b:free",
 )
 _OPENROUTER_LLM1_FALLBACK2_MODEL = config(
     "OPENROUTER_LLM1_FALLBACK2_MODEL",
-    default="mistralai/mistral-small-3.2-24b-instruct",
+    default="nvidia/nemotron-3.5-super-vl:free",
 )
-# LLM2 (présélection des URL de la recherche unifiée) : petit modèle OpenRouter
-# dédié, puis deux replis en cascade chez le même fournisseur.
-# Repli 1 : `inclusionai/ling-3.0-tiny` était **mort** (OpenRouter : « no
-# provider serves this model anymore », 404 — mesuré 2026-12-02) ; remplacé par
-# `inclusionai/ling-3.1-flash`, servi, même famille inclusionai.
+# LLM2 (présélection des URL de la recherche unifiée) : modèle OpenRouter
+# dédié, puis deux replis en cascade chez le même fournisseur. Choisi par
+# l'utilisateur (2026-12-11) : `meta/muse-ember-1.1:free`, repli
+# `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`.
+#
+# ⚠️ **Les deux sont des raisonneurs**, et c'est mesuré sur le prompt réel de
+# présélection (24 candidats, 6 215 caractères) :
+#
+# | modèle | réglage | délai | sortie | JSON |
+# |---|---|---|---|---|
+# | muse-ember | `max_tokens` 900 | 3,3 s | 900 (898 de raisonnement) | **vide** |
+# | muse-ember | `max_tokens` 2 500 | 6,9 s | 2 500 (2 498) | **vide** |
+# | muse-ember | `max_tokens` 8 000 | 14,9 s | 5 162 (4 029) | **valide, 8 URL** |
+# | muse-ember | `reasoning.effort=low`, 1 500 | 10,0 s | 1 500 (845) | tronqué |
+# | nano-omni | `max_tokens` 3 000 | 29,4 s | 3 000 (3 000) | **vide** |
+#
+# Conséquence à connaître : le raisonnement est **obligatoire** chez muse-ember
+# (un `reasoning.enabled=false` rend `400 « Reasoning is mandatory for this
+# endpoint »`) et il consomme tout le plafond de sortie avant d'écrire la
+# première accolade. La présélection n'a donc de réponse qu'avec un plafond de
+# sortie large (~6 000 jetons, preset `medium-reasoning` ou `medium`), et elle
+# coûte alors ~15 s — que la part « select » de la deadline doit laisser passer
+# (2,5 s à 25 s d'échéance, 7,5 s à 75 s) : en dessous, sel_LLM expire et la
+# sélection est rendue par les règles (route `llm+rules` / `rules` dans la
+# trace). Le repli `liquid/lfm-3-1.7b:free` (petit, rapide, 8 192 jetons durs)
+# reste la chaîne OpenRouter du rôle, donc le dernier recours.
 _OPENROUTER_LLM2_MODEL = config(
-    "OPENROUTER_LLM2_MODEL", default="liquid/lfm-3-1.7b:free"
+    "OPENROUTER_LLM2_MODEL", default="meta/muse-ember-1.1:free"
 )
 _OPENROUTER_LLM2_FALLBACK1_MODEL = config(
-    "OPENROUTER_LLM2_FALLBACK1_MODEL", default="nvidia/nemotron-3.5-lightning:free"
+    "OPENROUTER_LLM2_FALLBACK1_MODEL",
+    default="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
 )
 _OPENROUTER_LLM2_FALLBACK2_MODEL = config(
     "OPENROUTER_LLM2_FALLBACK2_MODEL", default="nvidia/nemotron-3.5-super-vl:free"
@@ -648,7 +684,8 @@ if _api_key("OLLAMA_API_KEY"):
 # (les replis LLM1/LLM2 de ktem.brained_search_bridge passent aussi par là).
 # Comme « LLM for relevant scoring » reprend le LLM par défaut du pool
 # (ktem/index/file/pipelines.py), ce champ vaut le nom précis du modèle
-# (ex. « baidu/ernie-5.5-flash-preview:free ») sans réglage supplémentaire.
+# (ex. « nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free ») sans réglage
+# supplémentaire.
 if OPENROUTER_API_KEY:
     KH_LLMS[_p("or", _OPENROUTER_FLASH_MODEL)] = {
         "spec": {
@@ -664,6 +701,31 @@ if OPENROUTER_API_KEY:
         # OpenAI soit définie ou non.
         "default": True,
     }
+    # sel_LLM (LLM2) : le modèle de présélection et son premier repli sont des
+    # entrées du pool comme les autres. Sans elles, le nom choisi dans l'onglet
+    # ne se résout pas (le pont journalise « introuvable dans le pool », se
+    # rabat sur le défaut — Gemini, 20 requêtes gratuites par jour — et le
+    # modèle demandé n'est essayé qu'en **dernier** recours par la chaîne
+    # OpenRouter). Le délai client est celui du rôle : 60 s, parce que ce modèle
+    # sert aussi le plan de recherche.
+    for _llm2_model in (
+        _OPENROUTER_LLM2_MODEL,
+        _OPENROUTER_LLM2_FALLBACK1_MODEL,
+    ):
+        _llm2_name = _p("or", _llm2_model)
+        if _llm2_model and _llm2_name not in KH_LLMS:
+            KH_LLMS[_llm2_name] = {
+                "spec": {
+                    "__type__": "kotaemon.llms.ChatOpenAI",
+                    "base_url": config(
+                        "OPENROUTER_API_BASE", default="https://openrouter.ai/api/v1"
+                    ),
+                    "model": _llm2_model,
+                    "api_key": OPENROUTER_API_KEY,
+                    "timeout": 60,
+                },
+                "default": False,
+            }
     # LLM1 : modèle de synthèse de la recherche unifiée.
     KH_LLMS[_p("or", _OPENROUTER_LLM1_MODEL)] = {
         "spec": {
@@ -813,6 +875,24 @@ KH_LLM2_OPENROUTER_CHAIN = [
     _OPENROUTER_LLM2_FALLBACK1_MODEL,
     _OPENROUTER_LLM2_FALLBACK2_MODEL,
 ]
+
+# Modèles **retirés du catalogue** par leur fournisseur : l'entrée du pool est
+# supprimée au démarrage (ktem.utils.pool_prune.retire_pool_entries). Sans
+# cette liste, une installation existante garde indéfiniment un modèle qui ne
+# répond plus, l'affiche dans tous les menus et le rejoue à chaque recherche —
+# mesuré : « baidu/ernie-5.5-flash-preview:free » n'existe plus chez OpenRouter
+# (le catalogue ne sert que « baidu/ernie-5.5-flash-preview », payant), et
+# « mistralai/mistral-small-3.2-24b-instruct » répond 404 « no provider serves
+# this model ». Les noms préfixés (« or-… ») sont retirés aussi : ils viennent
+# de la convention d'avant le renommage.
+KH_POOL_RETIRED = {
+    "llm": (
+        "baidu/ernie-5.5-flash-preview:free",
+        "or-baidu/ernie-5.5-flash-preview:free",
+        "mistralai/mistral-small-3.2-24b-instruct",
+        "or-mistralai/mistral-small-3.2-24b-instruct",
+    ),
+}
 
 # Migration des installations existantes : entrées du pool créées sous un
 # ancien nom — fournisseur seul (« azure », « openai »…), nom du modèle, ou

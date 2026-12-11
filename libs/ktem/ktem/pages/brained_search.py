@@ -56,6 +56,7 @@ from brained_search.models import (
     LLMFallback,
     SearchOptions,
     limit_languages,
+    rejection_reasons,
 )
 from brained_search.planner import ResearchPlan, plan_research
 from brained_search.providers.searxng import STANDARD_CATEGORIES
@@ -468,6 +469,28 @@ def _anysearch_caption() -> str:
         "results. Override one category with "
         "`BRAINED_ANYSEARCH_<CATEGORY>_TAG=domain.sub_domain`."
     )
+
+
+def _rejected_rows(rejected) -> list[list[str]]:
+    """Rejets **regroupés par raison** : une ligne par raison, pas par URL.
+
+    Une recherche qui écartait dix-huit URL sur le même quota de domaine
+    produisait dix-huit lignes identiques, illisibles ; le regroupement dit la
+    même chose en une ligne, avec le compte et trois exemples. C'est aussi ce
+    que lit le journal (``rejected_reasons``). Fonction de module, pour que les
+    pages factices des tests n'aient pas à porter la méthode.
+    """
+    grouped: dict[str, list[str]] = {}
+    for item in rejected or []:
+        reason = " ".join(str(item.get("reason") or "").split()) or "sans raison"
+        grouped.setdefault(reason, []).append(str(item.get("url") or ""))
+    rows: list[list[str]] = []
+    for reason, urls in sorted(grouped.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        examples = ", ".join(urls[:3])
+        if len(urls) > 3:
+            examples += f" … (+{len(urls) - 3})"
+        rows.append([reason, str(len(urls)), examples])
+    return rows
 
 
 class BrainedSearchPage(BasePage):
@@ -1511,10 +1534,10 @@ class BrainedSearchPage(BasePage):
                         label="Retained passages",
                         interactive=False,
                     )
-                with gr.Accordion("Rejected URLs (reason)", open=False):
+                with gr.Accordion("Rejected URLs (grouped by reason)", open=False):
                     self.rejected = gr.Dataframe(
-                        headers=["url", "reason"],
-                        label="Rejected URLs",
+                        headers=["reason", "count", "examples"],
+                        label="Rejected URLs, grouped by reason",
                         interactive=False,
                     )
                 with gr.Accordion("Contradictions", open=False):
@@ -2658,6 +2681,27 @@ class BrainedSearchPage(BasePage):
                     f"{wrote.get('urls_ok', 0)} URL(s) read, "
                     f"{wrote.get('urls_failed', 0)} dead end(s)"
                 )
+        selection = getattr(result.trace, "selection", None) or {}
+        if selection:
+            # la route de la présélection : sans elle, une recherche qui a
+            # rendu deux URL faute de modèle ressemble à une recherche qui a
+            # jugé deux URL suffisantes
+            route = str(selection.get("route") or "")
+            detail = {
+                "llm": "sel_LLM filled the quota",
+                "llm+rules": "sel_LLM answered, completed by the rules",
+                "rules": "rules only, sel_LLM not called",
+            }.get(route, route or "unknown")
+            budget = selection.get("timeout_s")
+            lines += ["", f"**URL preselection**: {detail}"]
+            if budget is not None:
+                lines.append(f"- sel_LLM budget: {budget} s (effective)")
+            reasons = rejection_reasons(result.trace.urls_rejected)
+            if reasons:
+                lines.append(
+                    "- rejected: "
+                    + ", ".join(f"{count}×{reason}" for reason, count in reasons.items())
+                )
         lines += ["", "**Stages**", ""]
         lines += [
             f"- {stage} : {duration}s"
@@ -3275,10 +3319,7 @@ class BrainedSearchPage(BasePage):
             ]
             for p in result.passages
         ]
-        rejected_rows = [
-            [item.get("url", ""), item.get("reason", "")]
-            for item in result.trace.urls_rejected
-        ]
+        rejected_rows = _rejected_rows(result.trace.urls_rejected)
         stages = ", ".join(f"{k}={v}s" for k, v in sorted(result.trace.stages.items()))
         status = (
             f"✅ Finished in {result.trace.duration_s}s"

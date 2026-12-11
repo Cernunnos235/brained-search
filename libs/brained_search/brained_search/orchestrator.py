@@ -433,6 +433,20 @@ def _format_raw_answer(
     return "\n".join(lines)
 
 
+def _selection_route(asked_llm: bool, used_fallback: bool) -> str:
+    """Route de la présélection, telle qu'elle part dans la trace.
+
+    Trois cas, et non deux : ``rules`` (aucun modèle interrogé — pas de clé, ou
+    ``use_llm2`` faux), ``llm`` (le modèle a rempli le quota) et ``llm+rules``
+    (réponse partielle complétée par les règles). Une trace qui ne dit que
+    « repli » laisse croire que le modèle n'a pas été appelé, alors qu'il a
+    souvent répondu à moitié — c'est la distinction qui manquait.
+    """
+    if not asked_llm:
+        return "rules"
+    return "llm+rules" if used_fallback else "llm"
+
+
 def _render_verified_answer(claims: list[Claim], verified_ids: set[str]) -> str:
     """Réponse du mode strict : rendue à partir des seules affirmations vérifiées.
 
@@ -490,6 +504,10 @@ class UnifiedSearchOrchestrator:
         #: côté de la réponse, jamais mêlés aux passages (4.md §4.43). Indexé
         #: par recherche, borné comme ``_searches``.
         self._parallel_blocks: "OrderedDict[str, dict]" = OrderedDict()
+        #: Dernier bloc Parallel publié, lisible **sans** ``search_id`` : une
+        #: garde d'échéance rend un résultat partiel sans identifiant, et les
+        #: extraits déjà reçus ne doivent pas être perdus pour autant.
+        self.last_parallel_results: dict = {}
         # Plugins de pipeline : leur runtime (chargement, exécution, conversion)
         # vit dans ``plugin_runtime.PluginRuntime``. Le chargement se fait
         # **par recherche**, jamais à la construction, parce qu'il lit
@@ -705,6 +723,32 @@ class UnifiedSearchOrchestrator:
             return left
         return max(0.5, min(left, float(cap)))
 
+    @classmethod
+    def _stage_clock(
+        cls,
+        settings: EffectiveSettings,
+        stage: str,
+        remaining: Callable[[], float],
+    ) -> Callable[[], float]:
+        """Quota d'étape vu comme une **enveloppe**, rendu comme une horloge.
+
+        ``_stage_budget`` donne un plafond par appel ; la recherche Web en fait
+        plusieurs (un par ensemble de mots-clés, jusqu'à ``max_keyword_sets``),
+        si bien qu'un plafond de 9,5 s appliqué à chacun laissait l'étape durer
+        près de 30 s et manger la présélection — mesuré : ``timeout_s`` de
+        présélection à 2,5 s sur une échéance de 87 s (4.md §4.46). L'enveloppe
+        est calculée **une fois**, à l'entrée de l'étape, puis décrémentée du
+        temps écoulé : le plafond redevient une durée d'étape, pas une durée
+        d'appel.
+        """
+        cap = cls._stage_budget(settings, stage, remaining)
+        started = time.monotonic()
+
+        def left() -> float:
+            return cap - (time.monotonic() - started)
+
+        return left
+
     # -------------------------------------------------------------- registre
     def register_passages(
         self, search_id: str, passages: list[Passage]
@@ -850,7 +894,14 @@ class UnifiedSearchOrchestrator:
         return dict(block) if block else {}
 
     def _store_parallel_block(self, search_id: str, block: dict) -> None:
-        """Mémorise le bloc Parallel d'une recherche (FIFO bornée)."""
+        """Mémorise le bloc Parallel d'une recherche (FIFO bornée).
+
+        Publie aussi ``last_parallel_results`` : la garde d'échéance de
+        ``mcp_server`` rend un résultat sans ``search_id``, et une lecture de
+        pages coupée ne doit pas emporter les extraits que Parallel avait déjà
+        rendus (4.md §4.44).
+        """
+        self.last_parallel_results = dict(block)
         if not search_id:
             return
         self._parallel_blocks[search_id] = block
@@ -2037,6 +2088,10 @@ class UnifiedSearchOrchestrator:
         # l'appel échoué n'étant facturé par personne
         relays = paid_chain[1:]
         plugins = self.config.provider_plugins
+        # enveloppe de l'étape de recherche : un seul plafond pour **tous** les
+        # ensembles de mots-clés, sinon chacun en reçoit un et l'étape dure
+        # ``max_keyword_sets`` fois plus (4.md §4.46)
+        search_left = self._stage_clock(settings, "search", remaining)
         # Réglage du quota (4.md §4.24) : ``light`` ouvre le créneau sur tous
         # les ensembles, ``frequent`` seulement sur le premier et s'il est très
         # pertinent. La trace ne liste que les fournisseurs réellement ouverts.
@@ -2533,8 +2588,9 @@ class UnifiedSearchOrchestrator:
                 return []
             # quota de l'étape : les fournisseurs lents sont coupés, les
             # résultats déjà arrivés sont conservés (``asyncio.gather`` les
-            # perdait tous en cas d'échéance)
-            budget = self._stage_budget(settings, "search", remaining)
+            # perdait tous en cas d'échéance). C'est le **reste** de l'enveloppe
+            # de recherche, pas un plafond neuf par ensemble.
+            budget = max(0.5, search_left())
             tasks = {asyncio.create_task(coro): provider for provider, coro in calls}
             try:
                 done, pending = await asyncio.wait(set(tasks), timeout=budget)
@@ -2693,8 +2749,15 @@ class UnifiedSearchOrchestrator:
                     # un fournisseur qui n'a pas répondu
                     extra=(BAIDU_PROVIDER,) if index == baidu_index else (),
                     # AnySearch sans clé n'est pas interrogé : la ligne ne doit
-                    # pas l'annoncer
-                    skip=() if anysearch is not None else (ANYSEARCH_PROVIDER,),
+                    # pas l'annoncer. Idem pour une API **désactivée** — DBLP
+                    # par défaut, derrière le contrôle anti-robot Anubis :
+                    # ``dispatch`` la cite (elle est dans la liste des sources),
+                    # la recherche ne l'appelle pas, et une ligne de trace qui
+                    # la nomme annonce un fournisseur qui n'a pas répondu.
+                    skip=tuple(
+                        [name for name in API_ENGINES if name not in api_providers]
+                        + ([] if anysearch is not None else [ANYSEARCH_PROVIDER])
+                    ),
                 )
                 for index, group in enumerate(request.web_queries)
             )
@@ -2792,6 +2855,9 @@ class UnifiedSearchOrchestrator:
         errors: list[PartialError] = []
         if "web" not in request.sources:
             return [], errors
+        # même enveloppe que ``_run_grouped_web`` : le plafond de recherche vaut
+        # pour l'étape entière (4.md §4.46)
+        search_left = self._stage_clock(settings, "search", remaining)
         opts = request.options
         base_provider = self.base_web_provider()
         lang_provider = self.langsearch_provider(opts)
@@ -2914,9 +2980,9 @@ class UnifiedSearchOrchestrator:
                 else opts.freshness
             )
             # un fournisseur lent (SearXNG : 25 s et deux reprises) ne doit pas
-            # manger la deadline : la requête est plafonnée par le quota de
-            # l'étape, et l'échec est rapporté comme les autres
-            budget = self._stage_budget(settings, "search", remaining)
+            # manger la deadline : la requête est plafonnée par le reste de
+            # l'enveloppe de recherche, et l'échec est rapporté comme les autres
+            budget = max(0.5, search_left())
             # arguments construits à part : le relais d'une API payante en
             # panne rejoue exactement la même requête (§4.23)
             call_kwargs: dict[str, Any] = dict(
@@ -3354,9 +3420,18 @@ class UnifiedSearchOrchestrator:
         # Le modèle classe ``max_urls + reserve_urls`` URL — les pages lues
         # **plus** la réserve, soit environ une fois et demie les pages lues :
         # sans elles, une recherche à 8 URL rendait 4 pages (4.md §8.2).
+        # Délai **effectivement** accordé à sel_LLM (budget du modèle borné par
+        # le quota de l'étape) : c'est ce chiffre, et non le réglage nominal,
+        # qui explique un repli — il part donc dans la trace.
+        ask_llm2 = bool(settings.use_llm2 and llm2 is not None)
+        select_started = time.monotonic()
+        select_timeout_s = min(
+            self._llm_budget(settings.llm2_timeout_s, llm2, remaining),
+            self._stage_budget(settings, "select", remaining),
+        )
         try:
             selection = await select_urls(
-                llm2 if settings.use_llm2 and llm2 is not None else None,
+                llm2 if ask_llm2 else None,
                 request.brief,
                 all_hits,
                 settings.max_urls + settings.reserve_urls,
@@ -3364,10 +3439,7 @@ class UnifiedSearchOrchestrator:
                 include_domains=opts.include_domains,
                 exclude_domains=opts.exclude_domains,
                 use_llm2=settings.use_llm2,
-                llm2_timeout_s=min(
-                    self._llm_budget(settings.llm2_timeout_s, llm2, remaining),
-                    self._stage_budget(settings, "select", remaining),
-                ),
+                llm2_timeout_s=select_timeout_s,
                 freshness=selection_freshness,
                 max_per_domain=settings.max_urls_per_domain,
                 # taille du vivier envoyé à sel_LLM : 4 × k (little) ou
@@ -3388,6 +3460,15 @@ class UnifiedSearchOrchestrator:
             raise
         trace.urls_selected = [s["url"] for s in selection.selected]
         trace.urls_rejected = selection.rejected
+        # durée **réelle** de l'étape, à côté du plafond qu'elle a reçu : sans
+        # elle, une trace ne dit pas si la présélection a consommé son quota ou
+        # dix fois moins (4.md §4.46)
+        trace.stages["select"] = round(time.monotonic() - select_started, 2)
+        trace.selection = {
+            "route": _selection_route(ask_llm2, selection.used_fallback),
+            "used_fallback": bool(selection.used_fallback),
+            "timeout_s": round(select_timeout_s, 2),
+        }
         # note, type de page et date rendus par sel_LLM : transmis à sum_LLM avec le
         # passage correspondant
         selection_meta = {s["url"]: s for s in selection.selected}
@@ -3531,6 +3612,9 @@ class UnifiedSearchOrchestrator:
         if plugin_task is not None:
             plugin_pages, plugin_errors = await plugin_task
             scrape_errors.extend(plugin_errors)
+        # durée réelle de la lecture, plafond reçu à côté : c'est le seul moyen
+        # de voir qu'une étape prend tout le reste de la deadline (4.md §4.46)
+        trace.stages["scrape"] = round(time.monotonic() - scrape_started, 2)
         for e in scrape_errors:
             errors.append(
                 PartialError(stage="scrape", target=e["url"], error=e["error"])
@@ -3747,7 +3831,14 @@ class UnifiedSearchOrchestrator:
         # regardait que les 200 premiers caractères). Un passage n'est marqué
         # vérifié que s'il apporte réellement un segment de preuve : l'id fourni
         # par le modèle ne suffit pas.
+        #
+        # ``Passage.verified`` reste ``None`` tant qu'aucun contrôle n'a lieu :
+        # un ``false`` y affirmait un rejet alors que rien n'avait été vérifié
+        # (voie brute ``research_raw``, ``fast_search``). Les passages sont donc
+        # tranchés **en fin de boucle**, et seulement si
+        # ``verify_citations`` a été demandé.
         by_id = {p.id: p for p in passages}
+        verified_ids: set[str] = set()
         verifier = self.config.claim_verifier
         use_semantic = (
             request.options.verify_citations
@@ -3788,8 +3879,7 @@ class UnifiedSearchOrchestrator:
             # Les ids cités par le modèle ne sont pas des preuves en soi : on ne
             # garde que ceux qui ont réellement contribué au verdict.
             claim.evidence = [pid for pid in claim.evidence if pid in supporting_ids]
-            for pid in supporting_ids:
-                by_id[pid].verified = True
+            verified_ids |= supporting_ids
             claim.verified = verified
             if not cited:
                 claim.verification = "uncheckable"
@@ -3807,6 +3897,12 @@ class UnifiedSearchOrchestrator:
                 missing.append(
                     f"Affirmation non vérifiable dans ses sources : {claim.text[:120]}"
                 )
+        # verdict par passage : ``true`` s'il étaye une affirmation vérifiée,
+        # ``false`` si le contrôle a eu lieu sans le retenir, ``null`` si aucun
+        # contrôle n'a été demandé.
+        if request.options.verify_citations:
+            for passage in passages:
+                passage.verified = passage.id in verified_ids
         # mode strict : seules les affirmations vérifiées sont présentées. Le
         # texte de sum_LLM est donc réécrit à partir d'elles : une phrase non
         # rattachée à une claim n'est pas vérifiable, et la laisser en place

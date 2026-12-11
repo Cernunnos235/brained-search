@@ -61,7 +61,7 @@ class ApplyProfileOverridesTests(unittest.TestCase):
         self.assertNotIn("turbo", PROFILES)
         self.assertEqual(
             PROFILES["balanced"]["stage_share"],
-            {"search": 0.16, "select": 0.10, "scrape": 0.30},
+            {"search": 0.16, "select": 0.12, "scrape": 0.30},
         )
 
     def test_out_of_bounds_is_refused_and_keeps_the_previous_value(self):

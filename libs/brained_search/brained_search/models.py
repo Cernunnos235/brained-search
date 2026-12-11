@@ -654,8 +654,15 @@ class Passage(BaseModel):
     page_label: Optional[str] = None
     score: float = 0.0
     rerank_score: float = 0.0
-    verified: bool = Field(
-        False, description="au moins une affirmation vérifiée s'appuie sur ce passage"
+    verified: Optional[bool] = Field(
+        None,
+        description=(
+            "``true`` : au moins une affirmation **vérifiée** s'appuie sur ce "
+            "passage ; ``false`` : le contrôle a eu lieu et n'a retenu aucune "
+            "affirmation vérifiée pour lui ; ``null`` : aucun contrôle n'a été "
+            "demandé (recherche sans synthèse — ``fast_search``, "
+            "``research_raw``), donc rien n'est affirmé sur ce passage"
+        ),
     )
     metadata: dict = Field(default_factory=dict)
 
@@ -687,7 +694,24 @@ class Trace(BaseModel):
         default_factory=list,
         description="URL de réserve scrapées pour remplacer des pages en échec",
     )
-    urls_rejected: list[dict] = Field(default_factory=list)
+    urls_rejected: list[dict] = Field(
+        default_factory=list,
+        description=(
+            "URL écartées par la présélection, une entrée par URL "
+            "(``{'url': …, 'reason': …}``) ; :func:`rejection_reasons` les "
+            "regroupe par raison"
+        ),
+    )
+    selection: dict = Field(
+        default_factory=dict,
+        description=(
+            "route de la présélection — ``route`` : ``llm`` (sel_LLM a rempli "
+            "le quota), ``llm+rules`` (complétée par les règles) ou ``rules`` "
+            "(aucun modèle interrogé) ; ``used_fallback`` ; ``timeout_s`` : "
+            "délai effectivement accordé à sel_LLM. Vide = présélection non "
+            "exécutée (RAG seul, second tour)"
+        ),
+    )
     pages_failed: list[dict] = Field(default_factory=list)
     engines_failed: list[dict] = Field(
         default_factory=list,
@@ -712,6 +736,23 @@ class Trace(BaseModel):
             "ou silencieuse (fail-open)"
         ),
     )
+
+
+def rejection_reasons(rejected: list[dict]) -> dict[str, int]:
+    """Histogramme des raisons de rejet d'une présélection (raison → nombre).
+
+    ``Trace.urls_rejected`` garde une entrée **par URL** : lisible à l'écran
+    pour trois rejets, illisible quand dix-huit URL tombent sur le même quota
+    de domaine. Le regroupement par raison est ce qu'on lit réellement — dans
+    la trace, dans le journal et dans l'onglet — et c'est lui qui dit *pourquoi*
+    une recherche a retenu deux pages sur dix-neuf.
+    """
+    counts: dict[str, int] = {}
+    for item in rejected or []:
+        reason = " ".join(str((item or {}).get("reason") or "").split())
+        key = reason or "sans raison"
+        counts[key] = counts.get(key, 0) + 1
+    return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
 
 
 class SearchResult(BaseModel):

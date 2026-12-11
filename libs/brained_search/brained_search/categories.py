@@ -197,6 +197,56 @@ CATEGORY_SOURCE_LABELS: dict[str, tuple[tuple[str, str], ...]] = {
     )
     for category in SEARCH_CATEGORIES
 }
+#: Catégories dont les **sources** sont détaillées dans les docstrings d'outils
+#: MCP. Les autres n'y sont que nommées, avec un renvoi à l'outil ``settings`` :
+#: une description d'outil part à chaque ``tools/list``, sa taille est donc
+#: bornée (``tests/test_mcp_server.py`` la plafonne).
+DOC_CATEGORIES: tuple[str, ...] = (
+    "general",
+    "it",
+    "legal",
+    "cybersecurity",
+    "finance",
+    "ai",
+    "coding",
+    "academic",
+    "social_media",
+)
+#: Les catégories qui ne sont que nommées dans les docstrings (dérivé).
+OTHER_CATEGORIES: tuple[str, ...] = tuple(
+    category for category in SEARCH_CATEGORIES if category not in DOC_CATEGORIES
+)
+
+#: Repères des docstrings d'outils MCP, remplacés au moment où l'outil est
+#: enregistré (``mcp_server._maybe_tool``). Ces listes étaient recopiées à la
+#: main et avaient divergé : la docstring annonçait « it: GitHub, Stack
+#: Overflow, Wikipedia » — sans DBLP, qui est dans la liste de la catégorie — et
+#: oubliait HAL dans ``legal``. Chaque repère est **seul sur sa ligne**, sans
+#: indentation : le texte généré porte la sienne (il s'aligne sur la docstring).
+CATEGORIES_DOC_PLACEHOLDER = "{category_sources}"
+OTHER_CATEGORIES_DOC_PLACEHOLDER = "{other_categories}"
+
+
+def categories_doc(indent: str = "        ") -> str:
+    """Liste « identifiant : sources » des catégories détaillées (docstring MCP).
+
+    Dérivée de :data:`DEFAULT_CATEGORY_SOURCES` et de :data:`ENGINE_LABELS` : une
+    catégorie ou une source ajoutée apparaît dans les docstrings sans retoucher
+    ``mcp_server``. Les sources sont nommées par leur libellé (``DBLP``,
+    ``Stack Overflow``), c'est ce que lit l'appelant.
+    """
+    return "\n".join(
+        f"{indent}- {category}: "
+        + ", ".join(label for label, _engine in CATEGORY_SOURCE_LABELS[category])
+        for category in DOC_CATEGORIES
+    )
+
+
+def other_categories_doc() -> str:
+    """Noms des catégories dont les sources ne sont pas détaillées (docstring)."""
+    return ", ".join(OTHER_CATEGORIES)
+
+
 #: Garde-fou : une catégorie déclarée dans ``_CATEGORY_NAMES`` mais oubliée dans
 #: l'une de ces deux tables casse l'affichage et la recherche bien plus tard.
 #: L'assertion échoue ici, à l'import, avec le nom de la catégorie manquante.

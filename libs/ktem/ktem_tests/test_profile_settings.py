@@ -145,7 +145,7 @@ def test_invalid_values_are_refused_and_reported(profile_file):
     assert PROFILES["balanced"]["deadline_s"] == 87.0
     assert PROFILES["balanced"]["stage_share"] == {
         "search": 0.16,
-        "select": 0.10,
+        "select": 0.12,
         "scrape": 0.30,
     }
 

@@ -4,7 +4,7 @@
 > Ne pas l'éditer à la main : lancer
 > `python scripts/generate_settings_reference.py`.
 
-Empreinte des réglages : `bb37b3a4b49f`.
+Empreinte des réglages : `c762ebaadf7d`.
 
 ## Comment une valeur effective est choisie
 
@@ -36,14 +36,14 @@ que par son nom de variable et son état « configuré / absent ».
 | second_pass | non | 0 – 1 | Second tour Web ciblé sur les manques de la synthèse ; la seconde synthèse remplace la première |
 | synthesize | non | 0 – 1 | Appel de sum_LLM ; à False (fast_search) la recherche rend les extraits bruts |
 | max_keyword_sets | 3 | 1 – 10 | Ensembles de mots-clés acceptés par la recherche |
-| stage_caps | {"scrape": 13.0, "search": 9.5, "select": 5.5} | code | — |
+| stage_caps | {"scrape": 12.0, "search": 9.5, "select": 12.0} | code | — |
 | locks | {"query_variants": 0, "second_pass": false} | code | — |
 
 Découpage du pipeline (non modifiable) :
 
 | Réglage | Valeur | Effet |
 |---|---|---|
-| stage_caps | {"scrape": 13.0, "search": 9.5, "select": 5.5} | Plafond en secondes de chaque étape (recherche, présélection, scraping) : empêche une étape lente de manger la deadline |
+| stage_caps | {"scrape": 12.0, "search": 9.5, "select": 12.0} | Plafond en secondes de chaque étape (recherche, présélection, scraping) : empêche une étape lente de manger la deadline |
 | locks | {"query_variants": 0, "second_pass": false} | Options que l'outil n'expose pas (l'interface les verrouille) : query_variants/second_pass hors de leur profil |
 
 ## Profil `balanced` (outil `brained_search`)
@@ -64,14 +64,14 @@ Découpage du pipeline (non modifiable) :
 | synthesize | oui | 0 – 1 | Appel de sum_LLM ; à False (fast_search) la recherche rend les extraits bruts |
 | max_keyword_sets | 3 | 1 – 10 | Ensembles de mots-clés acceptés par la recherche |
 | stage_caps | {} | code | — |
-| stage_share | {"scrape": 0.3, "search": 0.16, "select": 0.1} | code | — |
+| stage_share | {"scrape": 0.3, "search": 0.16, "select": 0.12} | code | — |
 | locks | {"query_variants": 0} | code | — |
 
 Découpage du pipeline (non modifiable) :
 
 | Réglage | Valeur | Effet |
 |---|---|---|
-| stage_share | {"scrape": 0.3, "search": 0.16, "select": 0.1} | Même rôle, exprimé en parts de la deadline (search 0.16, select 0.10, scrape 0.30) : garde le temps de synthèse quelle que soit la deadline |
+| stage_share | {"scrape": 0.3, "search": 0.16, "select": 0.12} | Même rôle, exprimé en parts de la deadline (search 0.16, select 0.12, scrape 0.30) : garde le temps de synthèse quelle que soit la deadline |
 | locks | {"query_variants": 0} | Options que l'outil n'expose pas (l'interface les verrouille) : query_variants/second_pass hors de leur profil |
 
 ## Profil `extended` (outil `deep_brained_search`)
@@ -92,14 +92,14 @@ Découpage du pipeline (non modifiable) :
 | synthesize | oui | 0 – 1 | Appel de sum_LLM ; à False (fast_search) la recherche rend les extraits bruts |
 | max_keyword_sets | 4 | 1 – 10 | Ensembles de mots-clés acceptés par la recherche |
 | stage_caps | {} | code | — |
-| stage_share | {"scrape": 0.3, "search": 0.16, "select": 0.1} | code | — |
+| stage_share | {"scrape": 0.3, "search": 0.16, "select": 0.12} | code | — |
 | locks | {"second_pass": true} | code | — |
 
 Découpage du pipeline (non modifiable) :
 
 | Réglage | Valeur | Effet |
 |---|---|---|
-| stage_share | {"scrape": 0.3, "search": 0.16, "select": 0.1} | Même rôle, exprimé en parts de la deadline (search 0.16, select 0.10, scrape 0.30) : garde le temps de synthèse quelle que soit la deadline |
+| stage_share | {"scrape": 0.3, "search": 0.16, "select": 0.12} | Même rôle, exprimé en parts de la deadline (search 0.16, select 0.12, scrape 0.30) : garde le temps de synthèse quelle que soit la deadline |
 | locks | {"second_pass": true} | Options que l'outil n'expose pas (l'interface les verrouille) : query_variants/second_pass hors de leur profil |
 
 ## Options de requête (`SearchOptions`)

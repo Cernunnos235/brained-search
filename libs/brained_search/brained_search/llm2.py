@@ -172,7 +172,9 @@ Primary source (research article, official documentation, code repository,
 recognized organization) > specialized press > independent blog > vendor page.
 Reject promotional pages: product pages, comparisons written by a
 vendor, calls to sign up, affiliate. Reason: "promotional".
-At most 2 URLs from the same publisher, even under different domains (.ai/.cn/.io).
+At most 2 URLs from the same publisher, even under different domains (.ai/.cn/.io)
+— except on hosts that host independent documents: there, count
+github.com per owner and arxiv.org per article.
 If the brief is technical or scientific, keep at least one primary source
 (arXiv, documentation, GitHub) when there is one.
 Cover each language or keyword group present in the results.
@@ -226,6 +228,37 @@ def root_domain(url: str) -> str:
     if ":" in domain:
         domain = domain.split(":", 1)[0]
     return domain[4:] if domain.startswith("www.") else domain
+
+
+#: Hôtes qui hébergent des **documents distincts** sous un même domaine :
+#: ``github.com/<propriétaire>`` (un dépôt par propriétaire) et ``arxiv.org``
+#: (un article par identifiant). Leur appliquer le quota par domaine revient à
+#: interdire la troisième URL du même sujet : mesuré sur une recherche ``it``,
+#: 19 résultats et **2** URL retenues, toutes ``github.com``. Le quota s'y compte
+#: donc par document, tandis que les domaines éditoriaux (un site, un blog, une
+#: documentation) gardent le plafond par domaine, qui est leur raison d'être.
+DOCUMENT_HOSTS: frozenset[str] = frozenset({"github.com", "arxiv.org"})
+
+
+def quota_group(url: str) -> str:
+    """Clé du **quota par domaine** : le domaine, ou le document qu'il héberge.
+
+    Voir :data:`DOCUMENT_HOSTS`. Un hôte absent de la table garde son domaine
+    nu — donc le plafond par domaine inchangé. Un chemin vide (page d'accueil
+    d'un hôte multi-documents) retombe aussi sur le domaine.
+    """
+    domain = root_domain(url)
+    if domain not in DOCUMENT_HOSTS:
+        return domain
+    path = (urlsplit(url).path or "").strip("/")
+    if not path:
+        return domain
+    if domain == "github.com":
+        # un propriétaire = un document ; ses dépôts et ses pages ne comptent
+        # donc que pour une seule entrée du quota
+        return f"{domain}/{path.split('/', 1)[0]}"
+    # arXiv : chaque article est un document (``abs/…`` comme ``pdf/…``)
+    return f"{domain}/{path}"
 
 
 # Types de page demandés à sel_LLM : une page officielle et un fil de forum ne se
@@ -495,6 +528,11 @@ def rule_based_select(
     Classement = BM25(titre + extrait) contre le brief, bonus de fraîcheur si
     une date de publication est connue, puis diversité de domaine. La
     docstring annonçait la fraîcheur sans l'utiliser : c'est corrigé ici.
+
+    La diversité se compte par :func:`quota_group` : par domaine, sauf sur les
+    hôtes qui hébergent des documents distincts (GitHub, arXiv), où le quota
+    s'applique par document — sinon deux URL d'un même dépôt suffisaient à
+    écarter le reste de la liste.
     """
     include_domains = include_domains or []
     exclude_domains = exclude_domains or []
@@ -529,7 +567,7 @@ def rule_based_select(
         if len(selected) >= k:
             rejected.append({"url": hit.url, "reason": "quota d'URL atteint"})
             continue
-        domain = root_domain(hit.url)
+        domain = quota_group(hit.url)
         if domain_count.get(domain, 0) >= max_per_domain:
             rejected.append({"url": hit.url, "reason": "quota domaine atteint"})
             continue

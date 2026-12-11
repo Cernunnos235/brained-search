@@ -1,7 +1,7 @@
 """Tests des menus sum_LLM/sel_LLM de l'onglet Recherche unifiée.
 
 - sum_LLM propose un modèle par fournisseur (``flowsettings.KH_LLM1_CHOICES``)
-  avec ``particle-ai/particle-1:free`` présélectionné ;
+  avec le modèle OpenRouter par défaut présélectionné ;
 - sel_LLM propose le pool ktem avec ``liquid/lfm-3-1.7b:free`` présélectionné ;
 - aucun des deux n'a de pseudo-choix « défaut » : le modèle par défaut est
   affiché sous son nom ;
@@ -17,7 +17,10 @@ from theflow.settings import settings as flowsettings
 
 import kotaemon.llms
 
-ERNIE = "baidu/ernie-5.5-flash-preview:free"
+# nom du modèle OpenRouter par défaut, lu dans les réglages : un nom recopié ici
+# vieillit (baidu/ernie-5.5-flash-preview:free a quitté le catalogue OpenRouter
+# le 2026-12-11, particle-ai/particle-1:free est passé payant)
+OPENROUTER = flowsettings.KH_LLM1_DEFAULT
 PARTICLE = "particle-ai/particle-1:free"
 LIQUID = "liquid/lfm-3-1.7b:free"
 
@@ -54,7 +57,7 @@ def test_llm1_choices_keeps_only_available_curated_models(monkeypatch):
     monkeypatch.setattr(
         page,
         "llms",
-        FakeLLMs([PARTICLE, "glm-5.3-flash", "deepseek-v4.1-flash"], default=ERNIE),
+        FakeLLMs([PARTICLE, "glm-5.3-flash", "deepseek-v4.1-flash"], default=OPENROUTER),
     )
 
     choices = page._llm1_choices()
@@ -133,14 +136,16 @@ def test_llm1_openrouter_chain_is_default_then_two_fallbacks():
 
 
 def test_llm2_choices_are_the_pool_without_pseudo_default(monkeypatch):
-    monkeypatch.setattr(page, "llms", FakeLLMs([ERNIE, LIQUID], default=ERNIE))
+    monkeypatch.setattr(page, "llms", FakeLLMs([OPENROUTER, LIQUID], default=OPENROUTER))
 
-    assert page._llm2_choices() == [(ERNIE, ERNIE), (LIQUID, LIQUID)]
+    # le pool est trié par nom : le test compare donc des ensembles ordonnés
+    # (les noms par défaut changent avec le catalogue du fournisseur)
+    assert page._llm2_choices() == sorted([(OPENROUTER, OPENROUTER), (LIQUID, LIQUID)])
 
 
 def test_llm2_value_is_liquid_by_default(monkeypatch):
     monkeypatch.setattr(page, "flowsettings", SimpleNamespace(KH_LLM2_DEFAULT=LIQUID))
-    monkeypatch.setattr(page, "llms", FakeLLMs([ERNIE, LIQUID], default=ERNIE))
+    monkeypatch.setattr(page, "llms", FakeLLMs([OPENROUTER, LIQUID], default=OPENROUTER))
 
     choices = page._llm2_choices()
 
@@ -341,7 +346,7 @@ def test_llm_callable_cascades_primary_then_request_fallbacks(monkeypatch):
 
 
 def test_llm_callable_resolves_a_bare_model_name_to_its_pool_entry(monkeypatch):
-    """« baidu/… » (nom réel du modèle) doit trouver une entrée « or-baidu/… ».
+    """« nvidia/… » (nom réel du modèle) doit trouver une entrée « or-nvidia/… ».
 
     Le pool ne nomme plus ses entrées avec l'étiquette fournisseur, mais les
     installations antérieures gardent des clés préfixées : la résolution par
@@ -358,8 +363,10 @@ def test_llm_callable_resolves_a_bare_model_name_to_its_pool_entry(monkeypatch):
 
         return _call
 
+    prefixed = f"or-{OPENROUTER}"
+
     class _Real:
-        model = "baidu/ernie-5.5-flash-preview:free"
+        model = OPENROUTER
 
         def __call__(self, prompt):
             calls.append("réel")
@@ -370,18 +377,18 @@ def test_llm_callable_resolves_a_bare_model_name_to_its_pool_entry(monkeypatch):
     class PoolLLMs:
         def get(self, name):
             # seule la clé préfixée existe dans le pool
-            return real if name == "or-baidu/ernie-5.5-flash-preview:free" else None
+            return real if name == prefixed else None
 
         def get_default(self):
             return _llm("défaut du pool")
 
         def options(self):
-            return {"or-baidu/ernie-5.5-flash-preview:free": real}
+            return {prefixed: real}
 
     monkeypatch.setattr("ktem.llms.manager.llms", PoolLLMs())
     monkeypatch.setattr(bridge, "_provider_client", lambda provider, model: None)
 
-    call = bridge._llm_callable("baidu/ernie-5.5-flash-preview:free", "llm1", [])
+    call = bridge._llm_callable(OPENROUTER, "llm1", [])
 
     assert call is not None
     assert asyncio.run(call("prompt")) == "ok"

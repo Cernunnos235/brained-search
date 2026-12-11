@@ -97,9 +97,13 @@ from .categories import (
     ANYSEARCH_CATEGORY_TAGS,
     ANYSEARCH_DOMAINS,
     BAIDU_CATEGORIES,
+    CATEGORIES_DOC_PLACEHOLDER,
     CATEGORY_LABELS,
+    OTHER_CATEGORIES_DOC_PLACEHOLDER,
     SEARCH_CATEGORIES,
     WebQuery,
+    categories_doc,
+    other_categories_doc,
 )
 from .config import BrainedSearchConfig, normalize_quota_mode
 from .llm_providers import FALLBACK_PROVIDERS, resolve_provider_config
@@ -852,6 +856,12 @@ def _partial_result(
             passages.append(dump(mode="json"))
     trace = getattr(orchestrator, "last_trace", None)
     trace_dump = trace.model_dump(mode="json") if hasattr(trace, "model_dump") else {}
+    # Extraits Parallel : hors ``passages`` par contrat (4.md §4.43), donc perdus
+    # si on ne les reprend pas ici — et c'est justement le cas d'une garde
+    # d'échéance, où la lecture des pages a été coupée alors que l'appel MCP
+    # Parallel, lui, avait rendu ses extraits. Même réserve que ``last_passages`` :
+    # le bloc appartient au dernier pipeline interrompu.
+    parallel_results = getattr(orchestrator, "last_parallel_results", None) or {}
     if passages:
         answer = (
             "Deadline reached before the pipeline finished: no synthesis. "
@@ -868,6 +878,7 @@ def _partial_result(
         "answer": answer,
         "claims": [],
         "passages": passages,
+        "parallel_results": dict(parallel_results),
         "contradictions": [],
         "missing": [],
         "partial_errors": [
@@ -988,9 +999,26 @@ def create_server(
             )
 
     def _maybe_tool(tool_name: str, annotations=None):
-        """Décorateur conditionnel : n'enregistre l'outil que s'il est exposé."""
+        """Décorateur conditionnel : enregistre l'outil, et complète sa docstring.
+
+        La description publiée par FastMCP est la docstring de la fonction : le
+        repère ``{category_sources}`` y est remplacé **avant** l'enregistrement
+        par la liste des catégories de ``categories.py``
+        (:func:`~brained_search.categories.categories_doc`). Recopier cette
+        liste à la main l'avait fait diverger de la table des sources.
+        """
         if exposed is None or tool_name in exposed:
-            return mcp.tool(annotations=annotations)
+
+            def _register(fn):
+                doc = (fn.__doc__ or "").replace(
+                    CATEGORIES_DOC_PLACEHOLDER, categories_doc()
+                )
+                fn.__doc__ = doc.replace(
+                    OTHER_CATEGORIES_DOC_PLACEHOLDER, other_categories_doc()
+                )
+                return mcp.tool(annotations=annotations)(fn)
+
+            return _register
 
         def _skip(fn):
             return fn
@@ -1166,18 +1194,8 @@ def create_server(
         the same keywords in two languages.
 
         Categories (sources):
-        - general: Brave, DuckDuckGo, Google, Startpage
-        - it: GitHub, Stack Overflow, Wikipedia
-        - legal: OpenAlex, Crossref, Google Scholar, Wikipedia
-        - cybersecurity: GitHub, Stack Overflow, arXiv, OpenAlex
-        - finance: Google News, Brave News, DuckDuckGo News, Wikipedia
-        - ai: arXiv, Semantic Scholar, OpenAlex
-        - coding: Stack Overflow, GitHub, arXiv
-        - academic: OpenAlex, Google Scholar, Semantic Scholar, Crossref
-        - social_media: Reddit, Mastodon, Lemmy
-        Others (news, medical, astronomy, chemistry, economy, geopolitics, history,
-        mythology, physics, psychology, mathematics, science_other): call `settings`
-        for their engines.
+{category_sources}
+        Others ({other_categories}): `settings` lists their sources.
 
         Defaults: 8 URLs read, 32 passages, and the instance deadline (25 s by
         default, set by the human — not a tool argument). A slow source is cut and
@@ -1253,18 +1271,8 @@ def create_server(
         national health). Never send the same keywords in two languages.
 
         Categories (sources):
-        - general: Brave, DuckDuckGo, Google, Startpage
-        - it: GitHub, Stack Overflow, Wikipedia
-        - legal: OpenAlex, Crossref, Google Scholar, Wikipedia
-        - cybersecurity: GitHub, Stack Overflow, arXiv, OpenAlex
-        - finance: Google News, Brave News, DuckDuckGo News, Wikipedia
-        - ai: arXiv, Semantic Scholar, OpenAlex
-        - coding: Stack Overflow, GitHub, arXiv
-        - academic: OpenAlex, Google Scholar, Semantic Scholar, Crossref
-        - social_media: Reddit, Mastodon, Lemmy
-        Others (news, medical, astronomy, chemistry, economy, geopolitics, history,
-        mythology, physics, psychology, mathematics, science_other): call `settings`
-        for their engines.
+{category_sources}
+        Others ({other_categories}): `settings` lists their sources.
 
         Defaults: 10 URLs read, 60 passages, 120k tokens, 3 sel_LLM variants, and the
         instance deadline (25 s, set by the human — not an argument). A slow source
@@ -1337,18 +1345,8 @@ def create_server(
         the same keywords in two languages.
 
         Categories (sources):
-        - general: Brave, DuckDuckGo, Google, Startpage
-        - it: GitHub, Stack Overflow, Wikipedia
-        - legal: OpenAlex, Crossref, Google Scholar, Wikipedia
-        - cybersecurity: GitHub, Stack Overflow, arXiv, OpenAlex
-        - finance: Google News, Brave News, DuckDuckGo News, Wikipedia
-        - ai: arXiv, Semantic Scholar, OpenAlex
-        - coding: Stack Overflow, GitHub, arXiv
-        - academic: OpenAlex, Google Scholar, Semantic Scholar, Crossref
-        - social_media: Reddit, Mastodon, Lemmy
-        Others (news, medical, astronomy, chemistry, economy, geopolitics, history,
-        mythology, physics, psychology, mathematics, science_other): call `settings`
-        for their engines.
+{category_sources}
+        Others ({other_categories}): `settings` lists their sources.
 
         Defaults: 8 URLs read, 26 passages, and the instance deadline (25 s by
         default, set by the human — not a tool argument). Slow sources are cut and

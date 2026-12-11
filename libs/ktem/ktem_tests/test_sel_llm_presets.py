@@ -50,7 +50,10 @@ def test_missing_file_is_created_with_examples_then_left_alone():
     assert [preset.name for preset in loaded] == [
         item.name for item in presets.default_presets()
     ]
-    assert default == "little"
+    # l'installation neuve applique le preset du sel_LLM par défaut
+    assert default == presets.DEFAULT_PRESET_NAME
+    assert "muse-ember" in [preset.name for preset in loaded]
+    assert "lfm-3-1.7b" in [preset.name for preset in loaded]
 
     # le fichier est un réglage : la relecture ne le réécrit pas
     target.write_text("{}", encoding="utf-8")

@@ -85,10 +85,12 @@ class StageCapsTests(unittest.TestCase):
         fast = bs_config.PROFILES["fast"]
         caps = fast["stage_caps"]
         self.assertEqual(set(caps), {"search", "select", "scrape"})
+        # plafonds et non réservations : c'est ``search + select`` qui doit
+        # laisser du temps de lecture (4.md §4.46)
         self.assertLessEqual(
-            sum(caps.values()),
-            fast["deadline_s"],
-            "la somme des étapes doit tenir dans la deadline du profil",
+            caps["search"] + caps["select"],
+            fast["deadline_s"] - 6.0,
+            "la lecture garde au moins 6 s sur une deadline de 29 s",
         )
         # la deadline reste sous la coupure des clients (30 s), avec 1 s de marge
         self.assertEqual(fast["deadline_s"], 29.0)
@@ -126,7 +128,7 @@ class StageCapsTests(unittest.TestCase):
             bs_config.BrainedSearchConfig(),
         )
         self.assertEqual(settings.stage_caps["search"], 16.0)
-        self.assertEqual(settings.stage_caps["select"], 10.0)
+        self.assertEqual(settings.stage_caps["select"], 12.0)
         self.assertEqual(settings.stage_caps["scrape"], 30.0)
         self.assertGreaterEqual(100.0 - sum(settings.stage_caps.values()), 30.0)
 
@@ -155,8 +157,28 @@ class StageCapsTests(unittest.TestCase):
             _request(), bs_config.PROFILES["fast"], bs_config.BrainedSearchConfig()
         )
         self.assertEqual(
-            settings.stage_caps, {"search": 9.5, "select": 5.5, "scrape": 13.0}
+            settings.stage_caps, {"search": 9.5, "select": 12.0, "scrape": 12.0}
         )
+
+    def test_a_stage_cap_is_one_envelope_not_a_cap_per_call(self):
+        """Deux ensembles de mots-clés partagent les 9,5 s de la recherche.
+
+        Sans cela, chaque appel de la même étape recevait le plafond entier et
+        l'étape durait un multiple de son quota — la présélection héritait
+        alors d'un reste dérisoire (4.md §4.46).
+        """
+        settings = bs_orch.effective_settings(
+            _request(), bs_config.PROFILES["fast"], bs_config.BrainedSearchConfig()
+        )
+        with mock.patch.object(bs_orch.time, "monotonic") as now:
+            now.side_effect = [100.0, 100.0, 106.0, 108.0]
+            clock = bs_orch.UnifiedSearchOrchestrator._stage_clock(
+                settings, "search", lambda: 29.0
+            )
+            first, second, third = clock(), clock(), clock()
+        self.assertAlmostEqual(first, 9.5)
+        self.assertAlmostEqual(second, 3.5)
+        self.assertAlmostEqual(third, 1.5)
 
     def test_stage_budget_takes_the_smallest_of_cap_and_remaining_time(self):
         settings = bs_orch.effective_settings(

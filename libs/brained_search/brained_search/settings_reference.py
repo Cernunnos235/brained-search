@@ -77,7 +77,7 @@ CODE_ONLY_EFFECTS: dict[str, str] = {
         "empêche une étape lente de manger la deadline"
     ),
     "stage_share": (
-        "Même rôle, exprimé en parts de la deadline (search 0.16, select 0.10, "
+        "Même rôle, exprimé en parts de la deadline (search 0.16, select 0.12, "
         "scrape 0.30) : garde le temps de synthèse quelle que soit la deadline"
     ),
     "locks": (

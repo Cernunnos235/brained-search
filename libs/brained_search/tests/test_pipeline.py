@@ -241,11 +241,18 @@ class PresetAndToggleTests(unittest.TestCase):
             )
 
     def test_the_fast_stage_caps_fit_in_its_deadline(self):
-        """Les trois plafonds de ``fast`` laissent 1 s à la fusion."""
+        """Ce sont des plafonds, pas des réservations : l'échéance arbitre.
+
+        La somme peut dépasser la deadline (4.md §4.46) ; ce qui doit tenir,
+        c'est la recherche plus la présélection, en laissant de quoi lire.
+        """
         fast = bs_config.PROFILES["fast"]
         caps = fast["stage_caps"]
-        self.assertEqual(caps, {"search": 9.5, "select": 5.5, "scrape": 13.0})
-        self.assertLessEqual(sum(caps.values()), fast["deadline_s"])
+        self.assertEqual(caps, {"search": 9.5, "select": 12.0, "scrape": 12.0})
+        self.assertLessEqual(
+            caps["search"] + caps["select"], fast["deadline_s"] - 6.0,
+            "la lecture garde au moins 6 s sur une deadline de 29 s",
+        )
 
     def test_max_passages_per_url_follows_the_profile(self):
         expected = {"fast": 4, "balanced": 6, "extended": 7}

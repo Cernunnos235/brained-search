@@ -144,13 +144,16 @@ def _env_list(name: str, default: Optional[list[str]] = None) -> list[str]:
 # plus que le budget de synthèse : la deadline était mangée avant qu'un modèle
 # ne réponde.
 #
-# Mesuré le 2026-12-02 sur un prompt de synthèse réaliste (20 passages,
-# 18,7 k caractères) : `baidu/ernie-5.5-flash-preview:free` répond en 30,6 s et
-# `mistralai/mistral-small-3.2-24b-instruct` en 10,2 s. Un plafond de 15 s
-# éliminait donc le modèle principal avant sa réponse (synthèse vide à chaque
-# appel) ; 45 s le laisse passer et borne toujours un modèle bloqué. Ce plafond
-# ne concerne que les modèles LENTS : sel_LLM (présélection) reste servie en
-# priorité par `llm2_timeout_s`, bien plus court.
+# Mesuré le 2026-12-11 sur le prompt de synthèse du dépôt (5 passages,
+# 3,1 k caractères) : `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`
+# rend un JSON valide en 10,7 s, `nvidia/nemotron-3-ultra-550b-a55b:free` en
+# 33,9 s — tandis que `nvidia/nemotron-3.5-super-vl:free`, essayé le même
+# jour, brûle son plafond de sortie en jetons de raisonnement et rend un
+# contenu vide : un plafond bas ne fait pas que couper, il vide la réponse.
+# Un plafond de 15 s éliminerait donc les plus lents avant leur réponse
+# (synthèse vide à chaque appel) ; 45 s les laisse passer et borne toujours un
+# modèle bloqué. Ce plafond ne concerne que les modèles LENTS : sel_LLM
+# (présélection) reste servie en priorité par `llm2_timeout_s`, bien plus court.
 DEFAULT_LLM_ATTEMPT_TIMEOUT_S = 45.0
 
 # ``locks`` liste les options que l'outil n'expose pas : l'onglet « Unified
@@ -174,15 +177,32 @@ DEFAULT_LLM_ATTEMPT_TIMEOUT_S = 45.0
 # mangeaient ainsi la deadline de ``fast_search``, la présélection puis le
 # scraping ne recevaient plus rien et la recherche rendait **zéro** passage,
 # à l'échéance, justement quand le client coupait. Les trois étapes de ``fast``
-# (recherche Web 9,5 s, présélection sel_LLM 5,5 s, scraping 13 s) tiennent en
+# (recherche Web 9,5 s, présélection sel_LLM 7 s, scraping 11,5 s) tiennent en
 # 28 s, laissant 1 s de la deadline à la fusion et au reranking : la réponse
 # part avant les 30 s que coupent la plupart des chatbots, avec une seconde de
-# marge pour la sérialisation et le transport. Le scraping reçoit le plus gros
-# (13 s) parce qu'il porte la robustesse de la lecture : c'est lui qui relance
-# les pages de réserve quand une page est refusée (4.md §8.2) ; la présélection
-# est la seule étape qu'un repli par règles remplace sans perte, elle perd donc
-# 2 s quand la recherche Web n'en perd qu'une (son délai client de 8,5 s plus
-# 0,7 s de backoff tient dans 9,5 s).
+# marge pour la sérialisation et le transport. Ces plafonds sont des **plafonds**,
+# pas des réservations : chaque étape prend ``min(plafond, temps restant)`` et
+# l'échéance arbitre, d'où une somme (33,5 s) supérieure à la deadline. Mesuré
+# dans l'application : la recherche rend en ~4 s, la présélection prend 8 à 12 s,
+# la lecture 13 s — la somme réelle tient dans les 29 s.
+#
+# La répartition a été refaite deux fois, sur mesure, et la seconde fois pour
+# une raison de fond (4.md §4.45 et §4.46) : la présélection est la **seule**
+# étape dont le résultat est un choix — les autres peuvent être coupées sans que
+# la recherche change de nature, pas elle. Le plafond de recherche vaut pour
+# l'étape entière (un seul budget partagé par les ensembles de mots-clés, voir
+# ``orchestrator._stage_clock``) : appliqué par ensemble, il laissait la
+# recherche durer trois fois son quota et ne laissait que 2,5 s à la
+# présélection sur une échéance de 87 s. La lecture, elle, n'est plafonnée que
+# pour les profils qui synthétisent (``scrape_left``), et pour ``fast`` elle
+# prend le reste de la deadline : son quota ne borne que la vague spéculative,
+# lancée pendant la présélection. D'où 12 s de présélection : le seul sel_LLM
+# gratuit qui rend un JSON fiable, ``meta/muse-ember-1.1:free`` en
+# ``reasoning_effort=medium`` et 4 000 jetons, rend 8 URL sur 8 en 4,6 à 11 s
+# selon la charge du fournisseur (mesuré sur le prompt réel, 12 et 24
+# candidats : le nombre de candidats ne change pas le délai, le raisonnement
+# oui). La recherche garde 9,5 s, où tient son délai client de 8,5 s plus 0,7 s
+# de backoff, et la lecture 12 s.
 #
 # ``stage_share`` fait le même travail en **parts de la deadline**
 # (``balanced`` et ``extended``), pour une raison mesurée : sans plafond,
@@ -190,9 +210,13 @@ DEFAULT_LLM_ATTEMPT_TIMEOUT_S = 45.0
 # recherche ``balanced`` a pris 56,8 s sur 75 s, la synthèse sum_LLM n'a reçu que
 # les 18 s restantes et a été coupée avant de répondre (22 passages, zéro
 # synthèse — 4.md §4.28/§4.29). Une part fixe garde le temps de sum_LLM quelle que
-# soit la deadline demandée par l'appelant : 16 % recherche + 10 % présélection
-# + 30 % scraping laissent **44 %** à la fusion et à la synthèse (38 s à 87 s,
-# 70 s à 159 s), pour une synthèse mesurée entre 10 et 31 s selon le modèle.
+# soit la deadline demandée par l'appelant : 16 % recherche + 12 % présélection
+# + 30 % scraping laissent **42 %** à la fusion et à la synthèse (31,5 s à 75 s,
+# 37 s à 87 s, 67 s à 159 s), pour une synthèse mesurée entre 10 et 31 s selon le
+# modèle. La présélection est passée de 10 à 12 % après mesure (4.md §4.45) :
+# muse-ember, le seul sel_LLM gratuit qui rend un JSON fiable, met **4,6 à 7,9 s**
+# sur le prompt réel, et 7,5 s (10 % de 75 s) tombaient dans le bas de cette
+# fourchette — le repli par règles reprenait alors la main une fois sur deux.
 PROFILES: dict[str, dict] = {
     "fast": {
         "results_per_query": 24,
@@ -208,7 +232,7 @@ PROFILES: dict[str, dict] = {
         "second_pass": False,
         "synthesize": False,
         "max_keyword_sets": 3,
-        "stage_caps": {"search": 9.5, "select": 5.5, "scrape": 13.0},
+        "stage_caps": {"search": 9.5, "select": 12.0, "scrape": 12.0},
         "locks": {"query_variants": 0, "second_pass": False},
     },
     "balanced": {
@@ -226,7 +250,7 @@ PROFILES: dict[str, dict] = {
         "synthesize": True,
         "max_keyword_sets": 3,
         "stage_caps": {},
-        "stage_share": {"search": 0.16, "select": 0.10, "scrape": 0.30},
+        "stage_share": {"search": 0.16, "select": 0.12, "scrape": 0.30},
         "locks": {"query_variants": 0},
     },
     "extended": {
@@ -244,7 +268,7 @@ PROFILES: dict[str, dict] = {
         "synthesize": True,
         "max_keyword_sets": 4,
         "stage_caps": {},
-        "stage_share": {"search": 0.16, "select": 0.10, "scrape": 0.30},
+        "stage_share": {"search": 0.16, "select": 0.12, "scrape": 0.30},
         "locks": {"second_pass": True},
     },
 }
@@ -812,7 +836,14 @@ class BrainedSearchConfig:
     crossref_max_retries: int = field(
         default_factory=lambda: _env_int("CROSSREF_MAX_RETRIES", 1)
     )
-    dblp_enabled: bool = field(default_factory=lambda: _env_bool("DBLP_ENABLED", True))
+    # Désactivé par défaut : DBLP est passé derrière le contrôle anti-robot
+    # Anubis (réponse ``202`` et une page HTML au lieu du JSON), donc depuis une
+    # adresse ordinaire l'appel échoue **à chaque recherche** — un échec nommé
+    # dans les erreurs partielles pour rien. ``BRAINED_DBLP_ENABLED=true`` le
+    # remet dans la recherche depuis une adresse qui passe ce contrôle.
+    dblp_enabled: bool = field(
+        default_factory=lambda: _env_bool("DBLP_ENABLED", False)
+    )
     dblp_url: str = field(
         default_factory=lambda: _env_str("DBLP_URL", DEFAULT_DBLP_URL)
     )
@@ -1188,9 +1219,18 @@ class BrainedSearchConfig:
         default_factory=lambda: _env_int("MAX_PAGE_BYTES", 2_000_000)
     )
     passage_chars: int = field(default_factory=lambda: _env_int("PASSAGE_CHARS", 1200))
+    # Huit pages lues en parallèle (sept jusqu'à la 43ᵉ passe) : le profil
+    # ``fast`` lit ``max_urls`` pages de front plus la vague de réserve, et le
+    # délai d'étape est la ressource rare — une page de plus en vol coûte une
+    # requête HTTP, pas un tour de boucle.
     scrape_concurrency: int = field(
-        default_factory=lambda: _env_int("SCRAPE_CONCURRENCY", 7)
+        default_factory=lambda: _env_int("SCRAPE_CONCURRENCY", 8)
     )
+    # Plafond d'URL **retenues** par domaine, pour qu'un site ne monopolise pas
+    # la lecture. Il se compte par document sur les hôtes qui hébergent des
+    # documents distincts (``github.com/<propriétaire>``, ``arxiv.org``) — voir
+    # ``llm2.quota_group`` : sans cela, deux URL d'un même dépôt écartaient tout
+    # le reste de la liste.
     max_urls_per_domain: int = field(
         default_factory=lambda: _env_int("MAX_URLS_PER_DOMAIN", 2)
     )

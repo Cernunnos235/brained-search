@@ -86,6 +86,10 @@ class SelLLMPreset:
         return " · ".join(parts)
 
 
+#: Preset que l'installation neuve applique : celui du sel_LLM par défaut
+#: (``flowsettings.KH_LLM2``).
+DEFAULT_PRESET_NAME = "muse-ember"
+
 #: Preset appliqué quand le fichier est absent, vide, ou ne porte aucun preset
 #: valide : celui d'avant les presets (comportement inchangé).
 FALLBACK_PRESET = SelLLMPreset(
@@ -101,13 +105,27 @@ def presets_path() -> Path:
     return saves_dir() / PRESETS_KIND / PRESETS_FILE
 
 
+#: Consigne de brièveté mesurée sur les petits modèles gratuits : sans elle,
+#: un modèle à raisonnement consomme son plafond de sortie en raisonnement et
+#: rend un contenu vide (4.md §4.44).
+SHORT_JSON_PROMPT = (
+    "Answer with the JSON object only: no preamble, no comment, no markdown "
+    "fence, and keep the JSON short (url, score, page_type, date, reason in "
+    "a few words)."
+)
+
+
 def default_presets() -> list[SelLLMPreset]:
     """Presets d'exemple, écrits quand le fichier manque.
 
     Trois usages courants : un petit modèle gratuit sans raisonnement (le
-    défaut historique), le même modèle en ``medium`` (vivier de candidats plus
-    large, plafonds du plan ``general`` relevés), et un modèle à raisonnement
-    qui reçoit une consigne de brièveté et un plafond de sortie.
+    comportement historique), le même modèle en ``medium`` (vivier de candidats
+    plus large, plafonds du plan ``general`` relevés), et un modèle à
+    raisonnement qui reçoit une consigne de brièveté et un plafond de sortie.
+
+    Les deux derniers presets sont réglés **pour un modèle nommé** — ce sont
+    les seuls gratuits qui tiennent la présélection en quelques secondes, et
+    une installation neuve doit en hériter sans réglage (``default``, plus bas).
     """
     return [
         SelLLMPreset(
@@ -135,6 +153,27 @@ def default_presets() -> list[SelLLMPreset]:
             max_input_tokens=32_000,
             max_output_tokens=4_000,
         ),
+        # Mesuré le 2026-12-11 sur le prompt réel de sel_LLM (24 candidats,
+        # 6 146 caractères) : 5,5 s et 8/8 URL avec ``medium`` + 4 000 jetons ;
+        # sans niveau de raisonnement, 2 500 jetons partent en raisonnement et
+        # le contenu revient vide ; 8 000 jetons tiennent mais coûtent 14,9 s.
+        SelLLMPreset(
+            name="muse-ember",
+            label="muse-ember — reasoning medium, 4 000 output tokens (measured 5.5 s)",
+            size="little",
+            system_prompt=SHORT_JSON_PROMPT,
+            reasoning="medium",
+            max_output_tokens=4_000,
+        ),
+        # Modèle minuscule (1,7 B) : pas de niveau de raisonnement à demander,
+        # seulement une consigne de brièveté et un plafond de sortie.
+        SelLLMPreset(
+            name="lfm-3-1.7b",
+            label="lfm-3-1.7b — tiny model, bounded output, no reasoning level",
+            size="little",
+            system_prompt=SHORT_JSON_PROMPT,
+            max_output_tokens=4_000,
+        ),
     ]
 
 
@@ -153,7 +192,9 @@ def example_document() -> dict:
             "instructions). 'max_output_tokens': output cap sent with every "
             "sel_LLM call (0 = model default)."
         ),
-        "default": "little",
+        # le preset doit décrire le sel_LLM par défaut de ``flowsettings``,
+        # sinon une installation neuve lui envoie des réglages muets
+        "default": DEFAULT_PRESET_NAME,
         "presets": [
             {
                 "name": preset.name,

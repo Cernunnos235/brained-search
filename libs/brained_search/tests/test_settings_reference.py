@@ -61,7 +61,7 @@ def test_effective_profile_reports_provenance_and_rejects_unknown_keys():
     assert effective["rejected_overrides"] == []
     assert effective["code_only"]["stage_share"] == {
         "search": 0.16,
-        "select": 0.10,
+        "select": 0.12,
         "scrape": 0.30,
     }
 

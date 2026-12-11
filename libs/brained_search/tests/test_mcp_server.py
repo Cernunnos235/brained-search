@@ -369,6 +369,62 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["partial_errors"][0]["stage"], "deadline")
         self.assertIn("already read", body["answer"])
 
+    async def test_hard_guard_keeps_parallel_extracts(self):
+        """La garde d'échéance rend aussi les extraits Parallel déjà reçus.
+
+        Ils ne sont pas des passages (contrat §4.43) : sans ce report, une
+        lecture de pages coupée les emportait avec elle.
+        """
+
+        class _Slow(_FakeOrchestrator):
+            async def research_raw(self, request):
+                self.raw_requests.append(request)
+                await asyncio.sleep(5)
+                from brained_search.models import SearchResult
+
+                return SearchResult(answer="trop tard")
+
+        block = {
+            "title": "Parallel",
+            "summary": "extraits",
+            "items": [{"url": "https://a.example/x", "excerpts": ["un extrait"]}],
+        }
+        orchestrator = _Slow()
+        orchestrator.last_passages = {}
+        orchestrator.last_parallel_results = block
+        server = create_server(orchestrator)
+        with unittest.mock.patch.dict(os.environ, {"BRAINED_MCP_DEADLINE_S": "0.05"}):
+            with unittest.mock.patch.object(bs_mcp, "MCP_RESPONSE_MARGIN_S", 0.05):
+                payload = await server.call_tool(
+                    "fast_search",
+                    {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
+                )
+        body = json.loads(payload[0].text)
+        self.assertEqual(body["error_code"], "deadline_exceeded")
+        self.assertEqual(body["passages"], [])
+        self.assertEqual(body["parallel_results"]["items"], block["items"])
+
+    async def test_hard_guard_without_parallel_block_renders_nothing(self):
+        """Pas de bloc Parallel connu : clé vide, jamais une erreur."""
+
+        class _Slow(_FakeOrchestrator):
+            async def research_raw(self, request):
+                await asyncio.sleep(5)
+                from brained_search.models import SearchResult
+
+                return SearchResult(answer="trop tard")
+
+        orchestrator = _Slow()
+        server = create_server(orchestrator)
+        with unittest.mock.patch.dict(os.environ, {"BRAINED_MCP_DEADLINE_S": "0.05"}):
+            with unittest.mock.patch.object(bs_mcp, "MCP_RESPONSE_MARGIN_S", 0.05):
+                payload = await server.call_tool(
+                    "fast_search",
+                    {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
+                )
+        body = json.loads(payload[0].text)
+        self.assertEqual(body["parallel_results"], {})
+
     async def test_fast_search_deadline_from_env(self):
         with unittest.mock.patch.dict(os.environ, {"BRAINED_MCP_DEADLINE_S": "18"}):
             orchestrator = _FakeOrchestrator()
