@@ -90,7 +90,10 @@ from ktem.sel_llm_presets import (
     settings_of,
 )
 from ktem.utils import plugins as plugins_api
-from ktem.utils.plugin_results import plugin_results_html
+from ktem.utils.plugin_results import (
+    external_results_html,
+    plugin_results_html,
+)
 from theflow.settings import settings as flowsettings
 
 logger = logging.getLogger(__name__)
@@ -210,6 +213,7 @@ SAVE_FIELD_COMPONENTS = (
     "langsearch_timeout",
     "anysearch_enabled",
     "anysearch_api_key",
+    "parallel_enabled",
     "quota_mode",
     "decodo_enabled",
     "decodo_api_key",
@@ -952,6 +956,34 @@ class BrainedSearchPage(BasePage):
                         "index in parallel.",
                     )
                     gr.Markdown("Clé : **Settings → Search API settings**.")
+                with gr.Accordion("Parallel (no key, no quota)", open=False):
+                    parallel_defaults = BrainedSearchConfig()
+                    gr.Markdown(
+                        "**Parallel** (`https://mcp.parallel.ai/mcp`) is a "
+                        "third Web index, like LangSearch and AnySearch: "
+                        "**no sign-up, no key, no quota**, so nothing to "
+                        "arbitrate and nothing to configure — only this "
+                        "switch. One MCP `web_search` call per search (the "
+                        "brief and every keyword set together, cached).\n\n"
+                        "Its **extracts** go where they always went:\n"
+                        "- with a synthesis (`balanced`, `extended`): straight "
+                        "into sum_LLM's passages — **never** preselected by "
+                        "sel_LLM, never scraped (the page is already read);\n"
+                        "- without one (`fast`, extract output): into a "
+                        "separate block below the answer, outside the passage "
+                        "cap and out of `answer`.\n\n"
+                        "No language, recency or domain filter: `web_search` "
+                        "takes none — those stay with SearXNG and LangSearch. "
+                        "A refused call (429), a timeout or a malformed "
+                        "answer leaves a partial error in the trace: the "
+                        "search continues with its other sources."
+                    )
+                    self.parallel_enabled = gr.Checkbox(
+                        value=bool(parallel_defaults.parallel_enabled),
+                        label="Query Parallel for this search",
+                        info="No key, no quota: one MCP call per search. "
+                        "Uncheck to leave Parallel out of the search.",
+                    )
                 self.quota_mode = gr.Radio(
                     label="How much do you search? (providers with a quota)",
                     choices=[
@@ -2382,6 +2414,7 @@ class BrainedSearchPage(BasePage):
                 self.langsearch_timeout,
                 self.anysearch_enabled,
                 self.anysearch_api_key,
+                self.parallel_enabled,
                 self.quota_mode,
                 self.decodo_enabled,
                 self.decodo_api_key,
@@ -2900,6 +2933,7 @@ class BrainedSearchPage(BasePage):
         langsearch_timeout,
         anysearch_enabled,
         anysearch_api_key,
+        parallel_enabled,
         quota_mode,
         decodo_enabled,
         decodo_api_key,
@@ -3154,6 +3188,7 @@ class BrainedSearchPage(BasePage):
                 ),
                 anysearch_enabled=bool(anysearch_enabled),
                 anysearch_api_key=(anysearch_api_key or "").strip() or None,
+                parallel_enabled=bool(parallel_enabled),
                 quota_mode=quota_mode,
                 decodo_enabled=bool(decodo_enabled),
                 decodo_api_key=(decodo_api_key or "").strip() or None,
@@ -3279,6 +3314,14 @@ class BrainedSearchPage(BasePage):
             # un bug de rendu ne doit jamais faire perdre la réponse
             logger.warning("plugin results could not be rendered", exc_info=True)
             plugin_block = ""
+        # extraits du fournisseur Parallel (recherche sans synthèse) : même
+        # bloc, à part de la réponse et des passages (4.md §4.43)
+        try:
+            plugin_block += external_results_html(
+                "Parallel", getattr(result, "parallel_results", {}) or {}
+            )
+        except Exception:
+            logger.warning("parallel results could not be rendered", exc_info=True)
         return (
             status,
             result.answer or "(no answer)",

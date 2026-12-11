@@ -87,7 +87,7 @@ import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, Iterable, Mapping, Optional
+from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional
 
 from pydantic import Field
 
@@ -105,6 +105,7 @@ from .config import BrainedSearchConfig, normalize_quota_mode
 from .llm_providers import FALLBACK_PROVIDERS, resolve_provider_config
 from .models import LLMFallback, SearchOptions, SearchRequest, SearchResult
 from .orchestrator import UnifiedSearchOrchestrator
+from .parallel_service import PARALLEL_MCP_URL
 from .plugin_runtime import build_plugin_services
 from .plugin_tools import call_plugin_tool_async, list_plugin_tools
 from .provider_labels import normalize_provider, strip_provider_prefix
@@ -146,29 +147,64 @@ def env_value(
 
 
 #: Budget par défaut d'un appel d'outil MCP, en secondes
-#: (``BRAINED_MCP_DEADLINE_S``). Les plateformes clientes coupent souvent à
-#: 30 s : une deadline plus longue produit « MCP tool call … timed out » au lieu
-#: de résultats partiels. 29 s garde une seconde de marge sous cette coupure
-#: (sérialisation des passages, transport) : le pipeline s'arrête avant, la
-#: réponse — même partielle — a le temps de partir. Un ``deadline_s`` explicite
-#: dans l'appel reste prioritaire, y compris pour l'allonger.
-DEFAULT_MCP_DEADLINE_S = 29.0
+#: (``BRAINED_MCP_DEADLINE_S``). C'est un réglage d'**instance** — ``.env`` ou
+#: interface — jamais un paramètre d'outil : un agent qui demandait 45 s alors
+#: que son transport coupait à 30 s ne recevait rien du tout.
+#:
+#: Les plateformes clientes coupent souvent à 30 s : 25 s laissent 5 s pour la
+#: sérialisation et le transport, donc le pipeline s'arrête avant et la réponse
+#: — partielle comprise — a le temps de partir. Un client qui accepte plus long
+#: se règle côté humain (``BRAINED_MCP_DEADLINE_S=87``), pas côté agent.
+DEFAULT_MCP_DEADLINE_S = 25.0
 
-#: Budget par défaut de l'outil ``brained_search``, en secondes : il rédige une
-#: synthèse sum_LLM et a donc besoin de plus que les outils « raw » (75 s,
-#: relevés de 12 s pour laisser la synthèse se terminer). Un ``deadline_s``
-#: explicite dans l'appel reste prioritaire, y compris pour l'allonger ou le
-#: raccourcir.
-DEFAULT_BRAINED_SEARCH_DEADLINE_S = 87.0
+#: Budget de l'outil ``brained_search`` (synthèse sum_LLM). Il suit le même
+#: plafond d'instance par défaut — mieux vaut une synthèse partielle rendue
+#: qu'un appel coupé — et se relève par ``BRAINED_MCP_SYNTHESIS_DEADLINE_S``.
+DEFAULT_BRAINED_SEARCH_DEADLINE_S = DEFAULT_MCP_DEADLINE_S
+
+#: Marge de la garde dure : au-delà de ``deadline + marge``, l'outil rend ce
+#: qu'il a déjà trouvé (``error_code: deadline_exceeded``) au lieu de laisser
+#: le client couper sur un transport muet.
+MCP_RESPONSE_MARGIN_S = 3.0
+
+#: Code d'erreur structuré, joint à la réponse partielle d'une deadline.
+MCP_DEADLINE_ERROR_CODE = "deadline_exceeded"
+
+#: Code d'erreur structuré des appels mal formés (groupe de mots-clés refusé).
+MCP_ARGUMENTS_ERROR_CODE = "invalid_arguments"
 
 
 def mcp_deadline_s(environ: Optional[Mapping[str, str]] = None) -> float:
-    """Deadline par défaut des outils MCP (25 s, ou ``BRAINED_MCP_DEADLINE_S``)."""
+    """Deadline des outils MCP (25 s, ou ``BRAINED_MCP_DEADLINE_S``).
+
+    Réglage d'instance : aucun paramètre d'outil ne la change, un agent ne peut
+    donc pas demander un budget que son transport ne tiendra pas.
+    """
     try:
         value = float(env_value("MCP_DEADLINE_S", environ, str(DEFAULT_MCP_DEADLINE_S)))
     except ValueError:
         return DEFAULT_MCP_DEADLINE_S
     return value if value > 0 else DEFAULT_MCP_DEADLINE_S
+
+
+def brained_search_deadline_s(environ: Optional[Mapping[str, str]] = None) -> float:
+    """Deadline de ``brained_search`` : le plafond d'instance, relevable à part.
+
+    ``BRAINED_MCP_SYNTHESIS_DEADLINE_S`` existe pour l'humain qui sait que son
+    client attend plus longtemps qu'un ``fast_search`` (synthèse sum_LLM).
+    """
+    env = os.environ if environ is None else environ
+    for prefix in ("BRAINED_", "BRAINDED_"):
+        raw = env.get(f"{prefix}MCP_SYNTHESIS_DEADLINE_S")
+        if raw not in (None, ""):
+            try:
+                value = float(raw)
+            except ValueError:
+                break
+            if value > 0:
+                return value
+            break
+    return mcp_deadline_s(environ)
 
 
 def http_settings(environ: Optional[Mapping[str, str]] = None) -> Optional[MCPSettings]:
@@ -269,6 +305,15 @@ ADVANCED_PARAMETER_DOCS = {
         "unlimited: no quota slot); the API caps a call at 10 results. Its "
         "vertical domain follows each group's category; see `settings` → "
         "anysearch."
+    ),
+    "parallel_enabled": (
+        "Enable Parallel, a search provider with no key, no sign-up and no "
+        "quota (public MCP `web_search` at https://mcp.parallel.ai/mcp). It is "
+        "asked ONCE per search, not once per keyword group: with synthesis its "
+        "extracts become sum_LLM's Web passages (outside sel_LLM and outside "
+        "scraping), without synthesis they fill `parallel_results` at the end "
+        "of the answer. It has no language, recency or domain filter. A 429 or "
+        "a timeout is a partial error, never a failed search."
     ),
     "anysearch_tag": (
         "Force the AnySearch domain of this search as a tag "
@@ -608,6 +653,38 @@ def _anysearch_status(orchestrator) -> dict:
     }
 
 
+def _parallel_status(orchestrator) -> dict:
+    """État de Parallel : un fournisseur Web, sans clé ni quota (4.md §4.43).
+
+    Ni compte ni clé : le MCP public ``web_search`` ne demande rien, donc rien à
+    configurer — seulement l'interrupteur. C'est un fournisseur du même rang que
+    LangSearch et AnySearch (``providers/parallel.py``), mais il est interrogé
+    **une fois par recherche** avec les mots-clés de tous les ensembles, et ses
+    extraits ne passent ni par sel_LLM ni par le scraping : ce sont des
+    passages de sum_LLM quand la synthèse est demandée, sinon un bloc à part en
+    fin de réponse.
+    """
+    config = getattr(orchestrator, "config", None)
+    return {
+        "enabled": bool(getattr(config, "parallel_enabled", True)),
+        "endpoint": getattr(config, "parallel_url", PARALLEL_MCP_URL),
+        "configured": True,
+        "keyword_set": "one call per search, every keyword set merged (no key, no quota)",
+        "timeout_s": getattr(config, "parallel_timeout_s", 12.0),
+        "max_results": getattr(config, "parallel_max_results", 0),
+        "hint": (
+            "no key, no sign-up, no quota: a Web provider like LangSearch and "
+            "AnySearch, but asked once per search instead of once per keyword "
+            "set. With synthesis its extracts join sum_LLM's corpus as `web` "
+            "passages (they skip sel_LLM's preselection and the scraping); "
+            "without synthesis they fill `parallel_results`, shown at the end "
+            "of the answer. No language, recency or domain filter exists in "
+            "`web_search`; a 429 or a timeout is a partial error, never a "
+            "failed search."
+        ),
+    }
+
+
 def _decodo_status(orchestrator) -> dict:
     """État du SERP Decodo (Google, US/anglais par défaut), 4.md §4.26.
 
@@ -751,6 +828,67 @@ def _hit_info(pid: str, hit: RAGHit) -> dict:
     }
 
 
+def _partial_result(
+    *,
+    profile: str,
+    deadline_s: float,
+    brief: str,
+    orchestrator: Any,
+) -> dict:
+    """Réponse partielle d'une garde dure : ce qui a été trouvé, et pourquoi.
+
+    Le pipeline publie ses passages avant le reranking
+    (:meth:`UnifiedSearchOrchestrator.register_passages`) : au pire on rend donc
+    les extraits déjà lus, jamais une exception ni un transport muet. Réserve
+    assumée : ``last_passages`` appartient au dernier pipeline interrompu (les
+    appels MCP partagent une instance), ce qui est exactement le cas d'un
+    dépassement de garde.
+    """
+    stored = getattr(orchestrator, "last_passages", None) or {}
+    passages: list[dict] = []
+    for passage in stored.values():
+        dump = getattr(passage, "model_dump", None)
+        if callable(dump):
+            passages.append(dump(mode="json"))
+    trace = getattr(orchestrator, "last_trace", None)
+    trace_dump = trace.model_dump(mode="json") if hasattr(trace, "model_dump") else {}
+    if passages:
+        answer = (
+            "Deadline reached before the pipeline finished: no synthesis. "
+            f"{len(passages)} passage(s) already read are returned below."
+        )
+    else:
+        answer = (
+            "Deadline reached before the pipeline finished: nothing had been "
+            "retained yet. Narrow the brief, drop a keyword group, or raise "
+            "the instance deadline (BRAINED_MCP_DEADLINE_S)."
+        )
+    return {
+        "search_id": "",
+        "answer": answer,
+        "claims": [],
+        "passages": passages,
+        "contradictions": [],
+        "missing": [],
+        "partial_errors": [
+            {
+                "stage": "deadline",
+                "target": profile,
+                "error": (
+                    f"garde dure dépassée ({deadline_s:g} s + "
+                    f"{MCP_RESPONSE_MARGIN_S:g} s) : réponse partielle "
+                    f"({len(passages)} passage(s) déjà lus)"
+                ),
+            }
+        ],
+        "trace": trace_dump,
+        "error_code": MCP_DEADLINE_ERROR_CODE,
+        "deadline_s": deadline_s,
+        "partial": True,
+        "brief": brief,
+    }
+
+
 def create_server(
     orchestrator: UnifiedSearchOrchestrator,
     *,
@@ -793,9 +931,9 @@ def create_server(
     fichier que celui écrit par l'application (:func:`brained_search.
     search_plugins.settings.apply_settings_to_environment`) : un serveur
     autonome n'a donc plus besoin d'une seconde configuration. Sans fichier
-    ni variable, les plugins **intégrés au paquet** (``parallel_search``,
-    ``parallel_fast``) sont actifs par défaut — l'outil ``plugin_parallel_fast``
-    est donc listé dès la première construction. Les variables
+    ni variable, **aucun** plugin n'est autorisé (4.md §4.43 : Parallel, seul
+    plugin intégré, est devenu un fournisseur Web) : les outils ``plugin_<nom>``
+    n'apparaissent que si une allowlist a été écrite. Les variables
     ``BRAINED_PIPELINE_PLUGINS`` et ``BRAINED_PIPELINE_PLUGINS_DIR``, si elles
     sont posées, restent des surcharges de déploiement prioritaires (une
     allowlist **présente**, même vide, remplace les défauts).
@@ -873,7 +1011,6 @@ def create_server(
             lang=[values["keyword_sets"][0].language],
             max_urls=values.get("max_urls"),
             max_tokens=values.get("max_tokens"),
-            deadline_s=values.get("deadline_s"),
             include_domains=_str_list(values.get("include_domains")),
             exclude_domains=_str_list(values.get("exclude_domains")),
             # ``brained_search`` et ``fast_search`` forcent 0 (aucune
@@ -886,6 +1023,7 @@ def create_server(
             quota_mode=values.get("quota_mode"),
             langsearch_enabled=values.get("langsearch_enabled"),
             anysearch_enabled=values.get("anysearch_enabled"),
+            parallel_enabled=values.get("parallel_enabled"),
             anysearch_tag=values.get("anysearch_tag"),
             anysearch_params=values.get("anysearch_params"),
             brightdata_enabled=values.get("brightdata_enabled"),
@@ -903,23 +1041,24 @@ def create_server(
         max_keyword_sets: int,
         raw: bool,
         arguments: dict,
-        default_deadline_s: Optional[float] = None,
+        *,
+        synthesis: bool = False,
     ) -> dict:
         groups = arguments["keyword_sets"]
         if not isinstance(groups, list) or not (1 <= len(groups) <= max_keyword_sets):
             raise ValueError(
-                f"keyword_sets must contain 1 to {max_keyword_sets} objects "
-                "with keywords, language, category and time_range"
+                f"{MCP_ARGUMENTS_ERROR_CODE}: keyword_sets must contain 1 to "
+                f"{max_keyword_sets} objects with keywords, language, category "
+                "and time_range"
             )
         keyword_sets = [group.keywords for group in groups]
         options = _request_options(**arguments)
-        if options.deadline_s is None:
-            # budget du tool quand l'appelant n'en fixe pas : la deadline MCP
-            # générique pour les outils « raw », le budget du tool sinon
-            if default_deadline_s is not None:
-                options.deadline_s = default_deadline_s
-            elif raw:
-                options.deadline_s = mcp_deadline_s()
+        # Le budget vient de l'instance, jamais de l'appel : un agent qui
+        # demandait 45 s tandis que son transport coupait à 30 s ne recevait
+        # rien. Aucun paramètre d'outil ne peut donc l'allonger.
+        options.deadline_s = (
+            brained_search_deadline_s() if synthesis else mcp_deadline_s()
+        )
         request = SearchRequest(
             brief=arguments["brief"],
             keyword_sets=keyword_sets,
@@ -937,9 +1076,9 @@ def create_server(
         )
         raw_fn = getattr(orchestrator, "research_raw", None)
         if raw and callable(raw_fn):
-            result: SearchResult = await raw_fn(request)
+            runner = lambda: raw_fn(request)  # noqa: E731 - coroutine différée
         elif raw:
-            result = await orchestrator.research(
+            runner = lambda: orchestrator.research(  # noqa: E731
                 request.model_copy(
                     update={
                         "options": options.model_copy(update={"output": "extracts"})
@@ -947,7 +1086,23 @@ def create_server(
                 )
             )
         else:
-            result = await orchestrator.research(request)
+            runner = lambda: orchestrator.research(request)  # noqa: E731
+
+        # Garde dure : le pipeline s'arrête seul à sa deadline, mais un étage
+        # non annulable (thread, DNS) pouvait dépasser — le client coupait alors
+        # sur un transport muet. Au-delà de la marge, on rend **ce qui a déjà
+        # été trouvé** avec un code d'erreur lisible, jamais une exception.
+        try:
+            result: SearchResult = await asyncio.wait_for(
+                runner(), timeout=float(options.deadline_s) + MCP_RESPONSE_MARGIN_S
+            )
+        except asyncio.TimeoutError:
+            return _partial_result(
+                profile=profile,
+                deadline_s=float(options.deadline_s),
+                brief=str(arguments.get("brief") or ""),
+                orchestrator=orchestrator,
+            )
         register = getattr(orchestrator, "register_passages", None)
         if callable(register):
             register(result.search_id, result.passages)
@@ -962,13 +1117,13 @@ def create_server(
         collections: Optional[list[str] | str] = None,
         max_urls: Optional[int] = None,
         max_tokens: Optional[int] = None,
-        deadline_s: Optional[float] = None,
         include_domains: Optional[list[str] | str] = None,
         exclude_domains: Optional[list[str] | str] = None,
         second_pass: Optional[bool] = None,
         quota_mode: Optional[str] = None,
         langsearch_enabled: Optional[bool] = None,
         anysearch_enabled: Optional[bool] = None,
+        parallel_enabled: Optional[bool] = None,
         anysearch_tag: Optional[str] = None,
         anysearch_params: Optional[dict] = None,
         brightdata_enabled: Optional[bool] = None,
@@ -1024,30 +1179,24 @@ def create_server(
         mythology, physics, psychology, mathematics, science_other): call `settings`
         for their engines.
 
-        Defaults: 8 URLs read, 32 passages, 87 s deadline (each stage capped). A slow
-        source is cut and reported in partial_errors; you get what was found.
+        Defaults: 8 URLs read, 32 passages, and the instance deadline (25 s by
+        default, set by the human — not a tool argument). A slow source is cut and
+        named in partial_errors; you get what was found.
 
         Args:
             brief: what to find and why.
             keyword_sets: 1-3 groups (keywords, language, category, time_range).
             collections: optional document collection IDs.
             max_urls: max scraped pages (default 8).
-            deadline_s: optional total deadline in seconds.
 
         Returns: search_id, answer, claims, passages, contradictions, missing,
-        partial_errors, trace.
+        partial_errors, trace (error_code "deadline_exceeded" past the hard guard).
         """
         arguments = locals()
         # pas de variantes de requêtes dans cet outil (paramètre retiré) : sel_LLM
         # ne sert plus qu'à la présélection des URL, un appel de moins
         arguments["query_variants"] = 0
-        return await _research(
-            "balanced",
-            3,
-            False,
-            arguments,
-            default_deadline_s=DEFAULT_BRAINED_SEARCH_DEADLINE_S,
-        )
+        return await _research("balanced", 3, False, arguments, synthesis=True)
 
     @_maybe_tool("deep_brained_search")
     async def deep_brained_search(
@@ -1056,7 +1205,6 @@ def create_server(
         collections: Optional[list[str] | str] = None,
         max_urls: Optional[int] = None,
         max_tokens: Optional[int] = None,
-        deadline_s: Optional[float] = None,
         include_domains: Optional[list[str] | str] = None,
         exclude_domains: Optional[list[str] | str] = None,
         query_variants: Optional[int] = None,
@@ -1064,6 +1212,7 @@ def create_server(
         quota_mode: Optional[str] = None,
         langsearch_enabled: Optional[bool] = None,
         anysearch_enabled: Optional[bool] = None,
+        parallel_enabled: Optional[bool] = None,
         anysearch_tag: Optional[str] = None,
         anysearch_params: Optional[dict] = None,
         brightdata_enabled: Optional[bool] = None,
@@ -1117,9 +1266,10 @@ def create_server(
         mythology, physics, psychology, mathematics, science_other): call `settings`
         for their engines.
 
-        Defaults: 10 URLs read, 60 passages, 120k tokens, 159 s, 3 sel_LLM variants;
-        a slow source is cut and named in partial_errors. The second pass is decided
-        by sum_LLM (it judges coverage and writes the follow-up groups).
+        Defaults: 10 URLs read, 60 passages, 120k tokens, 3 sel_LLM variants, and the
+        instance deadline (25 s, set by the human — not an argument). A slow source
+        is cut and named in partial_errors. The second pass is decided by sum_LLM (it
+        judges coverage and writes the follow-up groups).
 
         Args:
             brief: what to find and why.
@@ -1127,12 +1277,11 @@ def create_server(
             collections: optional document collection IDs.
             max_urls: max scraped pages (default 10).
             query_variants: sel_LLM query variants (default 3, this tool only).
-            deadline_s: total deadline in seconds.
 
         Returns: search_id, answer, claims, passages, contradictions, missing,
         partial_errors, trace.
         """
-        return await _research("extended", 4, False, locals())
+        return await _research("extended", 4, False, locals(), synthesis=True)
 
     @_maybe_tool("fast_search")
     async def fast_search(
@@ -1140,12 +1289,12 @@ def create_server(
         keyword_sets: list[WebQuery] = Field(min_length=1, max_length=3),
         collections: Optional[list[str] | str] = None,
         max_urls: Optional[int] = None,
-        deadline_s: Optional[float] = None,
         include_domains: Optional[list[str] | str] = None,
         exclude_domains: Optional[list[str] | str] = None,
         quota_mode: Optional[str] = None,
         langsearch_enabled: Optional[bool] = None,
         anysearch_enabled: Optional[bool] = None,
+        parallel_enabled: Optional[bool] = None,
         anysearch_tag: Optional[str] = None,
         anysearch_params: Optional[dict] = None,
         brightdata_enabled: Optional[bool] = None,
@@ -1201,15 +1350,15 @@ def create_server(
         mythology, physics, psychology, mathematics, science_other): call `settings`
         for their engines.
 
-        Defaults: 8 URLs read, 26 passages, 29 s deadline (each stage capped). Slow
-        sources are cut and reported in partial_errors; you get what was found.
+        Defaults: 8 URLs read, 26 passages, and the instance deadline (25 s by
+        default, set by the human — not a tool argument). Slow sources are cut and
+        reported in partial_errors; you get what was found.
 
         Args:
             brief: what to find and why.
             keyword_sets: 1-3 groups (keywords, language, category, time_range).
             collections: optional document collection IDs.
             max_urls: max scraped pages (default 8).
-            deadline_s: optional total deadline in seconds.
 
         Returns: search_id, raw answer, passages, partial_errors, trace,
         plugin_results (separate output-plugin blocks, never merged).
@@ -1407,7 +1556,7 @@ def create_server(
             "search_category_engines": {...}, "searxng_categories": [...],
             "searxng_engines": [...], "searxng_engines_by_category": {...},
             "decodo": {...}, "reefapi": {...}, "brightdata": {...},
-            "anysearch": {...}, "serpapi": {...},
+            "anysearch": {...}, "parallel": {...}, "serpapi": {...},
             "quota_mode": str, "quota_hint": str, "category_hint": str,
             "advanced_parameters": {...}}``.
 
@@ -1422,8 +1571,10 @@ def create_server(
             langue du groupe décide sinon) s'il est configuré, avec ReefAPI en
             relais. ``brightdata`` décrit le **canal chinois** :
             les catégories pour lesquelles un groupe chinois doit être ajouté,
-            et les domaines rejetés sur Baidu. ``serpapi`` est conservé mais
-            **hors routage** (4.md §4.26).
+            et les domaines rejetés sur Baidu. ``parallel`` dit si l'index
+            sans clé ni quota est interrogé, et par quels plugins intégrés
+            (4.md §4.43). ``serpapi`` est conservé mais **hors routage**
+            (4.md §4.26).
             ``quota_mode`` dit sur quelles recherches ce fournisseur est
             sollicité (``light`` : tous les ensembles ; ``frequent`` : les
             recherches où il est très pertinent, au plus un appel par recherche).
@@ -1497,6 +1648,7 @@ def create_server(
             "reefapi": _paid_status(orchestrator, "reefapi"),
             "brightdata": _brightdata_status(orchestrator),
             "anysearch": _anysearch_status(orchestrator),
+            "parallel": _parallel_status(orchestrator),
             "serpapi": _serpapi_status(orchestrator),
             "memory": _memory_status(orchestrator),
             "advanced_parameters": ADVANCED_PARAMETER_DOCS,

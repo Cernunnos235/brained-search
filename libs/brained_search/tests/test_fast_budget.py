@@ -20,6 +20,7 @@ pytest.
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import time
 import unittest
@@ -31,7 +32,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from brained_search import config as bs_config  # noqa: E402
 from brained_search import orchestrator as bs_orch  # noqa: E402
 from brained_search import scrape as bs_scrape  # noqa: E402
-from brained_search.models import SearchOptions, SearchRequest, WebQuery  # noqa: E402
+from brained_search.models import (  # noqa: E402
+    PartialError,
+    Passage,
+    SearchOptions,
+    SearchRequest,
+    WebQuery,
+)
 from brained_search.providers.base import SearchHit  # noqa: E402
 
 
@@ -258,8 +265,202 @@ class SlowStageTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertLess(time.monotonic() - start, 2.0)
         self.assertEqual([p["url"] for p in passages], ["https://a.example/1"])
-        self.assertEqual([e["url"] for e in errors], ["https://b.example/2"])
-        self.assertIn("budget de scraping dépassé", errors[0]["error"])
+        # une seule erreur agrégée : la page coupée n'occupe plus une ligne
+        self.assertEqual(len(errors), 1, errors)
+        self.assertEqual(errors[0]["url"], "")
+        self.assertIn("budget de scraping épuisé", errors[0]["error"])
+        self.assertIn("1 page(s) sur 2", errors[0]["error"])
+
+    async def test_pages_with_no_budget_left_are_not_launched(self):
+        """Le budget épuisé saute la page au lieu de la tenter et d'échouer."""
+        attempted: list[str] = []
+
+        async def slow_fetch(url, **kwargs):
+            attempted.append(url)
+            await asyncio.sleep(30)
+            return "t", "z" * 800, None
+
+        # première page lente : elle consomme tout le budget ; les suivantes
+        # (série 2 = même sémaphore saturé) ne doivent jamais partir
+        with mock.patch.object(bs_scrape, "extract_page_content", slow_fetch):
+            passages, errors = await bs_scrape.scrape_urls(
+                [f"https://slow.example/{i}" for i in range(4)],
+                budget_s=0.3,
+                max_concurrency=1,
+            )
+        self.assertEqual(passages, [])
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("4 page(s) sur 4", errors[0]["error"])
+        # une seule page a été lancée : les trois autres n'ont pas coûté de requête
+        self.assertEqual(len(attempted), 1, attempted)
+
+
+class ScrapeWaveBudgetTests(unittest.IsolatedAsyncioTestCase):
+    """Budget de la vague principale et attente du scraping spéculatif.
+
+    Défaut mesuré : quand sel_LLM dépassait son plafond (repli par règles) puis
+    que l'attente du pari spéculatif consommait le reste, les huit pages
+    recevaient le plancher de 1 s et échouaient toutes. Le pari ne prend donc
+    qu'une fraction du quota, l'attente qui le joint est bornée, et le chemin
+    sans synthèse rend à la lecture le temps qu'aucune synthèse ne prendra.
+    """
+
+    def _config(self, provider) -> bs_config.BrainedSearchConfig:
+        config = bs_config.BrainedSearchConfig(search_provider=provider)
+        config.rag_backend = None
+        config.llm2 = None
+        config.langsearch_api_key = ""
+        return config
+
+    def _provider(self, urls):
+        class _Provider:
+            name = "essai"
+
+            async def search(self, query, **kwargs):
+                return [
+                    SearchHit(
+                        title=f"T{i}", url=u, snippet="rag hybride", engine="bing"
+                    )
+                    for i, u in enumerate(urls)
+                ]
+
+        return _Provider()
+
+    async def test_speculative_wave_cannot_eat_the_main_wave(self):
+        urls = [f"https://site{i}.example/page" for i in range(1, 10)]
+        waves: list[tuple[list[str], float]] = []
+
+        def llm2(prompt: str) -> str:
+            # présélection lente : le pari a de l'avance et a le temps de bloquer
+            time.sleep(2.0)
+            selected = ", ".join(
+                json.dumps({"url": u, "reason": "r", "score": 9}) for u in urls[:3]
+            )
+            return '{"selected": [' + selected + "]}"
+
+        async def fake_scrape(targets, budget_s=None, **kwargs):
+            waves.append((list(targets), budget_s))
+            if len(waves) == 1:
+                await asyncio.sleep(30)  # pari bloqué : il doit être abandonné
+            return (
+                [
+                    {"text": f"mot {u} " * 30, "url": u, "title": "t", "date": None}
+                    for u in targets
+                ],
+                [],
+            )
+
+        config = self._config(self._provider(urls))
+        config.llm2 = llm2
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
+        request = _request()
+        request.options.max_urls = 3
+
+        started = time.monotonic()
+        with mock.patch.object(bs_orch, "scrape_urls", fake_scrape):
+            result = await orchestrator.research_raw(request)
+        elapsed = time.monotonic() - started
+
+        self.assertTrue(result.passages, "les pages lues doivent être rendues")
+        self.assertLess(elapsed, 10.0, "le pari bloqué ne retient pas la recherche")
+        self.assertGreaterEqual(len(waves), 2, waves)
+        speculative_budget = waves[0][1]
+        main_budget = waves[1][1]
+        cap = bs_config.PROFILES["fast"]["stage_caps"]["scrape"]
+        self.assertLess(
+            speculative_budget,
+            cap,
+            "le pari ne reçoit qu'une fraction du quota de l'étape",
+        )
+        self.assertGreater(
+            main_budget,
+            2.0,
+            f"la vague principale garde un vrai budget ({main_budget} s)",
+        )
+
+    async def test_raw_path_gives_the_read_the_time_no_synthesis_will_take(self):
+        urls = [f"https://site{i}.example/page" for i in range(1, 6)]
+        budgets: list[float] = []
+
+        async def fake_scrape(targets, budget_s=None, **kwargs):
+            budgets.append(budget_s)
+            return (
+                [
+                    {"text": f"mot {u} " * 30, "url": u, "title": "t", "date": None}
+                    for u in targets
+                ],
+                [],
+            )
+
+        # profil qui synthétise (``balanced``) : la part de ``scrape`` y est une
+        # fraction de la deadline, donc nettement plus petite que le restant
+        request = _profile_request("balanced", deadline_s=29.0)
+        settings = bs_orch.effective_settings(
+            request, bs_config.PROFILES["balanced"], bs_config.BrainedSearchConfig()
+        )
+        cap = settings.stage_caps["scrape"]
+        self.assertLess(cap, 20.0, "la part de scrape réserve la synthèse")
+
+        config = self._config(self._provider(urls))
+        config.llm1 = lambda prompt: '{"answer": "ok"}'
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
+
+        with mock.patch.object(bs_orch, "scrape_urls", fake_scrape):
+            await orchestrator.research_raw(request)
+        raw_max = max(budgets)
+        self.assertGreater(
+            raw_max,
+            1.5 * cap,
+            f"sans synthèse, la lecture prend le temps restant ({raw_max} s)",
+        )
+
+        budgets.clear()
+        with mock.patch.object(bs_orch, "scrape_urls", fake_scrape):
+            await orchestrator.research(request)
+        self.assertLessEqual(
+            max(budgets),
+            cap + 0.1,
+            "avec synthèse, le quota de l'étape reste la borne",
+        )
+
+
+class RawAnswerTests(unittest.TestCase):
+    """« No passages retained » dit **pourquoi**, au lieu de laisser deviner."""
+
+    def test_empty_search_names_its_reasons(self):
+        errors = [
+            PartialError(
+                stage="web_search",
+                target="RAG hybride",
+                error="aucun fournisseur n'a rendu d'URL",
+            ),
+            PartialError(
+                stage="scrape",
+                target="",
+                error="budget de scraping épuisé (1 s) : 8 page(s) sur 8 non lues",
+            ),
+        ]
+        answer = bs_orch._format_raw_answer("RAG hybride", [], errors)
+        self.assertIn("No passages retained for: RAG hybride", answer)
+        self.assertIn("Why nothing was retained:", answer)
+        self.assertIn("web_search", answer)
+        self.assertIn("budget de scraping épuisé", answer)
+        bullets = [line for line in answer.splitlines() if line.startswith("- ")]
+        self.assertEqual(len(bullets), 2, answer)
+
+    def test_answer_with_passages_keeps_its_shape(self):
+        passage = Passage(
+            id="w1",
+            kind="web",
+            text="un texte utile",
+            quote="un texte utile",
+            source="https://a.example/page",
+            url="https://a.example/page",
+            title="T",
+        )
+        answer = bs_orch._format_raw_answer("RAG hybride", [passage], [])
+        self.assertTrue(answer.startswith("Raw results (without synthesis) for:"))
+        self.assertNotIn("Why nothing was retained", answer)
 
 
 class LoopShutdownTests(unittest.TestCase):

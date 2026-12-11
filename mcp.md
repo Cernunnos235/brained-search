@@ -20,6 +20,19 @@ Retour : [`1.md`](1.md) · [`fournisseurs-web.md`](fournisseurs-web.md) ·
 
 ---
 
+
+### Budget de temps : réglage d'instance, jamais un paramètre d'appel
+
+`deadline_s` a été **retiré des schémas d'outils**. Un agent qui demandait 45 s
+alors que son transport coupait à 30 s ne recevait rien du tout (trois appels
+sur quatre en « Not connected »). Le budget vient de l'instance :
+`BRAINED_MCP_DEADLINE_S` (25 s par défaut, marge de 5 s sous la coupure usuelle)
+et `BRAINED_MCP_SYNTHESIS_DEADLINE_S` pour `brained_search`, qui rédige une
+synthèse. Passé `budget + 3 s`, l'outil rend une réponse **partielle** —
+`error_code: "deadline_exceeded"`, `partial: true`, passages déjà lus,
+`partial_errors` nommant la garde — au lieu de laisser le client couper sur un
+transport muet.
+
 ## 4.7 MCP
 
 Deux serveurs, un même `create_server()` :
@@ -434,7 +447,7 @@ celui référencé par le bundle DSH).**
 | `get_source` avec `search_id` inconnu                                           | `{"error": "unknown search_id: …"}` — contrat strict de §4.7                                                                                                                                                                                                                                                                                                                             |
 | `searxng_settings`                                                              | 21 863 car. : 17 catégories, 262 moteurs ; `decodo` configuré (`gl=US`, `locale=en`, relais `reefapi`), `brightdata` configuré (`baidu`, zone `serp_api1`, 9 catégories), `serpapi` `enabled=false` « hors routage », `quota_mode=light` — le serveur tourne bien le code de la §4.27                                                                                                    |
 | `rag_search`                                                                    | `{"hits": []}` sur collections vides, sans erreur                                                                                                                                                                                                                                                                                                                                        |
-| `fast_search` (1 ensemble `en`, catégorie `it`, WASM Component Model)           | **15,4 s** (deadline 29 s), **10 passages**, `providers ['searxng', 'decodo']`, `engines_failed=[]`, `partial_errors=[]` ; sources primaires (`wasi.dev`, `component-model.bytecodealliance.org`) en tête du reranking ; `answer` = rendu brut « Raw results (without synthesis) », conforme à `synthesize: False`                                                                       |
+| `fast_search` (1 ensemble `en`, catégorie `it`, WASM Component Model)           | **15,4 s** (deadline d'instance 29 s à l'époque), **10 passages**, `providers ['searxng', 'decodo']`, `engines_failed=[]`, `partial_errors=[]` ; sources primaires (`wasi.dev`, `component-model.bytecodealliance.org`) en tête du reranking ; `answer` = rendu brut « Raw results (without synthesis) », conforme à `synthesize: False`                                                                       |
 | `brained_search` (balanced, 1 ensemble `en` + 1 ensemble `zh-Hans`, `it`, HNSW) | **75,0 s** (deadline entière), **22 passages**, `providers ['searxng', 'decodo', 'brightdata', 'langsearch']` — **le canal chinois Bright Data/Baidu a réellement répondu** : 5 pages chinoises scrapées (`tencentcloud.com/zh`, `codermast.com`, `xujun.org`, `skillup.host`, `blog.weidows.tech`). Synthèse **vide** : `synthesis: deadline dépassée`, l'étape `web` ayant pris 56,8 s |
 
 **Erreurs de validation explicites, donc saines.** Un `WebQuery` attend

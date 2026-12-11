@@ -220,23 +220,19 @@ class ListingTests(PluginToolsTestCase):
         self.assertEqual(specs[0]["target"], "output")
         self.assertEqual(specs[0]["timeout_s"], 10.0)
 
-    def test_absent_allowlist_lists_only_builtin_output_tools(self):
-        """Sans allowlist : le repli intégré, jamais un dossier de la racine.
+    def test_absent_allowlist_lists_no_tool_at_all(self):
+        """Sans allowlist : plus aucun outil intégré (4.md §4.43).
 
         Une variable **présente mais vide** reste un choix explicite (aucun
-        outil) ; absente, seuls les plugins intégrés — dont l'outil
-        ``plugin_parallel_fast`` de cible ``output`` — sont listés.
+        outil) ; absente, l'allowlist effective est vide elle aussi depuis que
+        Parallel est un fournisseur Web : un dossier de la racine ne se charge
+        jamais sans autorisation explicite.
         """
         write_plugin(self.root, "actif")
         os.environ["BRAINED_PIPELINE_PLUGINS_DIR"] = str(self.root)
 
         specs, errors = tools.list_plugin_tools()
 
-        self.assertEqual([spec["tool"] for spec in specs], ["plugin_parallel_fast"])
-        self.assertEqual(errors, [])
-
-        os.environ["BRAINED_PIPELINE_PLUGINS"] = ""
-        specs, errors = tools.list_plugin_tools()
         self.assertEqual((specs, errors), ([], []))
 
     def test_listing_never_imports_the_plugin_code(self):

@@ -58,6 +58,12 @@ def _no_external_apis():
             "BRAINED_HACKERNEWS_ENABLED": "false",
             "BRAINED_GDELT_ENABLED": "false",
             "BRAINED_KEENABLE_ENABLED": "false",
+            # Parallel (4.md §4.43) : fournisseur Web **sans clé**, donc actif
+            # par défaut — un test du chemin Web ouvrirait à chaque fois une
+            # session MCP vers mcp.parallel.ai. Coupé ici ; un test qui veut le
+            # voir tourner construit sa configuration avec
+            # ``parallel_enabled=True`` ou remplace ``parallel_provider``.
+            "BRAINED_PARALLEL_ENABLED": "false",
         },
     ):
         # les veilles et créneaux sont portés par les modules : une réponse 429

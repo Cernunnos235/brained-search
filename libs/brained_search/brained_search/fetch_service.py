@@ -147,10 +147,11 @@ def default_plugin_services() -> PluginServices:
 
     SearXNG absent (aucun client partagé hors orchestrateur) mais ``fetch_url``
     et ``parallel_search`` présents : un plugin de cible ``output`` (page /
-    modèle d'URL, Parallel) est donc **testable** depuis l'interface sans
-    dépendre d'une recherche. La lecture passe par le scraper gardé, Parallel
-    par le service étroit ; chacun attend la fin et respecte le délai du
-    plugin (bornés à 60 s et 30 s).
+    modèle d'URL, service Parallel) est donc **testable** depuis l'interface
+    sans dépendre d'une recherche. La lecture passe par le scraper gardé,
+    ``parallel_search`` par le service étroit (celui du fournisseur Web
+    ``providers/parallel.py``, 4.md §4.43) ; chacun attend la fin et respecte le
+    délai du plugin (bornés à 60 s et 30 s).
     """
     return PluginServices(
         fetch_url=make_fetch_url(),

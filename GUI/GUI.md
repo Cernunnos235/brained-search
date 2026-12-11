@@ -294,7 +294,8 @@ avec le `RuntimeError`, c'est le garde-fou.
 - **colonne de saisie (`scale=1`)** : brief, mots-clés, plan auto (sel_LLM),
   sources, profil, collections, sum_LLM/sel_LLM, preset sel_LLM, replis de LLM,
   puis une pile d'accordéons — `Limits & budget`, `Web sources & scraping`,
-  `SearXNG engines`, `LangSearch`, `AnySearch`, `Decodo`, `Bright Data SERP`,
+  `SearXNG engines`, `LangSearch`, `AnySearch`, `Parallel (no key, no quota)`,
+  `Decodo`, `Bright Data SERP`,
   `ReefAPI`, `Answer quality`, `Plugins`, `Interroger un plugin directement`,
   `Export`, `Save & load the settings` ;
 - **colonne de résultats (`scale=2`)** : statut, réponse, affirmations, sources,

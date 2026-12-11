@@ -318,8 +318,10 @@ Python ≥ 3.11, contrairement aux 3.10 figés pour l'application).
    `KH_FEATURE_USER_MANAGEMENT_PASSWORD`, ou mettez
    `KH_FEATURE_USER_MANAGEMENT=false` pour un usage mono-utilisateur.
 3. Sans clé d'API, le modèle d'embeddings ONNX local (Harrier OSS v1 270M,
-   multilingue) est téléchargé à la première indexation (~540 Mo en fp16,
-   ~170 Mo avec `LOCAL_EMBEDDINGS_ONNX_FILE=onnx/model_q4f16.onnx`). Une clé LLM
+   multilingue) est téléchargé à la première indexation (~345 Mo pour la
+   variante int8 par défaut ; seule la variante nommée par
+   `LOCAL_EMBEDDINGS_ONNX_FILE` est téléchargée — fp16 553 Mo, q4f16 172 Mo).
+   Une clé LLM
    reste nécessaire pour la synthèse.
 
 ## Configuration
@@ -363,7 +365,7 @@ configuration par Compose.
 | `GOOGLE_API_KEY`, `GOOGLE_CHAT_MODEL`, `GOOGLE_EMBEDDINGS_MODEL`                                                                            | – / `gemini-3.8-flash`, `gemini-embedding-001`                                                                      | Google AI (jamais par défaut)                                                                                                                              |
 | `OLLAMA_API_KEY`, `OLLAMA_API_BASE`, `OLLAMA_CHAT_MODEL`                                                                                    | – / `https://ollama.com/v1`, `gpt-oss:20b`                                                                          | Ollama Cloud (modèles hébergés Ollama, sans Ollama local)                                                                                                  |
 | `LOCAL_MODEL`, `LOCAL_MODEL_EMBEDDINGS`, `KH_OLLAMA_URL`                                                                                    | `qwen4:8b`, `nomic-embed-text`, `http://localhost:11434/v1/`                                                        | Modèles Ollama locaux                                                                                                                                      |
-| `LOCAL_EMBEDDINGS_MODEL`, `LOCAL_EMBEDDINGS_ONNX_FILE`                                                                                      | `onnx-community/harrier-oss-v1-270m-ONNX`, `onnx/model_fp16.onnx`                                                   | Embeddings ONNX locaux (sans torch ni GPU)                                                                                                                 |
+| `LOCAL_EMBEDDINGS_MODEL`, `LOCAL_EMBEDDINGS_ONNX_FILE`                                                                                      | `onnx-community/harrier-oss-v1-270m-ONNX`, `onnx/model_quantized.onnx`                                                     | Embeddings ONNX locaux (sans torch ni GPU)                                                                                                          |
 | `FAST_EMBED_MODEL`                                                                                                                          | `BAAI/bge-base-en-v1.5`                                                                                             | Modèle fastembed alternatif                                                                                                                                |
 | `JINA_API_KEY`                                                                                                                              | –                                                                                                                   | Repli Jina Reader quand l'extraction locale échoue                                                                                                         |
 
@@ -758,7 +760,7 @@ libs/brained_search/      moteur de recherche unifié RAG + web
 | « aucun LLM disponible » / synthèse vide              | Aucune clé de fournisseur. Définissez-en une dans `.env`, puis `docker compose up -d` (ou relancez `brained`).                                                                            |
 | Une collection a disparu après une reconstruction     | Le volume a été supprimé. Les données sont dans `kotaemon_app_data`.                                                                                                                      |
 | Les documents bureautiques sont refusés               | Construction allégée avec `INSTALL_OFFICE=false`. Reconstruisez avec `INSTALL_OFFICE=true docker compose build`.                                                                          |
-| Première indexation très lente                        | Le modèle d'embeddings ONNX local se télécharge (~540 Mo) — ou configurez une clé d'API d'embeddings, ou `LOCAL_EMBEDDINGS_ONNX_FILE=onnx/model_q4f16.onnx`.                              |
+| Première indexation très lente                        | Le modèle d'embeddings ONNX local se télécharge (~345 Mo en int8) — ou configurez une clé d'API d'embeddings, ou `LOCAL_EMBEDDINGS_ONNX_FILE=onnx/model_q4f16.onnx` (172 Mo).             |
 | Un site précis n'est jamais scrapé                    | Regardez _URL écartées (motif)_ : `robots.txt`, adresse privée, délai dépassé, ou quota de domaine.                                                                                       |
 | Le scraping est bloqué derrière un proxy d'entreprise | Configurez les proxies dans `searxng/settings.yml` (`outgoing.proxies`) et/ou mettez `BRAINED_JINA_FALLBACK=false` pour un usage strictement interne.                                     |
 

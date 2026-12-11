@@ -57,7 +57,10 @@ from ktem.brained_search_tools import ChatToolbox, LocalTool, build_toolbox
 from ktem.llms.manager import llms
 from ktem.reasoning.base import BaseReasoning
 from ktem.utils import SUPPORTED_LANGUAGE_MAP
-from ktem.utils.plugin_results import plugin_results_html
+from ktem.utils.plugin_results import (
+    external_results_html,
+    plugin_results_html,
+)
 from ktem.utils.render import Render
 
 from kotaemon.base import AIMessage, Document, HumanMessage, SystemMessage, ToolMessage
@@ -543,6 +546,10 @@ def result_html(result: SearchResult, *, detailed: bool) -> str:
     # fonctionnement), et jamais mêlés à la réponse du chat.
     try:
         plugin_blocks = plugin_results_html(getattr(result, "plugin_results", {}) or {})
+        # extraits du fournisseur Parallel (recherche sans synthèse, 4.md §4.43)
+        plugin_blocks += external_results_html(
+            "Parallel", getattr(result, "parallel_results", {}) or {}
+        )
     except Exception:
         # un bug de rendu ne doit pas faire perdre le panneau d'information
         logger.warning("plugin results could not be rendered", exc_info=True)

@@ -1263,3 +1263,4 @@ class NoProviderAndEmptyLoaderTests(_Base):
 
 if __name__ == "__main__":
     unittest.main()
+

@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from brained_search import mcp_server as bs_mcp  # noqa: E402
 from brained_search.config import BrainedSearchConfig  # noqa: E402
 from brained_search.mcp_server import (  # noqa: E402
     ADVANCED_PARAMETER_DOCS,
@@ -299,7 +300,22 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(options.deadline_s, DEFAULT_MCP_DEADLINE_S)
         self.assertLess(options.deadline_s, 30.0)
 
-    async def test_fast_search_respects_explicit_deadline(self):
+    async def test_no_tool_exposes_a_deadline_parameter(self):
+        """L'agent ne règle pas le timeout : c'est un réglage d'instance.
+
+        Un modèle demandait 45 s alors que son transport coupait à 30 s : la
+        recherche était tuée par le client et ne rendait rien. Le paramètre est
+        donc retiré du schéma, pas seulement ignoré.
+        """
+        server = create_server(_FakeOrchestrator())
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        for name in ("brained_search", "deep_brained_search", "fast_search"):
+            self.assertNotIn(
+                "deadline_s", tools[name].inputSchema["properties"], name
+            )
+
+    async def test_fast_search_deadline_cannot_be_changed_by_the_caller(self):
+        """Un `deadline_s` glissé dans l'appel est ignoré, pas honoré."""
         orchestrator = _FakeOrchestrator()
         server = create_server(orchestrator)
         await server.call_tool(
@@ -310,7 +326,48 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
                 "deadline_s": 12,
             },
         )
-        self.assertEqual(orchestrator.raw_requests[0].options.deadline_s, 12)
+        self.assertEqual(
+            orchestrator.raw_requests[0].options.deadline_s, DEFAULT_MCP_DEADLINE_S
+        )
+
+    async def test_hard_guard_returns_a_partial_answer(self):
+        """Passé ``deadline + marge`` : réponse partielle, jamais rien."""
+
+        class _Slow(_FakeOrchestrator):
+            async def research_raw(self, request):
+                self.raw_requests.append(request)
+                await asyncio.sleep(5)
+                from brained_search.models import SearchResult
+
+                return SearchResult(answer="trop tard")
+
+        orchestrator = _Slow()
+        from brained_search.models import Passage
+
+        orchestrator.last_passages = {
+            "w1": Passage(
+                id="w1",
+                kind="web",
+                text="un extrait déjà lu",
+                quote="un extrait déjà lu",
+                source="https://a.example/page",
+                url="https://a.example/page",
+                title="T",
+            )
+        }
+        server = create_server(orchestrator)
+        with unittest.mock.patch.dict(os.environ, {"BRAINED_MCP_DEADLINE_S": "0.05"}):
+            with unittest.mock.patch.object(bs_mcp, "MCP_RESPONSE_MARGIN_S", 0.05):
+                payload = await server.call_tool(
+                    "fast_search",
+                    {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
+                )
+        body = json.loads(payload[0].text)
+        self.assertEqual(body["error_code"], "deadline_exceeded")
+        self.assertTrue(body["partial"])
+        self.assertEqual([p["id"] for p in body["passages"]], ["w1"])
+        self.assertEqual(body["partial_errors"][0]["stage"], "deadline")
+        self.assertIn("already read", body["answer"])
 
     async def test_fast_search_deadline_from_env(self):
         with unittest.mock.patch.dict(os.environ, {"BRAINED_MCP_DEADLINE_S": "18"}):
@@ -322,8 +379,8 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(orchestrator.raw_requests[0].options.deadline_s, 18)
 
-    async def test_brained_search_uses_its_own_deadline(self):
-        """`brained_search` vise 87 s par défaut, au-delà du profil (78,3 s)."""
+    async def test_brained_search_shares_the_instance_deadline(self):
+        """La synthèse suit le plafond d'instance, relevable côté humain."""
         orchestrator = _FakeOrchestrator()
         server = create_server(orchestrator)
         await server.call_tool(
@@ -334,20 +391,21 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
             orchestrator.requests[0].options.deadline_s,
             DEFAULT_BRAINED_SEARCH_DEADLINE_S,
         )
-        self.assertEqual(orchestrator.requests[0].options.deadline_s, 87.0)
-
-    async def test_brained_search_respects_explicit_deadline(self):
-        orchestrator = _FakeOrchestrator()
-        server = create_server(orchestrator)
-        await server.call_tool(
-            "brained_search",
-            {
-                "brief": "état de l'art",
-                "keyword_sets": [{"keywords": ["rag"]}],
-                "deadline_s": 90,
-            },
+        self.assertEqual(
+            orchestrator.requests[0].options.deadline_s, DEFAULT_MCP_DEADLINE_S
         )
-        self.assertEqual(orchestrator.requests[0].options.deadline_s, 90)
+
+    async def test_synthesis_deadline_can_be_raised_by_the_instance(self):
+        with unittest.mock.patch.dict(
+            os.environ, {"BRAINED_MCP_SYNTHESIS_DEADLINE_S": "60"}
+        ):
+            orchestrator = _FakeOrchestrator()
+            server = create_server(orchestrator)
+            await server.call_tool(
+                "brained_search",
+                {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
+            )
+        self.assertEqual(orchestrator.requests[0].options.deadline_s, 60.0)
 
     async def test_query_variants_only_on_deep_brained_search(self):
         """`query_variants` n'existe plus que sur `deep_brained_search` :

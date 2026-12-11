@@ -42,7 +42,9 @@ class OnnxHFEmbeddings(BaseEmbeddings):
         "lasttoken",
         help=(
             "Pooling over the token hidden states: 'lasttoken' "
-            "(Gemma/Qwen embedding style) or 'mean'."
+            "(Gemma/Qwen embedding style) or 'mean'. Ignored when the graph "
+            "already outputs a pooled embedding (`sentence_embedding`, "
+            "2-D output), as the harrier-oss ONNX export does."
         ),
     )
     normalize: bool = Param(True, help="L2-normalize the embeddings")
@@ -66,13 +68,20 @@ class OnnxHFEmbeddings(BaseEmbeddings):
                 f"huggingface_hub ({e})"
             ) from e
 
+        # Un dépôt ONNX courant publie plusieurs quantifications côte à côte
+        # (`model.onnx` fp32, `model_fp16`, `model_q4`, `model_q4f16`,
+        # `model_quantized`) : `onnx/*` téléchargerait ~2,4 Go pour n'en
+        # utiliser qu'une. On ne demande que la variante choisie et son
+        # fichier de poids externe (`.onnx_data`), plus les petits fichiers
+        # de configuration.
         local_path = snapshot_download(
             repo_id=self.model_name,
             allow_patterns=[
-                "onnx/*",
+                f"{self.onnx_file}*",
                 "tokenizer.json",
                 "tokenizer_config.json",
                 "config.json",
+                "special_tokens_map.json",
             ],
         )
 
@@ -142,7 +151,17 @@ class OnnxHFEmbeddings(BaseEmbeddings):
                     np.arange(ids.shape[1], dtype=np.int64), (ids.shape[0], 1)
                 )
             hidden = np.asarray(session.run(None, feed)[0])
-            pooled = self._pool(hidden, mask)
+            if hidden.ndim == 2:
+                # export « sentence embedding » (harrier-oss-v1) : le pooling
+                # (dernier token) et la normalisation sont dans le graphe, la
+                # sortie est déjà (batch, dim) — la repooler la casserait.
+                pooled = hidden
+                if self.normalize:
+                    pooled = pooled / np.maximum(
+                        np.linalg.norm(pooled, axis=1, keepdims=True), 1e-12
+                    )
+            else:
+                pooled = self._pool(hidden, mask)
             outputs.extend(
                 DocumentWithEmbedding(content=content, embedding=row.tolist())
                 for content, row in zip(batch, pooled)

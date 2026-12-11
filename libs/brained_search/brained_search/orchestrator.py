@@ -142,6 +142,7 @@ from .providers.hal import HalProvider
 from .providers.keenable import KeenableProvider
 from .providers.langsearch import LangSearchProvider
 from .providers.openalex import OpenAlexProvider
+from .providers.parallel import ParallelProvider
 from .providers.reefapi import ReefApiProvider
 from .providers.searxng import SearXNGProvider
 from .providers.semanticscholar import SemanticScholarProvider
@@ -179,6 +180,11 @@ PAID_PROVIDER_NAMES = ("decodo", "reefapi", "keenable")
 #: par ensemble. SerpApi a occupé ce rôle jusqu'au §4.26 ; il est conservé hors
 #: routage (``serpapi_provider`` reste disponible, rien ne l'appelle).
 BAIDU_PROVIDER = "brightdata"
+#: Nom du fournisseur **Parallel** (MCP public ``web_search``) : sans clé, sans
+#: inscription et sans quota, il sert **tous** les ensembles de mots-clés comme
+#: AnySearch, mais sans tag ni créneau — la trace et ``partial_errors`` le
+#: nomment ainsi.
+PARALLEL_PROVIDER = "parallel"
 
 # Pool dédié aux étapes bloquantes : distinct de l'executor par défaut, que
 # ``asyncio.run`` attend à son arrêt (une synthèse abandonnée ne doit pas
@@ -215,6 +221,15 @@ RESERVE_MIN_BUDGET_S = 1.0
 # l'attente d'un petit modèle ; les passages ne sont gardés que si la sélection
 # finale retient leur URL, donc le pari ne peut pas dégrader la sélection.
 SPECULATIVE_URLS = 3
+
+#: Part du quota de l'étape que le scraping spéculatif peut consommer, et
+#: plancher de son budget. Le pari court **pendant** sel_LLM : quand la
+#: présélection dépasse son plafond et retombe sur les règles, attendre la fin
+#: du pari laissait la vague principale avec le plancher de 1 s pour toutes les
+#: pages (mesuré : huit pages à 1 s). Fraction + attente bornée par le temps
+#: qui lui restait, donc la vague principale garde la majorité du quota.
+SPECULATIVE_SHARE = 0.4
+SPECULATIVE_MIN_BUDGET_S = 1.5
 
 # Poids d'un hit récupéré sur une recherche coupée par le quota de l'étape
 # (option A, §4.16). Il reste utilisable, mais perd face aux hits d'une
@@ -382,15 +397,30 @@ def effective_settings(
     )
 
 
-def _format_raw_answer(brief: str, passages: list[Passage]) -> str:
+def _format_raw_answer(
+    brief: str,
+    passages: list[Passage],
+    errors: Optional[list["PartialError"]] = None,
+) -> str:
     """Réponse textuelle d'une recherche brute, construite **sans LLM**.
 
     Utilisée par :meth:`UnifiedSearchOrchestrator.research_raw` : la réponse
     est la liste des résultats retenus (id, titre, source, extrait), pas une
-    synthèse.
+    synthèse. Quand rien n'est retenu, les erreurs partielles disent **pourquoi**
+    : sans elles, un appelant (chatbox, agent, MCP) ne pouvait pas distinguer
+    un web muet, une sélection vide et un budget de lecture épuisé.
     """
     if not passages:
-        return f"No passages retained for: {brief}"
+        lines = [f"No passages retained for: {brief}"]
+        reasons = [e for e in (errors or []) if getattr(e, "error", "")]
+        if reasons:
+            lines += ["", "Why nothing was retained:", ""]
+            for error in reasons[:5]:
+                target = f" {error.target}:" if getattr(error, "target", "") else ""
+                lines.append(f"- [{error.stage}]{target} {error.error}")
+            if len(reasons) > 5:
+                lines.append(f"- (+{len(reasons) - 5} other partial error(s))")
+        return "\n".join(lines)
     lines = [f"Raw results (without synthesis) for: {brief}", ""]
     for p in passages:
         title = p.title or p.source
@@ -455,6 +485,11 @@ class UnifiedSearchOrchestrator:
         # cache de `/config`, clients HTTP) au lieu d'en créer une par appel
         self._default_web_provider: Optional[SearchProvider] = None
         self._searches: "OrderedDict[str, dict[str, Passage]]" = OrderedDict()
+        #: Bloc Parallel des recherches **sans synthèse** (profil ``fast``,
+        #: sortie « extraits ») : les extraits du MCP public y sont rendus à
+        #: côté de la réponse, jamais mêlés aux passages (4.md §4.43). Indexé
+        #: par recherche, borné comme ``_searches``.
+        self._parallel_blocks: "OrderedDict[str, dict]" = OrderedDict()
         # Plugins de pipeline : leur runtime (chargement, exécution, conversion)
         # vit dans ``plugin_runtime.PluginRuntime``. Le chargement se fait
         # **par recherche**, jamais à la construction, parce qu'il lit
@@ -804,6 +839,24 @@ class UnifiedSearchOrchestrator:
     def _plugin_results_for(self, search_id: str) -> dict[str, dict]:
         return self.plugin_runtime.results_for(search_id)
 
+    def parallel_results_for(self, search_id: str) -> dict:
+        """Bloc Parallel d'une recherche sans synthèse (``{}`` s'il n'y en a pas).
+
+        Rend ``{title, summary, items}`` : les extraits du MCP public, tels
+        quels, **hors** passages et hors synthèse — l'appelant les présente à
+        côté de la réponse, comme le faisait le plugin ``parallel_fast``.
+        """
+        block = self._parallel_blocks.get(search_id or "")
+        return dict(block) if block else {}
+
+    def _store_parallel_block(self, search_id: str, block: dict) -> None:
+        """Mémorise le bloc Parallel d'une recherche (FIFO bornée)."""
+        if not search_id:
+            return
+        self._parallel_blocks[search_id] = block
+        while len(self._parallel_blocks) > MAX_TRACKED_SEARCHES:
+            self._parallel_blocks.popitem(last=False)
+
     @staticmethod
     def _output_results(batch: _PluginBatch) -> dict[str, dict]:
         return PluginRuntime.output_results(batch)
@@ -860,6 +913,121 @@ class UnifiedSearchOrchestrator:
                 seen_urls.add(url)
                 all_hits.append(hit)
         return all_hits
+
+    # ------------------------------------------------------------- Parallel
+    async def _run_parallel(
+        self,
+        request: SearchRequest,
+        settings: EffectiveSettings,
+        trace: Trace,
+        errors: list[PartialError],
+        remaining: Callable[[], float],
+        *,
+        search_id: str = "",
+        synthesis: bool = True,
+    ) -> tuple[list[Passage], list[PartialError]]:
+        """Parallel : **un** appel MCP pour toute la recherche (4.md §4.43).
+
+        Le service public ne demande ni clé ni quota, et il rend des extraits :
+        un appel ``web_search`` porte donc le brief et **tous** les ensembles de
+        mots-clés (une session MCP par recherche, pas une par ensemble).
+
+        Deux destinations, et c'est la synthèse qui décide — les mêmes qu'avant
+        le passage aux plugins :
+
+        - ``synthesis=True`` (``balanced``, ``extended``) : les extraits
+          deviennent des passages ``web`` versés au corpus de sum_LLM. Ils ne
+          passent **ni** par la présélection de sel_LLM **ni** par le scraping :
+          ce sont des extraits déjà lus, et la page n'a pas à être rechargée ;
+        - ``synthesis=False`` (profil ``fast``, sortie « extraits ») : ils
+          restent **hors** des passages et partent dans ``parallel_results``,
+          rendu à côté de la réponse (``_store_parallel_block``).
+
+        Aucune erreur n'interrompt la recherche : le 429, le délai ou la réponse
+        illisible devient une ``PartialError(stage="parallel")``.
+        """
+        local_errors: list[PartialError] = []
+        provider = self.parallel_provider(request.options)
+        if provider is None:
+            return [], local_errors
+        keyword_sets: list[list[str]] = (
+            [list(group.keywords) for group in request.web_queries]
+            if request.web_queries
+            else [list(terms) for terms in request.keyword_sets]
+        )
+        if not keyword_sets:
+            return [], local_errors
+        target = " ".join(str(request.brief or "").split())[:120]
+        if PARALLEL_PROVIDER not in trace.providers:
+            trace.providers.append(PARALLEL_PROVIDER)
+        budget = min(float(provider.timeout_s), max(1.0, float(remaining())))
+        try:
+            hits = await provider.search_many(
+                request.brief,
+                keyword_sets,
+                max_results=provider.max_results or settings.results_per_query,
+                timeout_s=budget,
+                use_cache=settings.use_cache,
+            )
+        except asyncio.TimeoutError:
+            local_errors.append(
+                PartialError(
+                    stage=PARALLEL_PROVIDER,
+                    target=target,
+                    error=f"délai dépassé ({budget:g} s)",
+                )
+            )
+            return [], local_errors
+        except Exception as exc:  # 429, erreur MCP, réponse illisible
+            local_errors.append(
+                PartialError(
+                    stage=PARALLEL_PROVIDER,
+                    target=target,
+                    error=str(exc) or exc.__class__.__name__,
+                )
+            )
+            return [], local_errors
+        if not hits:
+            return [], local_errors
+        if not synthesis:
+            # profil sans synthèse : le bloc part à côté de la réponse, jamais
+            # dans les passages (ni dans la fusion, ni dans le plafond)
+            self._store_parallel_block(
+                search_id,
+                {
+                    "title": "Parallel — extraits web (MCP sans clé)",
+                    "summary": f"web_search parallel.ai pour : {request.brief}".strip()[
+                        :400
+                    ],
+                    "items": [
+                        {
+                            "title": hit.title,
+                            "url": hit.url,
+                            "date": hit.published,
+                            "text": hit.snippet,
+                        }
+                        for hit in hits
+                    ],
+                },
+            )
+            return [], local_errors
+        passages = [
+            Passage(
+                # identifiant provisoire : ``_retrieve`` le réécrit en ``w…``
+                # à la suite des pages Web, une fois leur nombre connu
+                id=f"parallel{index}",
+                kind="web",
+                text=hit.snippet or hit.title,
+                quote=(hit.snippet or hit.title)[:300],
+                source=hit.url,
+                url=hit.url,
+                title=hit.title,
+                date=hit.published,
+                metadata={"provider": PARALLEL_PROVIDER},
+            )
+            for index, hit in enumerate(hits, start=1)
+        ]
+        return passages, local_errors
 
     # ------------------------------------------------------------------ RAG
     async def _run_rag(
@@ -1037,6 +1205,29 @@ class UnifiedSearchOrchestrator:
             cache_ttl_s=self.config.search_cache_ttl_s,
             zone=self.config.anysearch_zone,
             max_results=self.config.anysearch_max_results,
+        )
+
+    def parallel_provider(self, opts: SearchOptions) -> Optional[ParallelProvider]:
+        """Fournisseur Parallel de la requête, ou ``None``.
+
+        Parallel est un index Web **sans inscription, sans clé et sans quota**
+        (MCP public ``web_search``) : comme LangSearch et AnySearch, il n'y a
+        rien à arbitrer, donc un simple interrupteur — celui de la requête s'il
+        est posé, sinon ``BRAINED_PARALLEL_ENABLED``. Aucune clé à chercher : la
+        seule façon de l'éteindre est l'interrupteur.
+        """
+        enabled = (
+            self.config.parallel_enabled
+            if opts.parallel_enabled is None
+            else bool(opts.parallel_enabled)
+        )
+        if not enabled:
+            return None
+        return ParallelProvider(
+            self.config.parallel_url,
+            self.config.parallel_timeout_s,
+            cache_ttl_s=self.config.search_cache_ttl_s,
+            max_results=self.config.parallel_max_results,
         )
 
     def openalex_provider(self, opts: SearchOptions) -> Optional[OpenAlexProvider]:
@@ -1790,6 +1981,7 @@ class UnifiedSearchOrchestrator:
         remaining: Callable[[], float],
         *,
         plugin_outputs: Any = _PLUGINS_UNSET,
+        synthesis: bool = True,
     ) -> tuple[list[Passage], list[PartialError]]:
         """Web retrieval with independent controls for each keyword set.
 
@@ -2584,6 +2776,7 @@ class UnifiedSearchOrchestrator:
             all_hits,
             plugin_scraper_hits=plugin_scraper_hits,
             plugin_scraper_names=plugin_scraper_names,
+            synthesis=synthesis,
         )
 
     async def _run_web(
@@ -2594,6 +2787,7 @@ class UnifiedSearchOrchestrator:
         remaining: Callable[[], float],
         *,
         plugin_outputs: Any = _PLUGINS_UNSET,
+        synthesis: bool = True,
     ) -> tuple[list[Passage], list[PartialError]]:
         errors: list[PartialError] = []
         if "web" not in request.sources:
@@ -2964,6 +3158,7 @@ class UnifiedSearchOrchestrator:
             all_hits,
             plugin_scraper_hits=plugin_scraper_hits,
             plugin_scraper_names=plugin_scraper_names,
+            synthesis=synthesis,
         )
 
     def _speculative_urls(
@@ -3038,6 +3233,7 @@ class UnifiedSearchOrchestrator:
         *,
         plugin_scraper_hits: Optional[list[SearchHit]] = None,
         plugin_scraper_names: Optional[dict[str, str]] = None,
+        synthesis: bool = True,
     ) -> tuple[list[Passage], list[PartialError]]:
         """Select, scrape and normalize candidates for either Web input form.
 
@@ -3049,6 +3245,10 @@ class UnifiedSearchOrchestrator:
         :data:`PLUGIN_SCRAPE_QUOTA` URL uniques. Une URL déjà sélectionnée par
         le Web n'est pas relue. ``plugin_scraper_names`` nomme le plugin à
         créditer, par URL normalisée.
+
+        ``synthesis`` dit si un appel sum_LLM suit la lecture : si non
+        (``research_raw``), la vague principale dispose de tout le temps restant
+        au lieu du seul quota d'étape, puisque rien ne suit.
         """
         opts = request.options
         # Unpaywall (4.md §4.38) : l'URL d'un DOI devient le lien **libre** du
@@ -3104,6 +3304,18 @@ class UnifiedSearchOrchestrator:
         scrape_started = time.monotonic()
         scrape_budget = self._stage_budget(settings, "scrape", remaining)
 
+        def scrape_left() -> float:
+            """Temps encore disponible pour lire des pages.
+
+            Avec synthèse, le quota de l'étape est la borne : la synthèse garde
+            sa part. Sans synthèse (``research_raw``, ``fast_search``), plus rien
+            ne suit la lecture : elle peut prendre tout le temps restant de
+            l'échéance au lieu de s'arrêter au quota d'étape.
+            """
+            if not synthesis:
+                return max(1.0, remaining())
+            return scrape_budget - (time.monotonic() - scrape_started)
+
         # Scraping spéculatif (4.md §4.29) : le classement par règles ne dépend
         # d'aucun modèle, donc ses premières URL partent **pendant** la
         # présélection sel_LLM — seul étage sérialisé du chemin Web, qui coûtait
@@ -3122,9 +3334,17 @@ class UnifiedSearchOrchestrator:
         if self.memory is not None and self.memory.enabled:
             memory_known = self._memory_known_pages(speculative)
             speculative = [u for u in speculative if u not in memory_known]
+        # le pari ne reçoit qu'une **fraction** du quota de l'étape : il ne peut
+        # donc pas laisser la vague principale avec le plancher
+        speculative_budget = max(
+            SPECULATIVE_MIN_BUDGET_S, scrape_budget * SPECULATIVE_SHARE
+        )
+        speculative_started = time.monotonic()
         speculative_task = (
             asyncio.create_task(
-                scrape_urls(speculative, budget_s=scrape_budget, **scrape_kwargs)
+                scrape_urls(
+                    speculative, budget_s=speculative_budget, **scrape_kwargs
+                )
             )
             if speculative
             else None
@@ -3222,7 +3442,24 @@ class UnifiedSearchOrchestrator:
         raw_passages: list[dict] = []
         scrape_errors: list[dict] = []
         if speculative_task is not None:
-            speculative_pages, _speculative_errors = await speculative_task
+            # l'attente est bornée par ce qui restait au pari : une présélection
+            # lente (repli par règles) ne peut plus faire expirer la vague
+            # principale. Pari perdu = ses URL repassent en vague principale.
+            wait_left = max(
+                0.0, speculative_budget - (time.monotonic() - speculative_started)
+            )
+            try:
+                speculative_pages, _speculative_errors = await asyncio.wait_for(
+                    speculative_task, timeout=wait_left
+                )
+            except asyncio.TimeoutError:
+                logger.info(
+                    "scraping spéculatif abandonné (budget %.1f s épuisé, "
+                    "attente %.1f s) : ses URL repassent en vague principale",
+                    speculative_budget,
+                    wait_left,
+                )
+                speculative_pages = []
             raw_passages = [p for p in speculative_pages if p.get("url") in set(urls)]
         scraped = {p["url"] for p in raw_passages}
         # pages servies par la mémoire : elles comptent comme lues sans avoir
@@ -3238,10 +3475,8 @@ class UnifiedSearchOrchestrator:
             trace.memory["urls_from_memory"] = sorted(served_from_memory)
         missing = [u for u in urls if u not in scraped]
         if missing:
-            # le reste partage le quota de l'étape avec la vague spéculative
-            scrape_left = scrape_budget - (time.monotonic() - scrape_started)
             pages, scrape_errors = await scrape_urls(
-                missing, budget_s=max(1.0, scrape_left), **scrape_kwargs
+                missing, budget_s=max(1.0, scrape_left()), **scrape_kwargs
             )
             raw_passages.extend(pages)
         scraped = {p["url"] for p in raw_passages}
@@ -3262,7 +3497,7 @@ class UnifiedSearchOrchestrator:
             deficit = target - len(read)
             if deficit <= 0:
                 break
-            left = scrape_budget - (time.monotonic() - scrape_started)
+            left = scrape_left()
             if left < RESERVE_MIN_BUDGET_S:
                 logger.info(
                     "réserve arrêtée : %.1f s restantes pour l'étape de lecture "
@@ -3715,11 +3950,14 @@ class UnifiedSearchOrchestrator:
         remaining: Callable[[], float],
         *,
         search_id: str = "",
+        synthesis: bool = True,
     ) -> list[Passage]:
         """Branches RAG + Web + plugins en parallèle, puis fusion/reranking.
 
         Phase commune à :meth:`research` (qui poursuit par la synthèse sum_LLM)
         et :meth:`research_raw` (qui s'arrête là et renvoie les passages).
+        ``synthesis=False`` (chemin brut) dit au scraping que rien ne suit :
+        il peut alors consommer le temps restant de l'échéance.
 
         Les plugins de pipeline sont chargés **à chaque recherche** (aucun
         cache : l'environnement et les dossiers sont relus) puis exécutés dans
@@ -3802,6 +4040,7 @@ class UnifiedSearchOrchestrator:
                         trace,
                         remaining,
                         plugin_outputs=web_plugin_task,
+                        synthesis=synthesis,
                     )
                     if request.web_queries
                     else self._run_web(
@@ -3810,11 +4049,29 @@ class UnifiedSearchOrchestrator:
                         trace,
                         remaining,
                         plugin_outputs=web_plugin_task,
+                        synthesis=synthesis,
                     )
                 ),
             )
         )
-        tasks = {rag_task, web_task, plugin_task}
+        # Parallel (4.md §4.43) : une branche à part, comme le RAG et le Web.
+        # Ses extraits ne passent ni par la présélection ni par le scraping ;
+        # ils rejoignent le corpus (synthèse) ou le bloc de la réponse (fast).
+        parallel_task = asyncio.create_task(
+            _branch(
+                PARALLEL_PROVIDER,
+                self._run_parallel(
+                    request,
+                    settings,
+                    trace,
+                    errors,
+                    remaining,
+                    search_id=search_id,
+                    synthesis=synthesis,
+                ),
+            )
+        )
+        tasks = {rag_task, web_task, plugin_task, parallel_task}
         if memory_task is not None:
             tasks.add(memory_task)
         done, pending = await asyncio.wait(tasks, timeout=remaining())
@@ -3823,7 +4080,11 @@ class UnifiedSearchOrchestrator:
         # terminé est conservé (avant, l'échéance rendait 0 passage des deux
         # côtés, y compris le RAG déjà prêt)
         collected: dict[str, tuple[list[Passage], list[PartialError]]] = {}
-        for stage, task in (("rag", rag_task), ("web", web_task)):
+        for stage, task in (
+            ("rag", rag_task),
+            ("web", web_task),
+            (PARALLEL_PROVIDER, parallel_task),
+        ):
             if task in done and not task.cancelled():
                 try:
                     collected[stage] = task.result()
@@ -3889,8 +4150,15 @@ class UnifiedSearchOrchestrator:
 
         (rag_p, rag_e) = collected.get("rag", ([], []))
         (web_p, web_e) = collected.get("web", ([], []))
+        (parallel_p, parallel_e) = collected.get(PARALLEL_PROVIDER, ([], []))
         errors.extend(rag_e)
         errors.extend(web_e)
+        errors.extend(parallel_e)
+        # extraits de Parallel : ce sont des passages ``web``, donc la
+        # numérotation continue celle des pages lues (aucun ``x…`` : ceux-là
+        # restent aux plugins ``llm1``)
+        for offset, passage in enumerate(parallel_p, start=len(web_p) + 1):
+            passage.id = f"w{offset}"
 
         # passages ``llm1`` : joints aux passages Web **avant** la fusion, qui
         # déduplique déjà le texte entre sources
@@ -3912,6 +4180,15 @@ class UnifiedSearchOrchestrator:
             memory_hits = memory_hits or []
         memory_p = self._memory_passages(memory_hits)
 
+        # publication **anticipée** des passages collectés : si le reranking est
+        # coupé ou si l'appelant MCP atteint sa garde dure, « ce qui a été
+        # trouvé » reste lisible (``passages_for`` / ``last_passages``) au lieu
+        # d'une réponse vide. Les passages finaux, eux, écrasent cette entrée.
+        if search_id:
+            self.register_passages(
+                search_id, rag_p + web_p + parallel_p + plugin_p + memory_p
+            )
+
         # le reranking a son propre budget : il ne doit pas manger la synthèse
         try:
             return await self._run_bounded(
@@ -3920,14 +4197,15 @@ class UnifiedSearchOrchestrator:
                 request,
                 settings,
                 rag_p,
-                web_p + plugin_p + memory_p,
+                web_p + parallel_p + plugin_p + memory_p,
             )
         except asyncio.TimeoutError:
             errors.append(
                 PartialError(stage="rerank", target="", error="deadline dépassée")
             )
             trace.stages.setdefault("rerank", round(remaining(), 2))
-            return []
+            # le reranking est coupé : les passages déjà lus valent mieux que rien
+            return list(self._searches.get(search_id, {}).values())
 
     async def research_raw(self, request: SearchRequest) -> SearchResult:
         """Recherche sans synthèse sum_LLM : les passages retenus sont la réponse.
@@ -3952,17 +4230,24 @@ class UnifiedSearchOrchestrator:
             return max(1.0, settings.deadline_s - (time.monotonic() - start))
 
         passages = await self._retrieve(
-            request, settings, trace, errors, _remaining, search_id=search_id
+            request,
+            settings,
+            trace,
+            errors,
+            _remaining,
+            search_id=search_id,
+            synthesis=False,
         )
         trace.duration_s = round(time.monotonic() - start, 2)
         trace.tokens = {"synthesis": "skipped (raw)"}
         self.register_passages(search_id, passages)
         result = SearchResult(
             search_id=search_id,
-            answer=_format_raw_answer(request.brief, passages),
+            answer=_format_raw_answer(request.brief, passages, errors),
             passages=passages,
             partial_errors=errors,
             plugin_results=self._plugin_results_for(search_id),
+            parallel_results=self.parallel_results_for(search_id),
             trace=trace,
             request={
                 "profile": request.profile,

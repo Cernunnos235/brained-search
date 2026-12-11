@@ -264,9 +264,9 @@ class DashboardStateTests(PluginSettingsTestCase):
     def test_missing_root_is_reported_not_raised(self):
         state = bridge.plugin_dashboard_state()
         self.assertFalse(state["root_exists"])
-        # une racine absente décrit les seuls plugins intégrés au paquet
-        self.assertTrue(state["plugins"])
-        self.assertTrue(all(entry.get("builtin") for entry in state["plugins"]))
+        # plus aucun plugin intégré (4.md §4.43) : la racine absente est vide
+        self.assertEqual(state["plugins"], [])
+        self.assertEqual(state["errors"], [])
 
 
 class ApplySettingsTests(PluginSettingsTestCase):
@@ -353,8 +353,9 @@ class ApplySettingsTests(PluginSettingsTestCase):
         self.assertEqual(state["root"], str(other))
         own = [e for e in state["plugins"] if not e.get("builtin")]
         self.assertEqual([item["name"] for item in own], ["demo"])
-        # la prévisualisation conserve les intégrés (même sémantique de chargeur)
-        self.assertTrue(any(e.get("builtin") for e in state["plugins"]))
+        # plus aucun intégré au paquet (4.md §4.43) : la prévisualisation ne
+        # montre que la racine demandée
+        self.assertFalse(any(e.get("builtin") for e in state["plugins"]))
 
     def test_apply_tolerates_a_non_dict_payload(self):
         result = bridge.apply_plugin_settings(None)

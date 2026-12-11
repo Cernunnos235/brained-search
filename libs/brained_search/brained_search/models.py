@@ -199,6 +199,14 @@ class SearchOptions(BaseModel):
         "l'environnement). Gratuite, 1 000 recherches par jour ; créée sur "
         "https://www.anysearch.com/console/api-keys",
     )
+    parallel_enabled: Optional[bool] = Field(
+        None,
+        description="Interroge Parallel, l'index Web sans clé ni quota (MCP "
+        "public `web_search`), en un appel par recherche : avec synthèse ses "
+        "extraits sont des passages de sum_LLM (hors sel_LLM et hors scraping), "
+        "sans synthèse ils sortent dans `parallel_results`. None = réglage de "
+        "l'environnement, BRAINED_PARALLEL_ENABLED.",
+    )
     anysearch_tag: Optional[str] = Field(
         None,
         description="Domaine AnySearch imposé pour cette recherche, sous la "
@@ -729,6 +737,17 @@ class SearchResult(BaseModel):
             "**sans citation vérifiée**. ``answer`` et ``claims`` ne les "
             "incorporent jamais ; c'est à l'appelant de les présenter comme "
             "telles"
+        ),
+    )
+    parallel_results: dict = Field(
+        default_factory=dict,
+        description=(
+            "extraits du fournisseur Parallel pour une recherche **sans "
+            "synthèse** (profil ``fast``, sortie « extraits ») : "
+            "``{title, summary, items}``, rendus **à côté** de la réponse, "
+            "jamais mêlés aux passages ni filtrés par le plafond. Vide dès "
+            "qu'une synthèse suit : les extraits sont alors des passages "
+            "``web`` versés au corpus de sum_LLM (4.md §4.43)"
         ),
     )
     trace: Trace = Field(default_factory=Trace)

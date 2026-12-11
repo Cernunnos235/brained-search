@@ -108,7 +108,7 @@ def test_overview_is_built_from_manifests_without_importing_code(tab, plugins_ro
     rows = _table_rows(tab)
     own = [list(r) for r in rows if list(r)[0] == "demo"]
     assert len(own) == 1, "la racine testée décrit exactement son plugin"
-    assert len(rows) == 3, "le plugin factice + les deux intégrés du paquet"
+    assert len(rows) == 1, "plus aucun plugin intégré : le paquet n'en livre pas"
     row = own[0]
     assert row[0] == "demo"
     assert row[1] == "oui", "installé"
@@ -133,21 +133,19 @@ def test_active_state_requires_enabled_and_allowlist(plugins_root, monkeypatch):
     assert row[3] == "oui", "enabled + autorisé = actif"
 
 
-def test_empty_root_still_lists_the_builtin_plugins(
-    plugins_root, tmp_path, monkeypatch
-):
-    """Instance neuve : une racine vide montre les intégrés, pas un message."""
+def test_empty_root_shows_the_guidance_message(plugins_root, tmp_path, monkeypatch):
+    """Instance neuve : plus aucun intégré, donc le message guide (4.md §4.43)."""
     from brained_search.search_plugins import BUILTIN_PLUGIN_SPECS
 
+    assert BUILTIN_PLUGIN_SPECS == (), "le paquet ne livre plus de plugin"
     empty = tmp_path / "empty_plugins"
     empty.mkdir()
     monkeypatch.setenv("BRAINED_PIPELINE_PLUGINS_DIR", str(empty))
 
     built = _build_tab()
 
-    assert "Aucun plugin" not in built.plugins_empty_message.value
-    names = {list(row)[0] for row in _table_rows(built)}
-    assert names == set(BUILTIN_PLUGIN_SPECS)
+    assert "Aucun plugin" in built.plugins_empty_message.value
+    assert not [row for row in _table_rows(built) if row]
 
 
 def test_no_plugins_at_all_shows_a_clear_message(plugins_root, tmp_path, monkeypatch):

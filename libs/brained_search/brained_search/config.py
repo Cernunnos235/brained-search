@@ -397,6 +397,12 @@ DEFAULT_LANGSEARCH_URL = "https://api.langsearch.com/v1/web-search"
 # de répondre ``402``. Elle n'est jamais journalisée.
 DEFAULT_ANYSEARCH_URL = "https://api.anysearch.com/v1/search"
 
+# MCP public de Parallel : **aucune inscription, aucune clé, aucun quota**. Le
+# seul chemin autorisé est ``parallel_service`` (endpoint figé, outil
+# ``web_search`` seul) ; le fournisseur ``providers/parallel.py`` le ramène au
+# contrat commun des fournisseurs Web.
+DEFAULT_PARALLEL_URL = "https://mcp.parallel.ai/mcp"
+
 # API OpenAlex (https://docs.openalex.org) : l'index scientifique gratuit et
 # **sans clé** des catégories de :data:`brained_search.categories` qui citent
 # ``openalex``. Aucun quota à arbitrer : le fournisseur ne demande que l'adresse
@@ -676,6 +682,32 @@ class BrainedSearchConfig:
     #: Zone de l'index : ``cn`` ou ``intl``. Vide = déduite de l'ensemble
     #: (chinois → cn, sinon intl).
     anysearch_zone: str = field(default_factory=lambda: _env_str("ANYSEARCH_ZONE"))
+    # --- Parallel : troisième fournisseur Web, **sans clé ni quota** ---
+    # Le serveur MCP public de Parallel (``https://mcp.parallel.ai/mcp``) ne
+    # demande ni inscription ni clé, et ne facture rien : comme LangSearch et
+    # AnySearch, il n'y a donc **rien à arbitrer**, seulement un interrupteur.
+    # C'est un fournisseur comme les autres (``providers/parallel.py``) : un
+    # appel par ensemble de mots-clés, ses URL entrent dans le RRF et dans la
+    # présélection, et les pages retenues sont scrapées.
+    parallel_enabled: bool = field(
+        default_factory=lambda: _env_bool("PARALLEL_ENABLED", True)
+    )
+    # endpoint figé du MCP public (aucune clé à joindre)
+    parallel_url: str = field(
+        default_factory=lambda: _env_str("PARALLEL_URL", DEFAULT_PARALLEL_URL)
+    )
+    # même ordre de grandeur que SearXNG et LangSearch : l'appel part en
+    # parallèle, un délai plus long ne servirait qu'à retarder la fusion. Une
+    # session MCP (poignée de main + appel) tient dans ce budget, et le service
+    # le plafonne à 30 s.
+    parallel_timeout_s: float = field(
+        default_factory=lambda: _env_float("PARALLEL_TIMEOUT_S", 12.0)
+    )
+    #: Résultats demandés par requête ; 0 = ceux de la requête
+    #: (``results_per_query``). Le service plafonne à 50.
+    parallel_max_results: int = field(
+        default_factory=lambda: _env_int("PARALLEL_MAX_RESULTS", 0)
+    )
     # --- OpenAlex : l'index scientifique, gratuit et sans clé (§4.35) ---
     # Il sert les catégories dont la liste de sources cite ``openalex``
     # (``academic``, ``ai``, ``astronomy``, ``chemistry``, ``economy``,

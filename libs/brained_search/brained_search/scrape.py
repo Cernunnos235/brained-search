@@ -915,7 +915,11 @@ async def scrape_urls(
     qui reste à l'échéance commune, et les pages déjà lues sont rendues même
     quand les autres sont coupées. Sans ce plafond, une seule page lente
     consommait le budget de la recherche entière et l'appelant perdait toutes
-    les pages (voir ``orchestrator._retrieve``).
+    les pages (voir ``orchestrator._retrieve``). Une page dont le budget est
+    épuisé **avant** son tour n'est pas lancée, et toutes les pages non lues
+    (jamais lancées ou coupées en vol) sont résumées par **une seule** erreur
+    ``{"url": "", "error": …}`` : huit erreurs identiques ne disaient rien de
+    plus et polluaient la trace.
     """
     robots = (
         _get_robots_cache(user_agent, robots_cache_ttl_s) if respect_robots else None
@@ -924,6 +928,10 @@ async def scrape_urls(
     sem = asyncio.Semaphore(max_concurrency)
     passages: list[dict] = []
     errors: list[dict] = []
+    # pages que le budget n'a pas laissé lire : jamais lancées (l'échéance était
+    # passée avant leur tour) ou coupées en vol. Une seule erreur les résume plus
+    # bas — huit lignes identiques n'apprenaient rien à l'appelant.
+    unread: list[str] = []
     loop = asyncio.get_running_loop()
     deadline = None if budget_s is None else loop.time() + max(0.1, float(budget_s))
     fetch_kwargs = dict(
@@ -947,10 +955,10 @@ async def scrape_urls(
                 else:
                     left = deadline - loop.time()
                     if left <= 0:
-                        # page jamais commencée : le budget est déjà passé
-                        raise ValueError(
-                            f"budget de scraping dépassé ({budget_s:.0f} s)"
-                        )
+                        # page jamais commencée : le budget est déjà passé, la
+                        # lancer ne peut que produire une erreur de plus
+                        unread.append(url)
+                        return
                     title, text, date = await asyncio.wait_for(
                         extract_page_content(url, **fetch_kwargs), timeout=left
                     )
@@ -981,15 +989,26 @@ async def scrape_urls(
             except asyncio.TimeoutError:
                 # ``asyncio`` ne donne aucun texte : l'erreur doit dire pourquoi
                 logger.info("scrape budget exhausted for %s", url)
-                errors.append(
-                    {
-                        "url": url,
-                        "error": f"budget de scraping dépassé ({budget_s:.0f} s)",
-                    }
-                )
+                unread.append(url)
             except Exception as e:
                 logger.info("scrape failed %s: %s", url, e)
                 errors.append({"url": url, "error": str(e)})
 
     await asyncio.gather(*(one(u) for u in urls))
+    if unread:
+        logger.info(
+            "scrape budget exhausted (%g s): %d/%d page(s) not read",
+            budget_s,
+            len(unread),
+            len(urls),
+        )
+        errors.append(
+            {
+                "url": "",
+                "error": (
+                    f"budget de scraping épuisé ({budget_s:.0f} s) : "
+                    f"{len(unread)} page(s) sur {len(urls)} non lues"
+                ),
+            }
+        )
     return passages, errors

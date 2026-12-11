@@ -58,11 +58,14 @@ _ENV_SAVES_DIR = "SAVES_DIR"
 #: en lecture seule). La racine de l'utilisateur reste prioritaire : un dossier
 #: de même nom sous sa racine **éclipse** la version intégrée.
 BUILTIN_PLUGINS_ROOT = Path(__file__).resolve().parents[1] / "builtin_plugins"
-#: Plugins intégrés actifs par défaut : l'allowlist effective est cette liste
-#: quand ni la variable d'environnement ni le fichier de réglages ne définissent
-#: d'allowlist (une variable **présente**, même vide, reste un choix explicite
-#: qui remplace les défauts).
-BUILTIN_PLUGIN_SPECS: tuple[str, ...] = ("parallel_search", "parallel_fast")
+#: Plugins intégrés actifs par défaut : **aucun**. Parallel, qui occupait les
+#: deux places (``parallel_search``, ``parallel_fast``), est devenu un
+#: fournisseur Web comme LangSearch et AnySearch (4.md §4.43). L'allowlist
+#: effective est donc vide quand ni la variable d'environnement ni le fichier de
+#: réglages n'en définissent une : une instance neuve n'exécute aucun plugin de
+#: pipeline, seuls ceux de la racine de l'utilisateur (``saves/plugins``) en
+#: fournissent.
+BUILTIN_PLUGIN_SPECS: tuple[str, ...] = ()
 
 _VERSION_RE = re.compile(r"^v(\d+)$")
 

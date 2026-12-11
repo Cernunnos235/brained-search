@@ -1,22 +1,20 @@
-"""Tests du service Parallel (MCP public, sans inscription) et de ses plugins.
+"""Tests de Parallel : le service MCP public, le fournisseur Web, le pipeline.
 
 Aucun réseau : la frontière remplacée est ``parallel_service._mcp_web_search``
-(le transport MCP réel). Tout le reste est le code réel : normalisation des
-requêtes, bornes et codes d'erreur, validation du contrat (``date`` des
-passages), plugins livrés dans ``examples/brained_plugins``, routage du runtime
-par cible et par profil, bloc ``plugin_results`` de ``fast_search`` et bloc
-``<web_source plugin=…>`` de sum_LLM. Le test de bout en bout charge les
-plugins livrés avec le chargeur réel et remplace le service au niveau de
-``fetch_service``.
+(le transport MCP réel), soit directement, soit via ``parallel_web_search`` tel
+que le fournisseur l'importe. Tout le reste est le code réel : normalisation des
+requêtes, bornes et codes d'erreur, validation de la date source, conversion des
+extraits en :class:`~brained_search.providers.base.SearchHit`, dédoublonnage
+d'URL, cache, ``parallel_provider`` (l'interrupteur) et entrée des hits dans la
+vague Web (fusion RRF, trace, ``partial_errors``). Parallel n'est **pas** un
+plugin de pipeline (4.md §4.43) : aucun test ne charge de dossier de plugin ici.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import importlib.util
 import json
-import os
 import sys
 import unittest
 from pathlib import Path
@@ -25,17 +23,17 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from brained_search import fetch_service as bs_fetch  # noqa: E402
-from brained_search import llm1 as bs_llm1  # noqa: E402
+from brained_search import cache as bs_cache  # noqa: E402
 from brained_search import orchestrator as bs_orch  # noqa: E402
 from brained_search import parallel_service as bs_parallel  # noqa: E402
+from brained_search.config import PROFILES as bs_profiles  # noqa: E402
 from brained_search.config import BrainedSearchConfig  # noqa: E402
 from brained_search.fetch_service import (  # noqa: E402
     build_plugin_services,
     complete_plugin_services,
     default_plugin_services,
 )
-from brained_search.models import Passage, SearchOptions, SearchRequest  # noqa: E402
+from brained_search.models import SearchOptions, SearchRequest  # noqa: E402
 from brained_search.parallel_service import (  # noqa: E402
     PARALLEL_MAX_QUERIES,
     ParallelSearchError,
@@ -43,45 +41,12 @@ from brained_search.parallel_service import (  # noqa: E402
     parallel_timeout,
     parallel_web_search,
 )
+from brained_search.providers import parallel as bs_provider  # noqa: E402
 from brained_search.search_plugins import (  # noqa: E402
-    BUILTIN_PLUGIN_SPECS,
-    BUILTIN_PLUGINS_ROOT,
-    PluginOutput,
     PluginPassage,
     PluginServices,
-    describe_plugins,
-    load_plugins,
-    validate_plugin,
 )
 from brained_search.search_plugins.contract import normalize_source_date  # noqa: E402
-
-#: Racine des plugins intégrés au paquet (celle du service, pas une copie).
-_BUILTIN = BUILTIN_PLUGINS_ROOT
-
-#: Contexte « instance neuve » : aucune variable d'allowlist, même vide.
-_FRESH_ENV = (
-    "BRAINED_PIPELINE_PLUGINS",
-    "BRAINDED_PIPELINE_PLUGINS",
-)
-
-
-@contextlib.contextmanager
-def _no_allowlist_env():
-    """Retire l'allowlist de l'environnement (une valeur vide serait explicite)."""
-    with mock.patch.dict(os.environ, {}, clear=False):
-        for name in _FRESH_ENV:
-            os.environ.pop(name, None)
-        yield
-
-
-def _load_plugin_class(folder: str):
-    """Classe ``Plugin`` d'un plugin intégré, chargée depuis son fichier."""
-    path = _BUILTIN / folder / "plugin.py"
-    spec = importlib.util.spec_from_file_location(f"builtin_{folder}", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.Plugin
 
 
 def _tool_result(
@@ -115,7 +80,11 @@ class _FakeParallel:
         self.calls.append(
             {
                 "objective": objective,
-                "keyword_sets": [list(s) for s in keyword_sets],
+                # le service reçoit des **requêtes** (chaînes) : le fournisseur
+                # normalise les ensembles avant de l'appeler
+                "keyword_sets": [
+                    s if isinstance(s, str) else list(s) for s in keyword_sets
+                ],
                 "timeout_s": timeout_s,
                 "max_results": max_results,
             }
@@ -391,147 +360,136 @@ class ServicesWiringTests(unittest.TestCase):
         self.assertIs(filled.parallel_search, parallel_web_search)
 
 
-# -------------------------------------------------------------------- plugins
+# --------------------------------------------------------------- fournisseur
 
 
-class ShippedPluginTests(unittest.IsolatedAsyncioTestCase):
-    """Les plugins livrés : contrat valide, appels justes, sorties par famille."""
+class ParallelProviderTests(unittest.IsolatedAsyncioTestCase):
+    """``providers/parallel.py`` : le MCP public ramené au contrat commun.
 
-    def _context(self, keyword_sets=None):
-        from brained_search.search_plugins import PluginContext
+    La frontière remplacée est ``parallel_web_search`` **tel qu'importé par le
+    fournisseur** (le transport MCP) : la conversion en ``SearchHit``, le
+    dédoublonnage d'URL, le cache et la remontée d'erreur sont le code réel.
+    """
 
-        return PluginContext(
-            brief="brief de test parallel",
-            keyword_sets=(
-                keyword_sets if keyword_sets is not None else [["rust", "safety"]]
-            ),
-            languages=["en"],
-            user_id=None,
-            timeout_s=12.0,
-            search_id="test123",
+    def _provider(self, service, **kwargs):
+        cache = bs_cache.TTLCache(ttl_s=60)
+        provider = bs_provider.ParallelProvider(cache=cache, **kwargs)
+        patcher = mock.patch.object(bs_provider, "parallel_web_search", new=service)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return provider
+
+    async def test_search_maps_items_to_hits(self):
+        service = _FakeParallel(_items("https://parallel.example/a"))
+        provider = self._provider(service)
+
+        hits = await provider.search("rust safety", max_results=5)
+
+        self.assertEqual(len(hits), 1)
+        hit = hits[0]
+        self.assertEqual(hit.url, "https://parallel.example/a")
+        self.assertEqual(hit.engine, "parallel")
+        self.assertEqual(hit.published, "2019-07-22")
+        self.assertEqual(hit.snippet, "extrait parallel")
+        self.assertEqual(hit.query, "rust safety")
+        call = service.calls[0]
+        self.assertEqual(call["objective"], "rust safety")
+        self.assertEqual(call["keyword_sets"], ["rust safety"])
+        self.assertEqual(call["max_results"], 5)
+        self.assertEqual(call["timeout_s"], provider.timeout_s)
+
+    async def test_duplicate_and_unusable_urls_are_dropped(self):
+        service = _FakeParallel(
+            _items(
+                "https://example.com/a",
+                "https://example.com/a/",
+                "not-a-url",
+                "ftp://example.com/fichier",
+            )
         )
+        provider = self._provider(service)
 
-    def test_both_plugins_pass_the_contract(self):
-        for folder in ("parallel_search", "parallel_fast"):
-            errors = validate_plugin(_load_plugin_class(folder)(services=None))
-            self.assertEqual(errors, [], folder)
+        hits = await provider.search("q")
 
-    async def test_parallel_search_maps_items_to_passages(self):
-        plugin = _load_plugin_class("parallel_search")(services=None)
+        self.assertEqual([hit.url for hit in hits], ["https://example.com/a"])
+
+    async def test_snippet_is_bounded_before_preselection(self):
+        service = _FakeParallel(_items("https://example.com/a", text="x" * 5000))
+        provider = self._provider(service)
+
+        hits = await provider.search("q")
+
+        self.assertEqual(len(hits[0].snippet), bs_provider.MAX_SNIPPET_CHARS)
+
+    async def test_cache_spares_a_second_mcp_session(self):
         service = _FakeParallel(_items("https://example.com/a"))
-        plugin.services = PluginServices(parallel_search=service)
-        output = await plugin.search(self._context())
-        self.assertIsInstance(output, PluginOutput)
-        self.assertEqual(len(output.passages), 1)
-        passage = output.passages[0]
-        self.assertEqual(passage.url, "https://example.com/a")
-        self.assertEqual(passage.source, "https://example.com/a")
-        self.assertEqual(passage.date, "2019-07-22")
-        self.assertEqual(service.calls[0]["objective"], "brief de test parallel")
-        self.assertEqual(service.calls[0]["keyword_sets"], [["rust", "safety"]])
-        self.assertEqual(service.calls[0]["max_results"], plugin.max_results)
+        provider = self._provider(service)
 
-    async def test_parallel_search_without_service_fails_explicitly(self):
-        plugin = _load_plugin_class("parallel_search")(services=None)
-        with self.assertRaises(RuntimeError):
-            await plugin.search(self._context())
+        await provider.search("q")
+        await provider.search("q")
+        self.assertEqual(len(service.calls), 1, "le cache évite une 2ᵉ session MCP")
 
-    async def test_parallel_fast_maps_items_to_a_data_block(self):
-        plugin = _load_plugin_class("parallel_fast")(services=None)
-        service = _FakeParallel(_items("https://example.com/a"))
-        plugin.services = PluginServices(parallel_search=service)
-        output = await plugin.search(self._context())
-        self.assertEqual(output.passages, [])
-        block = output.data
-        self.assertIn("Parallel", block["title"])
-        self.assertIn("brief de test parallel", block["summary"])
-        self.assertEqual(block["items"][0]["url"], "https://example.com/a")
-        self.assertEqual(block["items"][0]["date"], "2019-07-22")
+        await provider.search("q", use_cache=False)
+        self.assertEqual(len(service.calls), 2)
 
-    async def test_parallel_fast_without_service_fails_explicitly(self):
-        plugin = _load_plugin_class("parallel_fast")(services=None)
-        with self.assertRaises(RuntimeError):
-            await plugin.search(self._context())
+    async def test_configured_max_results_wins_over_the_request(self):
+        service = _FakeParallel([])
+        provider = self._provider(service, max_results=3)
 
-    async def test_empty_items_give_an_empty_output(self):
-        for folder in ("parallel_search", "parallel_fast"):
-            plugin = _load_plugin_class(folder)(services=None)
-            plugin.services = PluginServices(parallel_search=_FakeParallel([]))
-            output = await plugin.search(self._context())
-            self.assertEqual(output, PluginOutput(), folder)
+        await provider.search("q", max_results=40)
 
+        self.assertEqual(service.calls[0]["max_results"], 3)
 
-# ------------------------------------------------------------------ sum_LLM
-
-
-class Llm1BlockTests(unittest.TestCase):
-    """Le bloc ``<web_source plugin=…>`` rend la date, échappée."""
-
-    def _passage(self, **metadata):
-        return Passage(
-            id="x1",
-            kind="plugin",
-            text="texte du plugin",
-            source="https://example.com/a",
-            url="https://example.com/a",
-            title='Titre "guillemets"',
-            date="2019-07-22",
-            metadata={"plugin": "parallel_search", **metadata},
+    async def test_service_error_propagates_untouched(self):
+        service = _FakeParallel(
+            error=ParallelSearchError("rate_limited", "parallel : limite de débit")
         )
+        provider = self._provider(service)
 
-    def test_plugin_passage_renders_date_and_plugin(self):
-        block = bs_llm1.build_passages_block([self._passage()])
-        self.assertIn('<web_source id="x1" url="https://example.com/a"', block)
-        self.assertIn('date="2019-07-22"', block)
-        self.assertIn('plugin="parallel_search"', block)
-        self.assertIn("texte du plugin", block)
+        with self.assertRaises(ParallelSearchError) as caught:
+            await provider.search("q")
 
-    def test_attributes_are_escaped(self):
-        block = bs_llm1.build_passages_block([self._passage()])
-        self.assertIn('title="Titre &quot;guillemets&quot;"', block)
-
-    def test_passage_without_date_has_no_date_attribute(self):
-        passage = self._passage()
-        passage = passage.model_copy(update={"date": None})
-        block = bs_llm1.build_passages_block([passage])
-        self.assertNotIn("date=", block)
+        self.assertEqual(caught.exception.code, "rate_limited")
 
 
-# -------------------------------------------------------------------- runtime
+# ------------------------------------------------------------------- pipeline
 
 
 class _EmptyProvider:
+    """Fournisseur Web factice : aucune requête, aucun résultat (hors sujet ici)."""
+
     name = "empty"
 
     async def search(self, *_args, **_kwargs):
         return []
 
 
-class _BaseRuntime(unittest.IsolatedAsyncioTestCase):
-    """Orchestrateur hors ligne, requête type, service Parallel factice."""
+class ParallelBranchTests(unittest.IsolatedAsyncioTestCase):
+    """Destinations des extraits de Parallel (4.md §4.43).
 
-    def _orchestrator(self, plugins):
+    Une branche à part, comme le RAG et le Web : **un** appel MCP par recherche.
+    Avec synthèse, les extraits sont des passages ``web`` versés au corpus de
+    sum_LLM (jamais vus par sel_LLM, jamais scrapés). Sans synthèse (profil
+    ``fast``), ils sortent dans ``parallel_results``, à côté de la réponse.
+    """
+
+    def _orchestrator(self, provider):
         config = BrainedSearchConfig(
             search_provider=_EmptyProvider(),
             llm1=None,
             llm2=None,
             rag_backend=None,
             langsearch_enabled=False,
+            parallel_enabled=provider is not None,
         )
         orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
-        orchestrator.plugin_loader = self._loader(plugins)
+        orchestrator.plugin_loader = lambda services=None: ([], [])
         return orchestrator
 
-    @staticmethod
-    def _loader(plugins):
-        def load(services=None):
-            return list(plugins), []
-
-        return load
-
     @contextlib.contextmanager
-    def _offline(self, orchestrator):
+    def _offline(self, orchestrator, provider):
         with (
+            mock.patch.object(orchestrator, "parallel_provider", return_value=provider),
             mock.patch.object(orchestrator, "langsearch_provider", return_value=None),
             mock.patch.object(orchestrator, "anysearch_provider", return_value=None),
             mock.patch.object(orchestrator, "api_providers", return_value={}),
@@ -539,10 +497,10 @@ class _BaseRuntime(unittest.IsolatedAsyncioTestCase):
         ):
             yield
 
-    def _request(self, profile="balanced"):
+    def _request(self, profile="balanced", **overrides):
         return SearchRequest(
             brief="Brief de test suffisamment long pour la validation.",
-            keyword_sets=[["parallel", "search"]],
+            keyword_sets=[["parallel", "search"], ["extra", "set"]],
             sources=["web"],
             profile=profile,
             options=SearchOptions(
@@ -551,231 +509,160 @@ class _BaseRuntime(unittest.IsolatedAsyncioTestCase):
                 use_cache=False,
                 use_jina_fallback=False,
                 deadline_s=20,
+                **overrides,
             ),
         )
 
-    def _plugin(self, folder, service):
-        plugin = _load_plugin_class(folder)(services=None)
-        plugin.services = PluginServices(parallel_search=service)
-        return plugin
-
-
-class RuntimeRoutingTests(_BaseRuntime):
-    """fast → bloc séparé ; balanced → corpus de sum_LLM ; erreurs nommées."""
-
-    async def test_balanced_sends_parallel_passages_to_the_corpus(self):
-        service = _FakeParallel(
-            _items("https://parallel.example/a", text="extrait parallel balanced")
+    async def _retrieve(self, orchestrator, request, provider):
+        """Exécute ``_retrieve`` avec le scraping remplacé (aucun réseau)."""
+        settings = bs_orch.effective_settings(
+            request, bs_profiles[request.profile], orchestrator.config
         )
-        plugin = self._plugin("parallel_search", service)
-        orchestrator = self._orchestrator([plugin])
-        with self._offline(orchestrator):
-            result = await orchestrator.research_raw(self._request("balanced"))
-        parallel_passages = [p for p in result.passages if p.kind == "plugin"]
-        self.assertTrue(parallel_passages)
-        self.assertEqual(parallel_passages[0].date, "2019-07-22")
-        self.assertEqual(parallel_passages[0].metadata, {"plugin": "parallel_search"})
-        self.assertEqual(result.plugin_results, {})
+        trace = bs_orch.Trace(queries=[])
+        errors: list = []
+        scraped: list = []
 
-    async def test_fast_returns_the_parallel_block_beside_the_answer(self):
-        service = _FakeParallel(
-            _items("https://parallel.example/a", text="extrait parallel fast")
+        async def fake_scrape(*args, **kwargs):
+            all_hits = kwargs.get("all_hits")
+            if all_hits is None and len(args) > 5:
+                all_hits = args[5]
+            scraped.extend(all_hits or [])
+            return [], []
+
+        with self._offline(orchestrator, provider), mock.patch.object(
+            orchestrator, "_scrape_web_hits", new=mock.AsyncMock(side_effect=fake_scrape)
+        ):
+            passages = await orchestrator._retrieve(
+                request,
+                settings,
+                trace,
+                errors,
+                lambda: 20.0,
+                search_id="test123",
+                synthesis=request.profile != "fast",
+            )
+        return passages, trace, errors, scraped
+
+    async def test_synthesis_turns_extracts_into_web_passages(self):
+        provider = bs_provider.ParallelProvider(cache=bs_cache.TTLCache(ttl_s=60))
+        service = _FakeParallel(_items("https://parallel.example/a"))
+        orchestrator = self._orchestrator(provider)
+        with mock.patch.object(bs_provider, "parallel_web_search", new=service):
+            passages, trace, errors, scraped = await self._retrieve(
+                orchestrator, self._request("balanced"), provider
+            )
+
+        parallel = [p for p in passages if p.metadata.get("provider") == "parallel"]
+        self.assertEqual(len(parallel), 1)
+        passage = parallel[0]
+        self.assertEqual(passage.kind, "web")
+        self.assertEqual(passage.url, "https://parallel.example/a")
+        self.assertEqual(passage.date, "2019-07-22")
+        self.assertTrue(passage.id.startswith("w"), passage.id)
+        # un seul appel MCP pour toute la recherche (deux ensembles ici)
+        self.assertEqual(len(service.calls), 1)
+        self.assertEqual(
+            service.calls[0]["keyword_sets"], ["parallel search", "extra set"]
         )
-        plugin = self._plugin("parallel_fast", service)
-        orchestrator = self._orchestrator([plugin])
-        with self._offline(orchestrator):
-            result = await orchestrator.research_raw(self._request("fast"))
-        self.assertIn("parallel_fast", result.plugin_results)
-        block = result.plugin_results["parallel_fast"]
+        self.assertIn("parallel", trace.providers)
+        # la branche Parallel ne signale rien : la seule erreur possible vient
+        # du fournisseur Web factice, qui ne rend aucune URL
+        self.assertEqual([e for e in errors if e.stage == "parallel"], [])
+        # ni la présélection ni le scraping ne voient ces extraits
+        self.assertFalse([hit for hit in scraped if hit.engine == "parallel"])
+        self.assertEqual(orchestrator.parallel_results_for("test123"), {})
+
+    async def test_without_synthesis_the_extracts_leave_in_a_block(self):
+        provider = bs_provider.ParallelProvider(cache=bs_cache.TTLCache(ttl_s=60))
+        service = _FakeParallel(_items("https://parallel.example/a", text="extrait fast"))
+        orchestrator = self._orchestrator(provider)
+        with mock.patch.object(bs_provider, "parallel_web_search", new=service):
+            passages, _trace, _errors, _scraped = await self._retrieve(
+                orchestrator, self._request("fast"), provider
+            )
+
+        # hors passages : rien de Parallel dans le corpus
+        self.assertFalse([p for p in passages if p.metadata.get("provider") == "parallel"])
+        block = orchestrator.parallel_results_for("test123")
+        self.assertIn("Parallel", block["title"])
         self.assertEqual(block["items"][0]["url"], "https://parallel.example/a")
         self.assertEqual(block["items"][0]["date"], "2019-07-22")
-        # le bloc est séparé : rien de Parallel dans les passages ni l'answer
-        self.assertFalse([p for p in result.passages if p.kind == "plugin"])
-        self.assertNotIn("extrait parallel fast", result.answer)
-        self.assertIsInstance(result.answer, str)
+        self.assertEqual(block["items"][0]["text"], "extrait fast")
 
-    async def test_fast_does_not_run_the_balanced_plugin_and_reciprocal(self):
+    async def test_the_switch_removes_the_branch_entirely(self):
         service = _FakeParallel(_items("https://parallel.example/a"))
-        fast_only = self._plugin("parallel_fast", service)
-        balanced_only = self._plugin("parallel_search", service)
-        orchestrator = self._orchestrator([fast_only, balanced_only])
-        with self._offline(orchestrator):
-            fast = await orchestrator.research_raw(self._request("fast"))
-            balanced = await orchestrator.research_raw(self._request("balanced"))
-        self.assertIn("parallel_fast", fast.plugin_results)
-        self.assertNotIn("parallel_search", fast.plugin_results)
-        self.assertEqual(balanced.plugin_results, {})
-        self.assertTrue([p for p in balanced.passages if p.kind == "plugin"])
+        orchestrator = self._orchestrator(None)
+        with mock.patch.object(bs_provider, "parallel_web_search", new=service):
+            passages, trace, _errors, _scraped = await self._retrieve(
+                orchestrator, self._request(parallel_enabled=False), None
+            )
 
-    async def test_service_error_is_reported_and_search_continues(self):
+        self.assertFalse([p for p in passages if p.metadata.get("provider") == "parallel"])
+        self.assertNotIn("parallel", trace.providers)
+        self.assertEqual(service.calls, [])
+
+    async def test_a_rate_limit_is_named_and_the_search_continues(self):
+        provider = bs_provider.ParallelProvider(cache=bs_cache.TTLCache(ttl_s=60))
         service = _FakeParallel(
             error=ParallelSearchError(
                 "rate_limited",
                 "parallel : limite de débit (429), sans nouvelle tentative",
             )
         )
-        plugin = self._plugin("parallel_search", service)
-        orchestrator = self._orchestrator([plugin])
-        with self._offline(orchestrator):
-            result = await orchestrator.research_raw(self._request("balanced"))
-        stages = {e.stage: e for e in result.partial_errors}
-        self.assertIn("plugin:parallel_search", stages)
-        self.assertIn("limite de débit", stages["plugin:parallel_search"].error)
-        self.assertFalse([p for p in result.passages if p.kind == "plugin"])
-        self.assertIsInstance(result.answer, str)
-
-
-class ShippedPluginsEndToEndTests(_BaseRuntime):
-    """Les dossiers livrés chargent avec le chargeur réel (manifestes valides).
-
-    Le chargeur réel lit les manifestes et instancie les plugins avec les
-    services du runtime ; seule la frontière réseau est remplacée (le service
-    Parallel patché dans ``fetch_service``, là où le runtime le construit).
-    """
-
-    async def test_shipped_plugins_load_and_route(self):
-        import shutil
-        import tempfile
-
-        service = _FakeParallel(_items("https://parallel.example/doc"))
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            mock.patch.object(bs_fetch, "parallel_web_search", new=service),
-        ):
-            root = Path(tmp)
-            for folder in ("parallel_search", "parallel_fast"):
-                shutil.copytree(_BUILTIN / folder, root / folder)
-                (root / folder / "config.toml").write_text(
-                    "enabled = true\n", encoding="utf-8"
-                )
-
-            def load(services=None):
-                return load_plugins(
-                    ["parallel_search", "parallel_fast"],
-                    services=services,
-                    root=root,
-                )
-
-            orchestrator = self._orchestrator([])
-            orchestrator.plugin_loader = load
-            with self._offline(orchestrator):
-                fast = await orchestrator.research_raw(self._request("fast"))
-                balanced = await orchestrator.research_raw(self._request("balanced"))
-        self.assertEqual(len(service.calls), 2)
-        self.assertIn("parallel_fast", fast.plugin_results)
-        self.assertEqual(
-            fast.plugin_results["parallel_fast"]["items"][0]["url"],
-            "https://parallel.example/doc",
-        )
-        self.assertFalse([p for p in fast.passages if p.kind == "plugin"])
-        plugin_passages = [p for p in balanced.passages if p.kind == "plugin"]
-        self.assertTrue(plugin_passages)
-        self.assertEqual(plugin_passages[0].url, "https://parallel.example/doc")
-        self.assertEqual(plugin_passages[0].date, "2019-07-22")
-
-
-class DefaultActivationTests(unittest.TestCase):
-    """Plugins intégrés actifs par défaut : instance neuve = rien à faire.
-
-    Le conftest pose ``BRAINED_PIPELINE_PLUGINS=""`` pour toute la suite (un
-    choix explicite de n'autoriser rien) : ces tests retirent la variable pour
-    retrouver l'état d'une instance neuve, ou la posent pour les replis.
-    """
-
-    def test_absent_allowlist_loads_the_builtin_plugins(self):
-        import tempfile
-
-        with _no_allowlist_env(), tempfile.TemporaryDirectory() as tmp:
-            # aucune racine configurée : le repli intégré sert les plugins
-            with mock.patch.dict(
-                os.environ, {"BRAINED_PIPELINE_PLUGINS_DIR": tmp}, clear=False
-            ):
-                plugins, errors = load_plugins()
-        self.assertEqual(errors, [])
-        self.assertEqual(
-            [plugin.name for plugin in plugins], list(BUILTIN_PLUGIN_SPECS)
-        )
-        self.assertEqual([plugin.target for plugin in plugins], ["llm1", "output"])
-        self.assertEqual(
-            [plugin.profiles for plugin in plugins],
-            [["balanced"], ["fast"]],
-        )
-        self.assertTrue(all(plugin.services is not None for plugin in plugins))
-
-    def test_present_but_empty_allowlist_is_an_explicit_none(self):
-        for name in _FRESH_ENV:
-            with (
-                mock.patch.dict(os.environ, {name: ""}, clear=False),
-                self.subTest(name=name),
-            ):
-                self.assertEqual(load_plugins(), ([], []))
-
-    def test_user_root_shadows_the_builtin_copy(self):
-        import shutil
-        import tempfile
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            shutil.copytree(_BUILTIN / "parallel_search", root / "parallel_search")
-            (root / "parallel_search" / "config.toml").write_text(
-                "enabled = true\nmax_results = 3\n", encoding="utf-8"
+        orchestrator = self._orchestrator(provider)
+        with mock.patch.object(bs_provider, "parallel_web_search", new=service):
+            _passages, _trace, errors, _scraped = await self._retrieve(
+                orchestrator, self._request("balanced"), provider
             )
-            with _no_allowlist_env():
-                plugins, errors = load_plugins(
-                    ["parallel_search", "parallel_fast"], root=root
-                )
-            self.assertEqual(errors, [])
-            by_name = {plugin.name: plugin for plugin in plugins}
-            # la copie locale éclipse l'intégrée : max_results vient du config local
-            self.assertEqual(by_name["parallel_search"].max_results, 3)
-            # l'absente de la racine utilisateur retombe sur la version intégrée
-            self.assertEqual(by_name["parallel_fast"].max_results, 10)
 
-    def test_describe_merges_builtin_plugins_with_the_root(self):
-        import tempfile
+        parallel_errors = [e for e in errors if e.stage == "parallel"]
+        self.assertEqual(len(parallel_errors), 1)
+        self.assertIn("limite de débit", parallel_errors[0].error)
 
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            described = describe_plugins(root)
-            by_name = {entry["name"]: entry for entry in described}
-            self.assertEqual(
-                set(by_name), set(BUILTIN_PLUGIN_SPECS), "racine vide : intégrés seuls"
+
+class ParallelProviderFactoryTests(unittest.TestCase):
+    """``orchestrator.parallel_provider`` : l'interrupteur, rien d'autre."""
+
+    def _orchestrator(self, **config):
+        return bs_orch.UnifiedSearchOrchestrator(
+            BrainedSearchConfig(
+                search_provider=None,
+                llm1=None,
+                llm2=None,
+                rag_backend=None,
+                **config,
             )
-            self.assertTrue(all(entry["builtin"] for entry in described))
-            self.assertTrue(all(entry["enabled"] for entry in described))
+        )
 
-            # une copie locale du même nom remplace l'entrée intégrée (une seule)
-            (root / "parallel_fast").mkdir()
-            manifest_path = root / "parallel_fast" / "manifest.json"
-            manifest_path.write_text(
-                json.dumps(
-                    {
-                        "name": "parallel_fast",
-                        "version": 1,
-                        "entry_point": "plugin:Plugin",
-                        "target": "output",
-                        "uses": "both",
-                        "max_results": 7,
-                        "profiles": ["fast"],
-                    }
-                ),
-                encoding="utf-8",
-            )
-            described = describe_plugins(root)
-            entries = [e for e in described if e["name"] == "parallel_fast"]
-            self.assertEqual(len(entries), 1)
-            self.assertFalse(entries[0]["builtin"])
-            self.assertEqual(entries[0]["max_results"], 7)
+    def _options(self, **kwargs):
+        return SearchOptions(**kwargs)
 
-    def test_default_specs_follow_the_environment(self):
-        from brained_search.search_plugins import default_plugin_specs
+    def test_enabled_by_default_and_configured(self):
+        orchestrator = self._orchestrator(
+            parallel_enabled=True,
+            parallel_url="https://mcp.example/parallel",
+            parallel_timeout_s=7.5,
+            parallel_max_results=3,
+        )
+        provider = orchestrator.parallel_provider(self._options())
+        self.assertIsInstance(provider, bs_provider.ParallelProvider)
+        self.assertEqual(provider.url, "https://mcp.example/parallel")
+        self.assertEqual(provider.timeout_s, 7.5)
+        self.assertEqual(provider.max_results, 3)
 
-        with _no_allowlist_env():
-            self.assertEqual(default_plugin_specs(), list(BUILTIN_PLUGIN_SPECS))
-        with mock.patch.dict(
-            os.environ, {"BRAINED_PIPELINE_PLUGINS": "alpha, beta"}, clear=False
-        ):
-            self.assertEqual(default_plugin_specs(), ["alpha", "beta"])
+    def test_instance_setting_closes_it(self):
+        orchestrator = self._orchestrator(parallel_enabled=False)
+        self.assertIsNone(orchestrator.parallel_provider(self._options()))
+
+    def test_request_option_wins_over_the_instance(self):
+        enabled = self._orchestrator(parallel_enabled=False)
+        self.assertIsNotNone(
+            enabled.parallel_provider(self._options(parallel_enabled=True))
+        )
+        disabled = self._orchestrator(parallel_enabled=True)
+        self.assertIsNone(
+            disabled.parallel_provider(self._options(parallel_enabled=False))
+        )
 
 
 if __name__ == "__main__":

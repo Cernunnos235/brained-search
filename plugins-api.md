@@ -78,26 +78,33 @@ l'ordre d'agrégation des sorties. Le bouton « Activer » de
 l'allowlist, « Retirer de la liste » ne touche pas à `enabled`. Chaque geste
 affiche ensuite l'état du serveur MCP hébergé.
 
-### Plugins intégrés : actifs par défaut, une instance neuve sans rien à faire
+### Plugins intégrés : plus aucun depuis la 39ᵉ passe (Parallel est un fournisseur)
 
-Deux plugins sont **livrés dans le paquet** (`brained_search/builtin_plugins/`,
-`parallel_search` et `parallel_fast`, liés au service Parallel — §7) et font
-partie de l'allowlist **par défaut** :
+Le paquet ne livre **aucun** plugin de pipeline (`BUILTIN_PLUGIN_SPECS` est
+vide). Les deux qui l'étaient — `parallel_search` et `parallel_fast`, liés au
+service Parallel — sont devenus un **fournisseur Web** à part entière
+(`brained_search.providers.parallel`, 4.md §4.43), rangé avec LangSearch et
+AnySearch parmi les API sans quota : un interrupteur, et une branche dédiée du
+pipeline. Il n'est **pas** dans la vague : un seul appel MCP par recherche, et
+ses extraits ne passent ni par sel_LLM ni par le scraping — avec synthèse ce
+sont des passages `web` versés au corpus de sum_LLM, sans synthèse un bloc à
+part en fin de réponse (`parallel_results`).
+
+L'allowlist reste pour les plugins **écrits par l'utilisateur** :
 
 - l'allowlist effective est la variable `BRAINED_PIPELINE_PLUGINS` (ou
   `pipeline_plugins.json`) quand elle est **présente** — même vide, car une
   allowlist vide est le choix explicite de n'autoriser rien ;
-- sans variable ni fichier, ce sont les intégrés
-  (`BUILTIN_PLUGIN_SPECS`, résolus par `default_plugin_specs()`), et une
-  instance neuve les exécute **sans racine à créer ni allowlist à écrire** ;
-- la racine de l'utilisateur reste **prioritaire** : un dossier de même nom
-  sous sa racine **éclipse** la version intégrée (surcharge locale, y compris
-  pour la désactiver ou la versionner) ; `describe_plugins` décrit les deux
-  racines fusionnées et marque les intégrés (`builtin: true`) ;
-- pour retirer un intégré : l'ôtez de l'allowlist (interface ou variable).
+- sans variable ni fichier, il n'y a **rien** à charger (`default_plugin_specs()`
+  rend `[]`) : une instance neuve n'exécute aucun plugin, et aucun dossier de la
+  racine n'est scanné ;
+- la racine de l'utilisateur reste **prioritaire** quand une allowlist nomme un
+  plugin : un dossier de même nom sous sa racine éclipse une éventuelle copie
+  intégrée ; `describe_plugins` marque les intégrés (`builtin: true`) — il n'y
+  en a plus, mais la marque reste dans le contrat ;
+- pour retirer un plugin : l'ôtez de l'allowlist (interface ou variable).
   L'empreinte de configuration et l'état du tableau de bord suivent
-  l'allowlist **effective** (défauts compris), donc un enregistrement de
-  l'interface reconduit les intégrés au lieu de les écraser.
+  l'allowlist **effective**.
 
 ## 2. Métadonnées et état d'une racine
 
@@ -425,16 +432,14 @@ aucun traitement de `Retry-After`) ; le runtime la rapporte dans
 `partial_errors` (stage `plugin:<nom>`) et la recherche continue. Délai :
 `timeout_s` (défaut 10 s, plafond 30 s), en pratique `ctx.timeout_s`.
 
-Deux plugins **intégrés au paquet** (`brained_search/builtin_plugins/`)
-l'utilisent, à profils disjoints pour qu'une recherche n'appelle Parallel
-qu'une fois : `parallel_search` (cible `llm1`, profil `balanced` — extraits
-versés au corpus de sum_LLM, fusionnés et dédoublonnés avec le Web) et
-`parallel_fast` (cible `output`, profil `fast` — bloc
-`plugin_results["parallel_fast"]` ajouté **à côté** de la réponse de
-`fast_search`, hors plafond de passages et hors reranking). Tous deux sont
-**actifs par défaut** (voir §1) : une instance neuve les exécute sans rien
-faire ; on les retire en les ôtant de l'allowlist, on les personnalise en
-copiant leur dossier sous la racine des plugins (la copie éclipse l'intégré).
+Le service est **conservé** pour les plugins écrits par l'utilisateur (il est
+aussi celui du fournisseur Web `providers/parallel.py`, qui ne fait que le
+ramener au contrat commun des fournisseurs). Les deux plugins qui l'utilisaient
+dans le paquet (`parallel_search`, `parallel_fast`) n'existent plus :
+Parallel est un fournisseur Web à branche dédiée, interrogé **une fois par
+recherche** avec les mots-clés de tous les ensembles et piloté par un
+interrupteur (4.md §4.43). Un plugin tiers peut toujours l'appeler — c'est la même voie
+réseau étroite, et la même erreur bornée.
 
 ## 8. Outils MCP dynamiques : un outil par plugin `output`
 
@@ -637,8 +642,8 @@ Socle : `libs/brained_search/tests/test_search_plugins.py`,
 `test_plugin_settings.py` (fichier `pipeline_plugins.json` : chemin,
 précédence, écritures concurrentes, lecture par le serveur autonome),
 `test_orchestrator_plugins.py`, `test_pipeline_plugins_e2e.py`,
-`test_parallel.py` (service Parallel, plugins livrés, routage fast/balanced,
-date dans le bloc sum_LLM) et
+`test_parallel.py` (service Parallel, fournisseur, branche dédiée : passages
+sum_LLM ou bloc fast, plus aucun plugin livré) et
 `test_shared_searxng.py`. Application :
 `libs/ktem/ktem_tests/test_brained_plugin_settings.py`,
 `test_mcp_plugin_selection.py`, `test_resources_plugins_zone.py`,

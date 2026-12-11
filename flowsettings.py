@@ -407,6 +407,9 @@ if config("LOCAL_MODEL", default=""):
 # Défaut local : Microsoft Harrier OSS v1 (270M, multilingue, dim 640) via
 # son export ONNX — exécuté par onnxruntime, aucun service à lancer. Repli du
 # pool quand aucune clé OpenRouter n'est fournie (Nemotron est le défaut sinon).
+# Variante par défaut : int8 (`model_quantized`, ~345 Mo) — seule celle de
+# `onnx_file` est téléchargée depuis un dépôt qui publie aussi fp32 (1,1 Go),
+# fp16 (553 Mo), q4 (205 Mo) et q4f16 (172 Mo).
 # Dans la GUI (Resources → Embeddings) on peut changer le modèle local
 # (model_name / onnx_file), basculer local ↔ API (« Set default »), ou en
 # ajouter de nouveaux (onglet « Add »).
@@ -415,7 +418,7 @@ KH_EMBEDDINGS[_LOCAL_EMBEDDINGS_MODEL] = {
         "__type__": "kotaemon.embeddings.OnnxHFEmbeddings",
         "model_name": _LOCAL_EMBEDDINGS_MODEL,
         "onnx_file": config(
-            "LOCAL_EMBEDDINGS_ONNX_FILE", default="onnx/model_fp16.onnx"
+            "LOCAL_EMBEDDINGS_ONNX_FILE", default="onnx/model_quantized.onnx"
         ),
         "pooling": "lasttoken",
         "max_length": 2048,

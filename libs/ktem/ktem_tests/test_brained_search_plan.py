@@ -125,6 +125,7 @@ def kwargs(**overrides):
         langsearch_timeout=10,
         anysearch_enabled=True,
         anysearch_api_key="",
+        parallel_enabled=True,
         quota_mode="light",
         decodo_enabled=True,
         decodo_api_key="",
@@ -404,3 +405,18 @@ def test_langsearch_text_mode_off_asks_for_snippets(page):
     )
 
     assert orchestrator.requests[0].options.langsearch_text_max_chars == 0
+
+
+def test_parallel_switch_reaches_the_request(page):
+    """L'interrupteur « Parallel » arrive dans la requête (4.md §4.43)."""
+    for enabled in (True, False):
+        orchestrator = FakeOrchestrator(FakeLLM2())
+        run(
+            page,
+            orchestrator,
+            keyword_raw="rag hybride",
+            auto_plan=False,
+            parallel_enabled=enabled,
+        )
+
+        assert orchestrator.requests[0].options.parallel_enabled is enabled

@@ -28,6 +28,13 @@ BANNER = (
     "Résultats fournis par un plugin — non intégrés à la synthèse " "et non vérifiés."
 )
 
+#: Même mention pour un **fournisseur** (Parallel, 4.md §4.43) : ses extraits
+#: ne sont pas synthétisés non plus, mais ils ne viennent pas d'un plugin.
+PROVIDER_BANNER = (
+    "Extraits du fournisseur Parallel — non intégrés à la synthèse "
+    "et non vérifiés."
+)
+
 #: Première de ces clés qui porte une liste : ses éléments sont les entrées.
 LIST_KEYS = ("hits", "results", "documents", "items", "links")
 
@@ -231,15 +238,19 @@ def plugin_sections(plugin_results) -> list[PluginSection]:
     return sections
 
 
-def sections_html(sections) -> str:
-    """Un ``<details>`` replié par plugin, prêt pour ``gr.HTML`` ou le chat."""
+def sections_html(sections, *, label: str = "Résultats du plugin ", banner: str = BANNER) -> str:
+    """Un ``<details>`` replié par section, prêt pour ``gr.HTML`` ou le chat.
+
+    ``label`` et ``banner`` distinguent un plugin d'un fournisseur externe : le
+    rendu (échappement, plafonds, liens) est le même, seule la provenance
+    affichée change (Parallel, 4.md §4.43).
+    """
     blocks: list[str] = []
     for section in sections or []:
         parts = [
             "<details class='plugin-results'>",
-            "<summary>Résultats du plugin "
-            f"{html.escape(str(section.name))}</summary>",
-            f"<p class='plugin-banner'><em>{html.escape(BANNER)}</em></p>",
+            f"<summary>{html.escape(label)}{html.escape(str(section.name))}</summary>",
+            f"<p class='plugin-banner'><em>{html.escape(banner)}</em></p>",
         ]
         if section.title:
             parts.append(f"<p><strong>{html.escape(section.title)}</strong></p>")
@@ -302,6 +313,24 @@ def _error_html(plugin_results) -> str:
             "</details><br>"
         )
     return "".join(blocks)
+
+
+def external_results_html(name: str, data) -> str:
+    """Bloc d'un **fournisseur** externe (Parallel) : chaîne vide s'il est vide.
+
+    Même rendu qu'un plugin ``output`` (échappement, liens http(s) seuls,
+    plafonds d'entrées et de JSON, repli sans exception), avec son propre
+    libellé et son propre bandeau : les extraits de Parallel ne sont pas des
+    résultats de plugin (4.md §4.43).
+    """
+    if not isinstance(data, dict) or not data:
+        return ""
+    try:
+        section = _section(name, data)
+        return sections_html([section], label="Extraits ", banner=PROVIDER_BANNER)
+    except Exception:
+        logger.warning("rendu des extraits du fournisseur impossible", exc_info=True)
+        return _error_html({name: data})
 
 
 def plugin_results_html(plugin_results) -> str:
