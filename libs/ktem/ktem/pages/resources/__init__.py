@@ -58,10 +58,19 @@ MCP_TOOL_LABELS = {
         "Search tools settings: advanced parameters, application categories "
         "and SearXNG categories/engines"
     ),
+    "effective_config": (
+        "Effective search configuration: profile values with provenance, "
+        "request options, providers (configured only, never a key), runtime "
+        "and deployment scope"
+    ),
     "get_source": "Full passage of one source (id p12 / w3 / r2)",
     "scrape_urls": (
         "Read given URLs (1-10 pages): local scraper, Jina Reader fallback, "
         "no search and no synthesis"
+    ),
+    "list_repo_files": (
+        "List the files of a GitHub repository (owner/repo or GitHub URL): "
+        "paths and file URLs ready for scrape_urls"
     ),
 }
 
@@ -481,9 +490,11 @@ class ResourcesTab(BasePage):
             gr.Markdown(
                 "**Valider** lit le manifeste, `config.toml` et la syntaxe de "
                 "`plugin.py` : aucun code n'est exécuté. **Tester** importe et "
-                "exécute `plugin.py` une fois, sans bac à sable, avec un brief "
-                "artificiel. Dans les deux cas, **l'état d'activation est "
-                "inchangé** et la liste d'autorisation n'est pas modifiée."
+                "exécute `plugin.py` une fois, **dans un sous-processus isolé** "
+                "(environnement vidé, réseau coupé sauf déclaration, délai réel), "
+                "avec un brief artificiel. Dans les deux cas, **l'état "
+                "d'activation est inchangé** et la liste d'autorisation n'est pas "
+                "modifiée."
             )
             self.plugin_test_brief = gr.Textbox(
                 label="Brief",
@@ -507,6 +518,13 @@ class ResourcesTab(BasePage):
             self.plugin_test_languages = gr.Textbox(
                 label="Langues (séparées par des virgules)", value="fr"
             )
+            self.plugin_test_allow_network = gr.Checkbox(
+                label=(
+                    "Autoriser le réseau pour ce test uniquement "
+                    "(sans modifier manifest.json)"
+                ),
+                value=False,
+            )
             with gr.Row():
                 self.btn_plugin_validate = gr.Button(
                     "Valider (sans exécuter)", size="sm"
@@ -521,11 +539,16 @@ class ResourcesTab(BasePage):
                 "actuels et aux paramètres ci-dessus ; collez-le dans la "
                 "conversation. Il expire au bout de "
                 f"{plugins_api.AUTHORIZATION_TTL_S // 60} minutes et ne sert "
-                "qu'une fois."
+                "qu'une fois. **Autoriser et tester** fait la même chose en un "
+                "clic : le jeton est émis puis consommé immédiatement (aucun "
+                "jeton à copier), et le test tourne dans le bac à sable isolé."
             )
             with gr.Row():
                 self.btn_plugin_authorize = gr.Button(
                     "Autoriser un test par l'agent", size="sm"
+                )
+                self.btn_plugin_authorize_and_test = gr.Button(
+                    "Autoriser et tester", variant="primary", size="sm"
                 )
             self.plugin_authorization_output = gr.Markdown()
 
@@ -979,8 +1002,12 @@ class ResourcesTab(BasePage):
         lines.extend(["", f"État du test : **{tested}**."])
         return "\n".join(lines)
 
-    def test_plugin(self, name, brief, keyword_sets, languages):
-        """Exécute le plugin une fois — sans modifier son activation."""
+    def test_plugin(self, name, brief, keyword_sets, languages, allow_network=False):
+        """Exécute le plugin une fois — sans modifier son activation.
+
+        ``allow_network`` ouvre le réseau **pour ce test seulement** dans le bac
+        à sable (accord ponctuel) ; le ``manifest.json`` n'est pas modifié.
+        """
         if not name:
             return "Sélectionnez d'abord un plugin."
         sets = [
@@ -993,24 +1020,22 @@ class ResourcesTab(BasePage):
             return "❌ Au moins un ensemble de mots-clés est nécessaire au test."
         started = time.monotonic()
         services = self._plugin_services()
+        kwargs: dict = {}
+        if services is not None:
+            kwargs["services"] = services
+        if allow_network:
+            # le réseau ponctuel n'est transmis que s'il est demandé : les
+            # appelants existants (et leurs doublures) gardent leur signature.
+            kwargs["allow_network"] = True
         try:
-            if services is None:
-                result = plugins_api.test_plugin(
-                    self._plugin_root_value(),
-                    name,
-                    str(brief or ""),
-                    sets,
-                    plugins_api.parse_csv(languages),
-                )
-            else:
-                result = plugins_api.test_plugin(
-                    self._plugin_root_value(),
-                    name,
-                    str(brief or ""),
-                    sets,
-                    plugins_api.parse_csv(languages),
-                    services=services,
-                )
+            result = plugins_api.test_plugin(
+                self._plugin_root_value(),
+                name,
+                str(brief or ""),
+                sets,
+                plugins_api.parse_csv(languages),
+                **kwargs,
+            )
         except Exception as exc:  # noqa: BLE001
             elapsed = time.monotonic() - started
             return (
@@ -1028,11 +1053,13 @@ class ResourcesTab(BasePage):
         limits = ""
         if isinstance(sandbox, dict):
             if sandbox.get("isolated"):
-                network = (
-                    "déclaré par le manifeste"
-                    if sandbox.get("network") == "declared"
-                    else "**coupé**"
-                )
+                reason = sandbox.get("network")
+                if reason == "declared":
+                    network = "déclaré par le manifeste"
+                elif reason == "granted":
+                    network = "**autorisé ponctuellement pour ce test**"
+                else:
+                    network = "**coupé**"
                 limits = (
                     f" Sous-processus isolé : environnement vidé, réseau "
                     f"{network}, processus tué à l'expiration du délai."
@@ -1046,12 +1073,15 @@ class ResourcesTab(BasePage):
             f"{output}\n```"
         )
 
-    def authorize_plugin_test(self, name, brief, keyword_sets, languages):
+    def authorize_plugin_test(
+        self, name, brief, keyword_sets, languages, allow_network=False
+    ):
         """Délivre le jeton qui autorise l'agent à exécuter **ce** test.
 
         C'est le geste humain qui manquait : le chat ne peut pas exécuter le
         code d'un plugin sur un booléen qu'il écrit lui-même. Le jeton porte sur
-        la racine, le plugin, l'empreinte des fichiers et ces paramètres exacts.
+        la racine, le plugin, l'empreinte des fichiers et ces paramètres exacts,
+        réseau ponctuel compris (``allow_network``).
         """
         if not name:
             return "Sélectionnez d'abord un plugin."
@@ -1070,6 +1100,7 @@ class ResourcesTab(BasePage):
                 str(brief or ""),
                 sets,
                 plugins_api.parse_csv(languages),
+                allow_network=bool(allow_network),
             )
         except Exception as exc:  # noqa: BLE001 - l'UI affiche, elle ne lève pas
             return f"❌ Autorisation refusée : {type(exc).__name__}: {exc}"
@@ -1077,12 +1108,95 @@ class ResourcesTab(BasePage):
             plugins_api.plugin_test_state(self._plugin_root_value(), name),
             "inconnu",
         )
+        network = (
+            " ; réseau **autorisé ponctuellement** pour ce test"
+            if bool(allow_network)
+            else ""
+        )
         return (
             f"Jeton d'autorisation pour **{name}** (valable une fois, expire à "
-            f"`{granted['expires_at']}`, état du test : *{state}*) :\n\n"
+            f"`{granted['expires_at']}`, état du test : *{state}*"
+            f"{network}) :\n\n"
             f"```text\n{granted['token']}\n```\n\n"
             "Collez-le dans la conversation. Toute modification des fichiers "
             "du plugin annule l'autorisation."
+        )
+
+    def authorize_and_test_plugin(
+        self, name, brief, keyword_sets, languages, allow_network=False
+    ):
+        """Autorise **et** exécute un test en un clic, dans le bac à sable.
+
+        L'accord humain reste strictement hors de la conversation : un clic
+        émet le jeton puis le consomme immédiatement (aucun jeton réutilisable
+        ne traîne), et le test tourne dans le sous-processus isolé
+        (``services=None``). ``allow_network`` ouvre le réseau pour ce test
+        uniquement, sans toucher au ``manifest.json``. Le verdict est enregistré
+        (``plugin_tests.json``) ; l'agent peut le relire via ``list_plugins`` /
+        ``validate_plugin`` sans qu'aucun jeton ne circule.
+        """
+        if not name:
+            return "Sélectionnez d'abord un plugin."
+        sets = [
+            [term.strip() for term in line.split(",") if term.strip()]
+            for line in str(keyword_sets or "").splitlines()
+            if line.strip()
+        ]
+        sets = [terms for terms in sets if terms]
+        if not sets:
+            return "❌ Au moins un ensemble de mots-clés est nécessaire au test."
+        started = time.monotonic()
+        try:
+            verdict = plugins_api.authorize_and_test_plugin(
+                self._plugin_root_value(),
+                name,
+                str(brief or ""),
+                sets,
+                plugins_api.parse_csv(languages),
+                allow_network=bool(allow_network),
+            )
+        except Exception as exc:  # noqa: BLE001 - l'UI affiche, elle ne lève pas
+            return f"❌ « Autoriser et tester » échoué : {type(exc).__name__}: {exc}"
+        elapsed = time.monotonic() - started
+        state = plugins_api.TEST_STATE_LABELS.get(
+            str(verdict.get("test_state") or "never"), "jamais testé"
+        )
+        if not verdict.get("ok"):
+            error = str(verdict.get("error") or "test en échec")
+            return (
+                f"❌ **{name}** — « Autoriser et tester » : {error} "
+                f"après {elapsed:.2f} s. État du test : **{state}**. "
+                "*L'état d'activation est inchangé.*"
+            )
+        result = verdict.get("result") or {}
+        sandbox = result.get("sandbox") if isinstance(result, dict) else None
+        network = ""
+        if isinstance(sandbox, dict) and sandbox.get("isolated"):
+            reason = sandbox.get("network")
+            if reason == "declared":
+                network = "réseau **déclaré par le manifeste**"
+            elif reason == "granted":
+                network = "réseau **autorisé ponctuellement pour ce test**"
+            else:
+                network = "réseau **coupé**"
+            environment = "environnement vidé" if sandbox.get("environment") else ""
+            limits = " ; ".join(part for part in (network, environment) if part)
+            limits = f" ({limits})"
+        duration = result.get("duration_ms")
+        duration_text = (
+            f"{duration:g} ms"
+            if isinstance(duration, (int, float))
+            else f"{elapsed:.2f} s"
+        )
+        output = plugins_api.bounded_text(result)
+        return (
+            f"✅ **{name}** — testé en {duration_text}, dans le sous-processus "
+            f"isolé{limits}. État du test : **{state}**. L'état d'activation "
+            "est inchangé.\n\n"
+            "Le verdict est enregistré (`plugin_tests.json`) : l'agent peut le "
+            "relire via `list_plugins` / `validate_plugin`, sans copier de "
+            "jeton.\n\n```text\n"
+            f"{output}\n```"
         )
 
     def test_url_plugin(self, name):
@@ -1679,6 +1793,7 @@ class ResourcesTab(BasePage):
                 self.plugin_test_brief,
                 self.plugin_test_keywords,
                 self.plugin_test_languages,
+                self.plugin_test_allow_network,
             ],
             outputs=[self.plugin_test_output],
             show_progress="hidden",
@@ -1690,6 +1805,19 @@ class ResourcesTab(BasePage):
                 self.plugin_test_brief,
                 self.plugin_test_keywords,
                 self.plugin_test_languages,
+                self.plugin_test_allow_network,
+            ],
+            outputs=[self.plugin_authorization_output],
+            show_progress="hidden",
+        )
+        self.btn_plugin_authorize_and_test.click(
+            self.authorize_and_test_plugin,
+            inputs=[
+                self.plugin_select,
+                self.plugin_test_brief,
+                self.plugin_test_keywords,
+                self.plugin_test_languages,
+                self.plugin_test_allow_network,
             ],
             outputs=[self.plugin_authorization_output],
             show_progress="hidden",

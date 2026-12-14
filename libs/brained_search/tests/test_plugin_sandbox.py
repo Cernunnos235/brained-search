@@ -207,6 +207,96 @@ def test_a_plugin_that_blocks_at_import_is_really_killed(root):
     assert elapsed < 15.0
 
 
+def test_network_can_be_granted_for_one_test_without_editing_the_manifest(root):
+    """``allow_network`` ouvre le réseau pour un test, sans toucher au manifeste.
+
+    Un plugin **sans** ``network: true`` reste réseau coupé par défaut ; avec
+    ``allow_network=True`` il obtient le réseau ponctuellement (``granted``),
+    mais ne peut toujours pas créer de sous-processus, n'a toujours aucun secret
+    dans l'environnement, et son ``manifest.json`` reste intact.
+    """
+    # plugin `net` qui essaie une connexion sortante (voir la définition plus
+    # haut dans ce fichier)
+    body = (
+        "import os\nimport socket\n\n"
+        "from brained_search.search_plugins import PluginOutput\n\n\n"
+        "def _try():\n"
+        "    try:\n"
+        '        socket.create_connection(("example.invalid", 80), timeout=1)\n'
+        '        return "connecté"\n'
+        "    except Exception as exc:\n"
+        '        return f"{type(exc).__name__}: {exc}"\n\n\n'
+        "class Plugin:\n"
+        '    name = "net"\n'
+        '    target = "output"\n'
+        '    uses = "both"\n\n'
+        "    async def search(self, ctx):\n"
+        '        return PluginOutput(data={"outcome": _try()})\n'
+    )
+    sp.create_plugin(root, "net", "output", "both", template="data")
+    sp.write_plugin_file(root, "net", "plugin.py", body)
+    manifest_before = json.loads(sp.read_plugin_file(root, "net", "manifest.json"))
+    assert sp.describe_plugin(root, "net")["network"] is False
+
+    # par défaut : réseau coupé
+    blocked = _report(root, "net")
+    assert blocked["sandbox"]["network"] == "blocked"
+    assert "réseau coupé" in blocked["output"]["data"]["outcome"]
+
+    # autorisation ponctuelle : réseau ouvert pour ce test seulement
+    granted = _report(root, "net", allow_network=True)
+    assert granted["sandbox"]["network"] == "granted"
+    assert "réseau coupé" not in granted["output"]["data"]["outcome"]
+
+    # le manifeste n'a pas été modifié
+    manifest_after = json.loads(sp.read_plugin_file(root, "net", "manifest.json"))
+    assert manifest_after == manifest_before
+    assert sp.describe_plugin(root, "net")["network"] is False
+
+
+def test_allow_network_keeps_subprocess_and_secrets_blocked(root, monkeypatch):
+    """Même réseau ouvert, le sous-processus reste interdit et l'env est vide."""
+    monkeypatch.setenv("LANGSEARCH_API_KEY", "sk-langsearch-secret")
+    sp.create_plugin(root, "envproc", "output", "both", template="data")
+    code = (
+        "import os\nimport subprocess\n\n"
+        "from brained_search.search_plugins import PluginOutput\n\n\n"
+        "def _try_proc():\n"
+        "    try:\n"
+        '        subprocess.run(["echo", "bonjour"], check=False)\n'
+        '        return "lancé"\n'
+        "    except Exception as exc:\n"
+        '        return f"{type(exc).__name__}"\n\n\n'
+        "class Plugin:\n"
+        '    name = "envproc"\n'
+        '    target = "output"\n'
+        '    uses = "both"\n\n'
+        "    async def search(self, ctx):\n"
+        "        # le sous-processus est tenté *dans* la recherche : il est bloqué,\n"
+        "        # donc `_try_proc` renvoie l'exception, sans casser le rapport\n"
+        "        return PluginOutput(\n"
+        "            data={\n"
+        "                'proc': _try_proc(),\n"
+        "                'keys': sorted(os.environ),\n"
+        "            }\n"
+        "        )\n"
+    )
+    sp.write_plugin_file(root, "envproc", "plugin.py", code)
+
+    report = _report(root, "envproc", allow_network=True)
+
+    # le réseau est bien ouvert pour ce test…
+    assert report["sandbox"]["network"] == "granted"
+    assert report["ok"] is True, report["errors"]
+    data = report["output"]["data"]
+    # …mais le sous-processus reste interdit même réseau ouvert
+    assert data["proc"].startswith("RuntimeError")
+    # …et l'environnement reste vidé de tout secret
+    names = {str(item) for item in data["keys"]}
+    assert "LANGSEARCH_API_KEY" not in names
+    assert "BRAINED_PIPELINE_PLUGINS" not in names
+
+
 def test_a_plugin_cannot_spawn_a_process(root):
     code = (
         "import subprocess\n\n"

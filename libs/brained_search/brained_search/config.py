@@ -221,7 +221,13 @@ PROFILES: dict[str, dict] = {
     "fast": {
         "results_per_query": 24,
         "max_urls": 8,
-        "reserve_urls": 4,
+        # deux pages de secours au lieu de quatre (4.md §4.47) : la présélection
+        # demande ``max_urls + reserve_urls`` URL au modèle, et c'est la
+        # **génération** de ce JSON qui coûte le plus cher de la recherche. Une
+        # réserve de 2 couvre un refus isolé ; au-delà, `fast` préfère rendre
+        # huit pages plus tôt que remplacer la troisième — les profils
+        # `balanced` (4) et `extended` (6) gardent la leur.
+        "reserve_urls": 2,
         "rag_top_k": 15,
         "max_passages": 26,
         "max_tokens": 42_000,

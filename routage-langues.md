@@ -177,6 +177,7 @@ qu'ils remplacent), `hal` couvre le français et l'anglais, `openalex` et
 | `dblp` | oui | — | — | — | — | — | — |
 | `stackoverflow` | oui (`searxng:stackoverflow`) | — | — | — | — | — | — |
 | `github` | oui (`searxng:github`) | — | — | — | — | — | — |
+| `github_code` | oui | oui | oui | oui | oui | oui | oui |
 | `hackernews` | oui | — | — | — | — | — | — |
 | `gdelt` | oui | oui | oui | oui | oui | oui | oui |
 

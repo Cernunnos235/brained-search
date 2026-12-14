@@ -947,6 +947,7 @@ def test_plugin(
     timeout_s: float | None = 5.0,
     include_disabled: bool = True,
     isolate: bool | None = None,
+    allow_network: bool = False,
 ) -> dict[str, Any]:
     """Essai d'un plugin, **désactivé compris**, dans un bac à sable par défaut.
 
@@ -958,8 +959,13 @@ def test_plugin(
     fournis par l'appelant gardent le chemin en processus (le pipeline, qui a
     un orchestrateur à passer) ; ``isolate=False`` force ce chemin.
 
+    ``allow_network`` ouvre le réseau **pour ce test seulement** dans le bac à
+    sable (accord humain ponctuel) quand le manifeste ne le déclare pas ;
+    il n'a d'effet que sur le chemin isolé.
+
     Les deux chemins rendent le **même rapport** ; celui du bac à sable porte en
-    plus un bloc ``sandbox`` (réseau coupé ou déclaré, processus tué ou non).
+    plus un bloc ``sandbox`` (réseau coupé, déclaré ou autorisé ponctuellement,
+    processus tué ou non).
     """
     if isolate is None:
         isolate = plugin is None and services is None
@@ -974,6 +980,7 @@ def test_plugin(
             languages=languages,
             timeout_s=timeout_s,
             include_disabled=include_disabled,
+            allow_network=bool(allow_network),
         )
     report = run_plugin_once(
         name=name,

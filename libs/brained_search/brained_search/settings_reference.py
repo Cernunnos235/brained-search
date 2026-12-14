@@ -180,6 +180,13 @@ PROVIDERS: tuple[dict[str, str], ...] = (
         "role": "Dépôts et documentation de code",
     },
     {
+        "name": "github_code",
+        "env": "GITHUB_TOKEN",
+        "key_attr": "github_token",
+        "cost": "free",
+        "role": "Fichiers des dépôts (recherche de code) ; jeton obligatoire",
+    },
+    {
         "name": "hackernews",
         "env": "HACKERNEWS_URL",
         "key_attr": "",

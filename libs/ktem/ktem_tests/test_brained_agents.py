@@ -569,6 +569,9 @@ def test_the_optimizer_agent_exposes_the_run_tools(saves_directory):
         "run_benchmark",
         "list_benchmarks",
         "compare_benchmarks",
+        # mémoire des effets : historique et cycle complet
+        "past_experiments",
+        "experiment",
         # runs enregistrés
         "save_run",
         "list_runs",
@@ -636,6 +639,8 @@ def test_the_optimizer_prompt_documents_the_run_tools():
         "add_benchmark_case",
         "run_benchmark",
         "compare_benchmarks",
+        "past_experiments",
+        "experiment",
     ):
         assert name in prompt
     assert "overwrite" in prompt, "la règle anti-écrasement est écrite noir sur blanc"

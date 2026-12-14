@@ -38,7 +38,8 @@ from brained_search.config import BrainedSearchConfig
 from brained_search.providers import gdelt, stackexchange
 from brained_search.providers.gdelt import GdeltProvider
 from brained_search.providers.gdelt import parse_hits as gdelt_hits
-from brained_search.providers.github import GitHubProvider
+from brained_search.providers.github import GitHubCodeProvider, GitHubProvider
+from brained_search.providers.github import parse_code_hits as github_code_hits
 from brained_search.providers.github import parse_hits as github_hits
 from brained_search.providers.hackernews import HackerNewsProvider
 from brained_search.providers.hackernews import parse_hits as hn_hits
@@ -181,6 +182,104 @@ class GitHubContractTests(unittest.TestCase):
         self.assertEqual(hits[0].engine, "github")
 
 
+class GitHubCodeContractTests(unittest.TestCase):
+    """Recherche de **code** de GitHub : fichiers des dépôts, jeton obligatoire."""
+
+    def setUp(self):
+        self.provider = GitHubCodeProvider(token="test-token")
+
+    def test_the_query_is_the_keyword_set_and_carries_no_date(self):
+        group = WebQuery(keywords=["hybrid", "rag"], category="it")
+        params = self.provider.build_params(
+            group.query, max_results=8, freshness="week"
+        )
+        self.assertEqual(params["q"], "hybrid rag")
+        self.assertEqual(params["per_page"], 8)
+        # la recherche de code n'a pas de date : aucun qualificatif ``pushed:``
+        self.assertNotIn("pushed:", params["q"])
+
+    def test_the_url_is_the_code_search_of_the_same_host(self):
+        self.assertEqual(self.provider.base_url, "https://api.github.com/search/code")
+        self.assertEqual(
+            GitHubCodeProvider(
+                base_url="https://ghe.example/api/search/repositories"
+            ).base_url,
+            "https://ghe.example/api/search/code",
+        )
+
+    def test_the_headers_ask_for_text_matches_and_carry_the_token(self):
+        headers = self.provider.headers()
+        self.assertEqual(headers["Accept"], "application/vnd.github.text-match+json")
+        self.assertEqual(headers["X-GitHub-Api-Version"], "2022-11-28")
+        self.assertEqual(headers["User-Agent"], "brained-search")
+        self.assertEqual(headers["Authorization"], "Bearer test-token")
+
+    def test_the_response_is_normalized(self):
+        payload = {
+            "total_count": 2,
+            "items": [
+                {
+                    "name": "rag.py",
+                    "path": "rag.py",
+                    "sha": "abc123",
+                    "html_url": "https://github.com/acme/rag/blob/main/rag.py",
+                    "repository": {"full_name": "acme/rag"},
+                    "score": 1.0,
+                    "text_matches": [
+                        {
+                            "fragment": "def hybrid_search(q, k):\n    return q",
+                            "matches": [{"text": "hybrid"}],
+                        }
+                    ],
+                },
+                {
+                    "name": "README.md",
+                    "path": "README.md",
+                    "html_url": "https://github.com/acme/rag/blob/main/README.md",
+                    "repository": {"full_name": "acme/rag"},
+                },
+            ],
+        }
+        hits = github_code_hits(payload, "hybrid rag")
+        self.assertEqual(len(hits), 2)
+        self.assertEqual(hits[0].title, "acme/rag: rag.py")
+        self.assertEqual(hits[0].url, "https://github.com/acme/rag/blob/main/rag.py")
+        # le fragment de ``text_matches`` devient l'extrait, sur une ligne
+        self.assertEqual(hits[0].snippet, "def hybrid_search(q, k): return q")
+        self.assertEqual(hits[0].engine, "github_code")
+        self.assertIsNone(hits[0].published)
+        # sans ``text_matches`` : chemin et dépôt
+        self.assertEqual(hits[1].snippet, "README.md — acme/rag")
+
+    def test_a_rate_limit_answer_is_a_named_error(self):
+        provider = GitHubCodeProvider(token="test-token", max_retries=0)
+        provider._client = lambda: _client(
+            lambda request: httpx.Response(
+                403, json={"message": "API rate limit exceeded"}
+            )
+        )
+        import asyncio
+
+        with self.assertRaises(RuntimeError) as caught:
+            asyncio.run(provider.search("hybrid rag", use_cache=False))
+        self.assertIn("github_code HTTP 403", str(caught.exception))
+
+    def test_the_provider_exists_only_with_a_token(self):
+        from brained_search import orchestrator as bs_orch
+        from brained_search.models import SearchOptions
+
+        without = bs_orch.UnifiedSearchOrchestrator(
+            BrainedSearchConfig(github_enabled=True, github_token="")
+        )
+        self.assertIsNone(without.github_code_provider(SearchOptions()))
+        self.assertNotIn("github_code", without.api_providers(SearchOptions()))
+
+        with_token = bs_orch.UnifiedSearchOrchestrator(
+            BrainedSearchConfig(github_enabled=True, github_token="test-token")
+        )
+        self.assertIn("github_code", with_token.api_providers(SearchOptions()))
+
+
 # ------------------------------------------------------------------- HN Algolia
 class HackerNewsContractTests(unittest.TestCase):
     def setUp(self):
@@ -315,10 +414,12 @@ class GdeltContractTests(unittest.TestCase):
 
 # ---------------------------------------------------------------------- routage
 class ItAndNewsRoutingTests(unittest.TestCase):
-    def _providers(self, category: str, language: str = "en") -> list[str]:
+    def _providers(
+        self, category: str, language: str = "en", index: int = 0
+    ) -> list[str]:
         registry = CategorySourceRegistry()
         group = WebQuery(keywords=["hybrid rag"], category=category, language=language)
-        return [item["provider"] for item in registry.dispatch(group, 0)]
+        return [item["provider"] for item in registry.dispatch(group, index)]
 
     def test_the_four_apis_are_declared_with_their_relay(self):
         for name in ("stackoverflow", "github", "hackernews", "gdelt"):
@@ -334,6 +435,27 @@ class ItAndNewsRoutingTests(unittest.TestCase):
         self.assertIn("stackoverflow", self._providers("it"))
         self.assertIn("hackernews", self._providers("coding"))
         self.assertIn("github", self._providers("coding"))
+
+    def test_the_code_search_has_no_relay_and_serves_the_three_categories(self):
+        self.assertIn("github_code", API_ENGINES)
+        # aucun moteur SearXNG ne porte ce nom : un échec est nommé tel quel
+        self.assertEqual(relay_engine("github_code"), "")
+        for category in ("it", "coding", "cybersecurity"):
+            self.assertIn("github_code", self._providers(category), category)
+        for category in ("general", "news", "legal", "academic"):
+            self.assertNotIn("github_code", self._providers(category), category)
+
+    def test_the_code_search_is_asked_for_the_first_keyword_set_only(self):
+        """10 requêtes par minute : seul le premier ensemble la demande."""
+        for category in ("it", "coding", "cybersecurity"):
+            self.assertNotIn(
+                "github_code", self._providers(category, index=1), category
+            )
+            # le reste de la catégorie suit son cours
+            self.assertIn("searxng", self._providers(category, index=1), category)
+            self.assertIn("langsearch", self._providers(category, index=1), category)
+        # elle n'est pas coupée par la langue (aucun moteur SearXNG homonyme)
+        self.assertIn("github_code", self._providers("it", "fr"))
 
     def test_the_news_and_geopolitics_categories_ask_gdelt(self):
         self.assertEqual(self._providers("news")[-1], "gdelt")

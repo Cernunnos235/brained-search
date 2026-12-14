@@ -10,7 +10,10 @@ l'application, avec quatre limites vérifiables :
 - **réseau coupé** : les connexions sortantes et la résolution de noms sont
   refusées, sauf si le manifeste du plugin déclare ``network: true`` (les
   gabarits ``fetch`` et les plugins créés depuis une URL le déclarent : ils
-  lisent des pages par ``services.fetch_url``) ;
+  lisent des pages par ``services.fetch_url``), ou si l'appelant demande une
+  autorisation **ponctuelle** (``allow_network``, accord humain à usage
+  unique : le réseau est alors ouvert **pour ce test seulement**, sans
+  toucher au ``manifest.json``) ;
 - **aucun processus enfant** : ``os.system``, ``os.popen``, ``os.exec*`` et
   ``subprocess.Popen`` sont refusés ;
 - **délai réel** : le processus est tué au-delà du délai ; l'attente
@@ -141,6 +144,7 @@ def run_isolated(
     languages: Optional[Iterable[str]] = None,
     timeout_s: float | None = 5.0,
     include_disabled: bool = True,
+    allow_network: bool = False,
 ) -> dict[str, Any]:
     """Exécute un plugin une fois dans un sous-processus isolé.
 
@@ -153,12 +157,25 @@ def run_isolated(
     ``timeout_s`` est le délai **du plugin** ; le processus est tué
     :data:`KILL_MARGIN_S` secondes après. Un plugin qui bloque en C ou ignore
     son délai est donc réellement arrêté.
+
+    ``allow_network`` autorise le réseau **pour ce test seulement** (accord
+    humain à usage unique) quand le manifeste ne le déclare pas : la permission
+    réseau effective vaut ``_manifest_declares_network(...) or allow_network``.
+    Le ``manifest.json`` n'est jamais modifié, la création de sous-processus
+    reste interdite et l'environnement reste vidé — ``allow_network`` n'ouvre
+    que les connexions sortantes du processus enfant.
     """
     from .plugin_policy import clamp_timeout
 
     started = time.monotonic()
     limit = clamp_timeout(timeout_s, 5.0, 60.0)
-    network = _manifest_declares_network(root, name)
+    declared = _manifest_declares_network(root, name)
+    network = bool(declared or allow_network)
+    granted = bool(allow_network) and not declared
+    # La raison effective, rendue telle quelle dans le bloc ``sandbox`` :
+    # ``declared`` (manifeste), ``granted`` (autorisation ponctuelle humaine)
+    # ou ``blocked``. Les deux valeurs historiques sont préservées.
+    network_reason = "declared" if declared else ("granted" if granted else "blocked")
     request = {
         "name": str(name or ""),
         "root": str(root) if root is not None else None,
@@ -195,7 +212,7 @@ def run_isolated(
             duration_ms=round((time.monotonic() - started) * 1000.0, 1),
             sandbox={
                 "isolated": False,
-                "network": "declared" if network else "blocked",
+                "network": network_reason,
                 "killed": False,
                 "exit_code": None,
             },
@@ -213,7 +230,7 @@ def run_isolated(
     elapsed = round((time.monotonic() - started) * 1000.0, 1)
     sandbox = {
         "isolated": True,
-        "network": "declared" if network else "blocked",
+        "network": network_reason,
         "environment": "epure",
         "killed": killed,
         "exit_code": process.returncode,

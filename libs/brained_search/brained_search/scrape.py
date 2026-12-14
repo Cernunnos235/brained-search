@@ -170,6 +170,45 @@ def is_safe_url(url: str) -> bool:
     return True
 
 
+_GITHUB_BLOB_RE = re.compile(
+    r"^https?://(?:www\.)?github\.com/([^/?#]+)/([^/?#]+)/blob/([^/?#]+)/([^?#]+)"
+)
+
+
+def _github_blob_parts(url: str) -> Optional[tuple[str, str, str, str]]:
+    """(owner, dépôt, ref, chemin) d'une vue fichier GitHub, sinon ``None``."""
+    m = _GITHUB_BLOB_RE.match(url or "")
+    if not m:
+        return None
+    path = m.group(4).split("#", 1)[0]
+    if not path:
+        return None
+    return m.group(1), m.group(2), m.group(3), path
+
+
+def github_raw_url(url: str) -> Optional[str]:
+    """URL brute d'une vue fichier GitHub (``.../blob/...``), sinon ``None``.
+
+    GitHub ne sert cette page qu'en HTML (menus, boutons, fil d'ariane) ; le
+    texte du fichier est à ``raw.githubusercontent.com``. Le fragment ``#L10``
+    est écarté.
+    """
+    parts = _github_blob_parts(url)
+    if parts is None:
+        return None
+    owner, repo, ref, path = parts
+    return f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}"
+
+
+def github_file_title(url: str) -> str:
+    """Titre d'une vue fichier GitHub : ``<owner>/<repo>/<chemin>``, sinon ``""``."""
+    parts = _github_blob_parts(url)
+    if parts is None:
+        return ""
+    owner, repo, _ref, path = parts
+    return f"{owner}/{repo}/{path}"
+
+
 def _lookup_public_ips(
     host: str, *, timeout_s: Optional[float] = None
 ) -> tuple[str, ...]:
@@ -780,6 +819,26 @@ async def extract_page_content(
                 "page", cache_key, {"title": title, "text": text, "date": date}
             )
         return title, text, date
+
+    # Vue fichier GitHub : lire le texte brut, pas la page HTML qui l'entoure.
+    # Tout échec (robots.txt, HTTP, délai, corps vide ou binaire) retombe sur la
+    # lecture normale ci-dessous : cette voie ne retire jamais une page.
+    raw_url = github_raw_url(url)
+    if raw_url:
+        try:
+            raw_text = await fetch_page(
+                raw_url,
+                timeout_s=timeout_s,
+                max_bytes=max_bytes,
+                user_agent=user_agent,
+                respect_robots=respect_robots,
+                robots=robots,
+            )
+        except Exception as e:
+            logger.info("lecture brute de %s en échec (%s)", raw_url, e)
+        else:
+            if raw_text.strip() and "\x00" not in raw_text:
+                return _remember(github_file_title(url), raw_text, None)
 
     try:
         html = await fetch_page(

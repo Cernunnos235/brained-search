@@ -116,13 +116,19 @@ CATEGORY_LABELS: dict[str, str] = {
 DEFAULT_CATEGORY_SOURCES: dict[str, tuple[str, ...]] = {
     "general": ("brave", "duckduckgo", "google", "startpage"),
     "news": ("brave.news", "duckduckgo news", "google news", "gdelt"),
-    "it": ("github", "stackoverflow", "dblp", "wikipedia"),
+    "it": ("github", "github_code", "stackoverflow", "dblp", "wikipedia"),
     # Droit : doctrine et articles de revues (OpenAlex, Crossref), textes et
     # commentaires (Google Scholar), définitions et notions (Wikipédia).
     "legal": ("openalex", "crossref", "hal", "google scholar", "wikipedia"),
     # Cybersécurité : avis et correctifs des éditeurs (GitHub), questions
     # d'exploitation (Stack Overflow), préprints et articles (arXiv, OpenAlex).
-    "cybersecurity": ("github", "stackoverflow", "arxiv", "openalex"),
+    "cybersecurity": (
+        "github",
+        "github_code",
+        "stackoverflow",
+        "arxiv",
+        "openalex",
+    ),
     "medical": ("europepmc", "pubmed"),
     "academic": (
         "openalex",
@@ -138,7 +144,14 @@ DEFAULT_CATEGORY_SOURCES: dict[str, tuple[str, ...]] = {
     # Programmation : les questions (Stack Overflow), le code et ses dépôts
     # (GitHub), les discussions de praticiens (HN Algolia), les préprints et la
     # bibliographie informatique (arXiv, DBLP).
-    "coding": ("stackoverflow", "github", "hackernews", "arxiv", "dblp"),
+    "coding": (
+        "stackoverflow",
+        "github",
+        "github_code",
+        "hackernews",
+        "arxiv",
+        "dblp",
+    ),
     # Finance de marché : actualités et communiqués (les moteurs d'actualité),
     # définitions et notices (Wikipédia). Les API de cotation et de données
     # fondamentales sont des consultations de fiche, pas des recherches : la
@@ -181,6 +194,7 @@ ENGINE_LABELS: dict[str, str] = {
     "google scholar": "Google Scholar",
     "semantic scholar": "Semantic Scholar",
     "github": "GitHub",
+    "github_code": "GitHub code",
     "stackoverflow": "Stack Overflow",
     "hackernews": "HN Algolia",
     "gdelt": "GDELT",
@@ -300,6 +314,9 @@ DBLP_PROVIDER = "dblp"
 #: mondiale) n'ont pas de moteur d'instance et sont servies seules.
 STACKEXCHANGE_PROVIDER = "stackoverflow"
 GITHUB_PROVIDER = "github"
+#: Recherche de **code** de GitHub (les fichiers des dépôts) : même API, un
+#: autre chemin, et **aucun** moteur SearXNG de ce nom.
+GITHUB_CODE_PROVIDER = "github_code"
 HACKERNEWS_PROVIDER = "hackernews"
 GDELT_PROVIDER = "gdelt"
 
@@ -319,6 +336,7 @@ API_ENGINE_RELAYS: dict[str, str] = {
     DBLP_PROVIDER: "",
     STACKEXCHANGE_PROVIDER: STACKEXCHANGE_PROVIDER,
     GITHUB_PROVIDER: GITHUB_PROVIDER,
+    GITHUB_CODE_PROVIDER: "",
     HACKERNEWS_PROVIDER: "",
     GDELT_PROVIDER: "",
 }
@@ -970,6 +988,10 @@ class CategorySourceRegistry:
         engine, which is therefore not requested — see
         :func:`without_api_engines`; for ``hal`` and ``dblp`` no such engine
         exists, so there is nothing to replace and no relay.
+
+        ``github_code`` (the **file** search of GitHub) is served the same way,
+        with one extra rule: the API allows 10 requests per minute, so only the
+        **first** keyword set asks it.
         """
         requests: list[dict] = [
             {
@@ -1044,6 +1066,10 @@ class CategorySourceRegistry:
         sources = self.sources().get(query.category, ())
         for name in API_ENGINES:
             if name in sources and serves_language(name, query.language):
+                if name == GITHUB_CODE_PROVIDER and index:
+                    # la recherche de code est limitée à 10 requêtes par minute :
+                    # seul le premier ensemble la demande (créneau à quota)
+                    continue
                 requests.append(
                     {
                         "provider": name,

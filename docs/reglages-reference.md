@@ -4,7 +4,7 @@
 > Ne pas l'éditer à la main : lancer
 > `python scripts/generate_settings_reference.py`.
 
-Empreinte des réglages : `c762ebaadf7d`.
+Empreinte des réglages : `04ced379c102`.
 
 ## Comment une valeur effective est choisie
 
@@ -25,7 +25,7 @@ que par son nom de variable et son état « configuré / absent ».
 |---|---|---|---|
 | results_per_query | 24 | 1 – 100 | Résultats demandés à chaque fournisseur par requête : élargit le vivier soumis à la présélection |
 | max_urls | 8 | 1 – 50 | Pages Web lues : la largeur de la recherche |
-| reserve_urls | 4 | 0 – 20 | Pages de secours tentées pour remplacer celles qui échouent (aucune garantie d'être lues) |
+| reserve_urls | 2 | 0 – 20 | Pages de secours tentées pour remplacer celles qui échouent (aucune garantie d'être lues) |
 | rag_top_k | 15 | 1 – 100 | Passages récupérés par requête dans les documents internes |
 | max_passages | 26 | 1 – 200 | Plafond de passages envoyés à sum_LLM (contexte de synthèse) |
 | max_tokens | 42000 | 1000 – 1000000 | Budget approximatif de tokens du contexte de sum_LLM |
@@ -192,6 +192,7 @@ l'exécution ; la clé n'est jamais recopiée.
 | unpaywall | `UNPAYWALL_EMAIL` | free | Accès libre aux articles (adresse de contact requise) |
 | stackexchange | `STACKEXCHANGE_API_KEY` | free | Questions/réponses techniques |
 | github | `GITHUB_TOKEN` | free | Dépôts et documentation de code |
+| github_code | `GITHUB_TOKEN` | free | Fichiers des dépôts (recherche de code) ; jeton obligatoire |
 | hackernews | `HACKERNEWS_URL` | free | Actualité technique |
 | gdelt | `GDELT_URL` | free | Actualité mondiale |
 | decodo | `DECODO_API_KEY` | paid | SERP Google en-US du créneau payant (premier ensemble) |

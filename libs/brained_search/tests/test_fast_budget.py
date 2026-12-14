@@ -180,6 +180,43 @@ class StageCapsTests(unittest.TestCase):
         self.assertAlmostEqual(second, 3.5)
         self.assertAlmostEqual(third, 1.5)
 
+    def test_the_wave_stops_waiting_once_it_has_enough(self):
+        """Un fournisseur rapide suffit : la vague ne suit pas le plus lent.
+
+        Mesuré : 5,0 s de vague en médiane pour un fournisseur à 4,5 s alors
+        qu'un autre rendait en 3,6 s (4.md §4.47).
+        """
+
+        async def _run():
+            fast = asyncio.sleep(0, result=[{"u": 1}] * 20)
+            slow = asyncio.sleep(5, result=[{"u": 2}] * 20)
+            tasks = {asyncio.create_task(fast), asyncio.create_task(slow)}
+            started = time.monotonic()
+            done, pending = await bs_orch.UnifiedSearchOrchestrator._wait_enough(
+                tasks, 9.5, 16
+            )
+            elapsed = time.monotonic() - started
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            return done, pending, elapsed
+
+        done, pending, elapsed = asyncio.run(_run())
+        self.assertEqual(len(done), 1)
+        self.assertEqual(len(pending), 1)
+        self.assertLess(elapsed, 1.0, "la tâche lente ne doit pas être attendue")
+
+    def test_the_wave_waits_when_it_does_not_have_enough(self):
+        async def _run():
+            small = asyncio.sleep(0, result=[{"u": 1}] * 4)
+            slow = asyncio.sleep(0.2, result=[{"u": 2}] * 20)
+            tasks = {asyncio.create_task(small), asyncio.create_task(slow)}
+            return await bs_orch.UnifiedSearchOrchestrator._wait_enough(tasks, 9.5, 16)
+
+        done, pending = asyncio.run(_run())
+        self.assertEqual(len(done), 2)
+        self.assertFalse(pending)
+
     def test_stage_budget_takes_the_smallest_of_cap_and_remaining_time(self):
         settings = bs_orch.effective_settings(
             _request(), bs_config.PROFILES["fast"], bs_config.BrainedSearchConfig()

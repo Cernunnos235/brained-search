@@ -525,6 +525,7 @@ class BibliographicRoutingTests(unittest.TestCase):
                 "dblp",
                 "stackoverflow",
                 "github",
+                "github_code",
                 "hackernews",
                 "gdelt",
             ),

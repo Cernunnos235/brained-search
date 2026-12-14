@@ -277,7 +277,7 @@ def plugin_agent_tools() -> tuple[LocalTool, ...]:
         # L'accord de l'utilisateur n'est pas un booléen du modèle : il faut le
         # jeton délivré par l'interface (Resources → Plugins). Il est lié à ce
         # plugin, à l'empreinte de ses fichiers et à ces paramètres exacts.
-        plugins_api.consume_test_authorization(
+        grant = plugins_api.consume_test_authorization(
             _root(),
             name,
             str(arguments.get("authorization") or ""),
@@ -292,6 +292,10 @@ def plugin_agent_tools() -> tuple[LocalTool, ...]:
             sets,
             languages,
             services=None,
+            # Le réseau ponctuel vient du jeton humain (la case cochée à
+            # l'émission), jamais d'un argument du modèle : un agent ne peut
+            # pas demander plus de réseau que ce que l'utilisateur a accordé.
+            allow_network=bool(grant.get("allow_network", False)),
         )
         return _text(
             {

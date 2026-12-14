@@ -39,6 +39,7 @@ from .categories import (
     DBLP_PROVIDER,
     GDELT_PROVIDER,
     GENERAL_LAST,
+    GITHUB_CODE_PROVIDER,
     GITHUB_PROVIDER,
     HACKERNEWS_PROVIDER,
     HAL_PROVIDER,
@@ -136,7 +137,7 @@ from .providers.crossref import CrossrefProvider
 from .providers.dblp import DblpProvider
 from .providers.decodo import DecodoProvider
 from .providers.gdelt import GdeltProvider
-from .providers.github import GitHubProvider
+from .providers.github import GitHubCodeProvider, GitHubProvider
 from .providers.hackernews import HackerNewsProvider
 from .providers.hal import HalProvider
 from .providers.keenable import KeenableProvider
@@ -433,6 +434,23 @@ def _format_raw_answer(
     return "\n".join(lines)
 
 
+#: Marge de candidats au-delà des URL à lire : la présélection classe
+#: ``max_urls + reserve_urls`` URL, on veut donc de quoi choisir sans attendre
+#: un fournisseur qui n'ajoute qu'une queue de liste (4.md §4.47). La marge est
+#: large **exprès** : 16 résultats arrêtaient la vague avant le fournisseur à
+#: quota, qui est justement celui qu'on veut voir répondre (Decodo passe après
+#: SearXNG). Avec 12 de marge, `fast` attend 22 candidats pour huit pages lues,
+#: donc tous les fournisseurs ouverts sauf un traînard isolé.
+ENOUGH_CANDIDATE_SLACK = 12
+
+
+def _enough_hits(settings: "EffectiveSettings") -> int:
+    """Nombre de résultats au-delà duquel la vague n'attend plus les traînards."""
+    return max(1, int(settings.max_urls) + int(settings.reserve_urls)) + (
+        ENOUGH_CANDIDATE_SLACK
+    )
+
+
 def _selection_route(asked_llm: bool, used_fallback: bool) -> str:
     """Route de la présélection, telle qu'elle part dans la trace.
 
@@ -722,6 +740,40 @@ class UnifiedSearchOrchestrator:
         if cap is None:
             return left
         return max(0.5, min(left, float(cap)))
+
+    @staticmethod
+    async def _wait_enough(
+        tasks: set, budget: float, enough: int
+    ) -> tuple[set, set]:
+        """Attend les tâches **jusqu'à en avoir assez**, puis rend la main.
+
+        Une vague de fournisseurs rend la main quand tous ont répondu, donc au
+        rythme du plus lent : mesuré sur 37 recherches ``fast``, 5,0 s en
+        médiane de vague pour un fournisseur à 4,5 s et un autre à 3,6 s — les
+        0,9 s de différence ne servaient qu'à recevoir une queue de liste
+        (4.md §4.47). Dès que ``enough`` résultats sont arrivés, les tâches
+        encore en vol sont laissées à l'appelant, qui les annule et nomme
+        l'interruption comme avant : rien n'est perdu des résultats déjà reçus.
+        """
+        pending = set(tasks)
+        done: set = set()
+        deadline = time.monotonic() + budget
+        received = 0
+        while pending:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            finished, pending = await asyncio.wait(
+                pending, timeout=left, return_when=asyncio.FIRST_COMPLETED
+            )
+            done |= finished
+            for task in finished:
+                if task.cancelled() or task.exception() is not None:
+                    continue
+                received += len(task.result() or ())
+            if received >= enough and pending:
+                break
+        return done, pending
 
     @classmethod
     def _stage_clock(
@@ -1422,6 +1474,29 @@ class UnifiedSearchOrchestrator:
             cache_ttl_s=self.config.search_cache_ttl_s,
         )
 
+    def github_code_provider(self, opts: SearchOptions) -> Optional[GitHubCodeProvider]:
+        """Recherche de **code** GitHub (fichiers), ou ``None``.
+
+        L'API refuse les appels sans jeton (``401 Requires authentication``) :
+        le fournisseur n'existe donc que si ``GITHUB_TOKEN`` est configuré,
+        comme les fournisseurs à clé. Il réutilise le jeton, le délai et les
+        reprises de la recherche de dépôts ; limité à 10 requêtes par minute, il
+        n'est interrogé que pour le premier ensemble (``categories.dispatch``).
+        Aucun moteur SearXNG ne porte ce nom : un échec est nommé tel quel.
+        """
+        if not self.config.github_enabled:
+            return None
+        token = (self.config.github_token or "").strip()
+        if not token:
+            return None
+        return GitHubCodeProvider(
+            base_url=self.config.github_url,
+            token=token,
+            timeout_s=self.config.github_timeout_s,
+            max_retries=self.config.github_max_retries,
+            cache_ttl_s=self.config.search_cache_ttl_s,
+        )
+
     def hackernews_provider(self, opts: SearchOptions) -> Optional[HackerNewsProvider]:
         """API HN Algolia de la requête, ou ``None`` (§4.39).
 
@@ -1472,6 +1547,7 @@ class UnifiedSearchOrchestrator:
             DBLP_PROVIDER: self.dblp_provider(opts),
             STACKEXCHANGE_PROVIDER: self.stackexchange_provider(opts),
             GITHUB_PROVIDER: self.github_provider(opts),
+            GITHUB_CODE_PROVIDER: self.github_code_provider(opts),
             HACKERNEWS_PROVIDER: self.hackernews_provider(opts),
             GDELT_PROVIDER: self.gdelt_provider(opts),
         }
@@ -2593,7 +2669,9 @@ class UnifiedSearchOrchestrator:
             budget = max(0.5, search_left())
             tasks = {asyncio.create_task(coro): provider for provider, coro in calls}
             try:
-                done, pending = await asyncio.wait(set(tasks), timeout=budget)
+                done, pending = await self._wait_enough(
+                    set(tasks), budget, _enough_hits(settings)
+                )
             except asyncio.CancelledError:
                 # deadline de la recherche : aucun appel de fournisseur ne doit
                 # rester en vol sans être attendu (tâches orphelines)
@@ -2945,8 +3023,13 @@ class UnifiedSearchOrchestrator:
             targets = [base_provider]
             # une API bibliographique sert **toutes** les requêtes de la
             # recherche : elle ne consomme aucun créneau, et sa liste de sources
-            # est déjà celle de la catégorie demandée
-            targets.extend(api_providers_used.values())
+            # est déjà celle de la catégorie demandée — sauf la recherche de
+            # code (10 requêtes par minute), qui ne sert que la première
+            targets.extend(
+                provider
+                for name, provider in api_providers_used.items()
+                if index == 0 or name != GITHUB_CODE_PROVIDER
+            )
             # AnySearch sert **toutes** les requêtes (quota gratuit illimité),
             # sans créneau : son domaine est celui du tag calculé plus haut
             if anysearch is not None:

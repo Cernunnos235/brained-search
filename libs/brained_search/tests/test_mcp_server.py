@@ -187,7 +187,9 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
                 "fast_search",
                 "get_source",
                 "scrape_urls",
+                "list_repo_files",
                 "settings",
+                "effective_config",
                 # les trois outils mémoire font partie de la surface de base
                 # (Mémoire/12.md, étape 5) : la mémoire de recherche est
                 # interne, les faits personnels refusés sans consentement
@@ -210,7 +212,9 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
                 "list_collections",
                 "get_source",
                 "scrape_urls",
+                "list_repo_files",
                 "settings",
+                "effective_config",
                 "memory_recall",
                 "memory_save_fact",
                 "memory_forget",
@@ -222,12 +226,13 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("rag_search", await self._tool_names(server))
 
     async def test_read_only_tools_declare_read_only_annotations(self):
-        """``settings`` et ``list_collections`` seules lisent sans effet : sans
-        annotation, un client MCP applique ``destructiveHint: true``."""
+        """``settings``, ``effective_config`` et ``list_collections`` seules
+        lisent sans effet : sans annotation, un client MCP applique
+        ``destructiveHint: true``."""
         server = create_server(_FakeOrchestrator(_RecordingBackend()))
         tools = {tool.name: tool for tool in await server.list_tools()}
 
-        for name in ("list_collections", "settings"):
+        for name in ("list_collections", "settings", "effective_config"):
             annotations = tools[name].annotations
             self.assertIsNotNone(annotations, f"{name} sans annotation MCP")
             self.assertTrue(annotations.readOnlyHint, name)
@@ -310,9 +315,7 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         server = create_server(_FakeOrchestrator())
         tools = {tool.name: tool for tool in await server.list_tools()}
         for name in ("brained_search", "deep_brained_search", "fast_search"):
-            self.assertNotIn(
-                "deadline_s", tools[name].inputSchema["properties"], name
-            )
+            self.assertNotIn("deadline_s", tools[name].inputSchema["properties"], name)
 
     async def test_fast_search_deadline_cannot_be_changed_by_the_caller(self):
         """Un `deadline_s` glissé dans l'appel est ignoré, pas honoré."""
@@ -701,7 +704,8 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         chaque paramètre documenté reste accepté par l'outil concerné. Le
         plafond laisse la place au guide des catégories usuelles (général, IT,
         legal, cybersecurity, AI, coding, academic, social media) demandé dans
-        chaque outil, et continue de borner le reste."""
+        chaque outil — « GitHub code » y ajoute une source dans trois
+        catégories —, et continue de borner le reste."""
         server = create_server(_FakeOrchestrator())
         tools = {tool.name: tool for tool in await server.list_tools()}
         brained = tools["brained_search"].inputSchema["properties"]
@@ -715,7 +719,7 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
             description = tools[name].description or ""
             properties = tools[name].inputSchema["properties"]
             self.assertIn("keyword_sets", description, name)
-            self.assertLess(len(description), 3300, name)
+            self.assertLess(len(description), 3350, name)
             # le guide des catégories usuelles est bien dans chaque outil
             for category in (
                 "general",
@@ -1033,6 +1037,54 @@ class ScrapeUrlsToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [tool.name for tool in await server.list_tools()], ["scrape_urls"]
         )
+
+
+class ListRepoFilesToolTests(unittest.IsolatedAsyncioTestCase):
+    """``list_repo_files`` : branchement MCP seulement.
+
+    La logique (URL, appels, filtre, plafond, erreurs) est testée sans réseau
+    dans ``test_repo_files.py`` ; ici : la sélection de l'outil et les réglages
+    d'instance qu'il transmet.
+    """
+
+    async def test_tool_can_be_selected_alone(self):
+        server = create_server(_FakeOrchestrator(), tools={"list_repo_files"})
+        tools = {tool.name: tool for tool in await server.list_tools()}
+
+        self.assertEqual(list(tools), ["list_repo_files"])
+        self.assertEqual(
+            sorted(tools["list_repo_files"].inputSchema["properties"]),
+            ["max_files", "pattern", "ref", "repo"],
+        )
+
+    async def test_instance_token_and_timeout_are_forwarded(self):
+        orchestrator = _FakeOrchestrator()
+        orchestrator.config.github_token = "secret-token"
+        orchestrator.config.github_timeout_s = 7.5
+        server = create_server(orchestrator)
+        calls = []
+
+        async def fake(repo, pattern="", ref="", max_files=200, **kwargs):
+            calls.append((repo, pattern, ref, max_files, kwargs))
+            return {
+                "repo": repo,
+                "ref": ref,
+                "files": [],
+                "total": 0,
+                "returned": 0,
+                "truncated": False,
+                "error": "",
+            }
+
+        with unittest.mock.patch.object(bs_mcp, "fetch_repo_files", fake):
+            blocks = await server.call_tool(
+                "list_repo_files", {"repo": "octo/hello", "pattern": "*.py"}
+            )
+
+        self.assertEqual(json.loads(blocks[0].text)["error"], "")
+        self.assertEqual(calls[0][:2], ("octo/hello", "*.py"))
+        self.assertEqual(calls[0][4], {"token": "secret-token", "timeout_s": 7.5})
+        self.assertNotIn("secret-token", blocks[0].text)
 
 
 def _asgi_request(app, method, path, headers=None, body=b"", query_string=b""):

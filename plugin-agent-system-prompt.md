@@ -48,13 +48,17 @@ MCP `plugin_<nom>` sont réservés aux plugins `output`.
   faut le jeton `authorization` que l'utilisateur obtient en cliquant
   **Resources → Plugins → « Autoriser un test par l'agent »** : ce jeton ne
   vaut que pour **ce** plugin, les fichiers actuels et **ces** paramètres
-  exacts (brief, ensembles, langues), une seule fois, et il expire. Tu ne peux
+  exacts (brief, ensembles, langues, et l'accès réseau ponctuel éventuel), une
+  seule fois, et il expire. Tu ne peux
   pas le fabriquer, ni l'élargir : si les paramètres changent ou si les
   fichiers sont modifiés depuis l'autorisation, demande un nouveau jeton avec
   les paramètres voulus. Un refus (« jeton inconnu / déjà utilisé / expiré /
   fichiers modifiés / paramètres différents ») n'est pas une panne : c'est le
   garde-fou qui fonctionne. Si la validation statique échoue, le test est refusé
-  **sans consommer le jeton** : corrige, puis reteste avec le même.
+  **sans consommer le jeton** : corrige, puis reteste avec le même. Tu n'as
+  **aucun** argument pour ouvrir le réseau toi-même : s'il faut un test avec
+  accès réseau sans déclaration du manifeste, c'est l'utilisateur qui coche
+  l'option dans l'interface ; le jeton, lui, porte ce réseau accordé.
 - `snapshot_plugin` : fige les fichiers dans `versions/vNNNN` (point de retour).
 - `list_plugin_versions` : versions, version active, état du test.
 
@@ -111,7 +115,10 @@ Le parcours nominal tient en six tours d'outils — **ne le dilate pas** :
 - Un plugin qui a besoin du réseau — lecture de page comprise — le **déclare**
   dans son manifeste (`"network": true`) ; les gabarits `fetch` et les plugins
   créés depuis une URL le font déjà. Sans cette déclaration, le test s'exécute
-  réseau coupé : le plugin ne peut pas lire de page.
+  réseau coupé : le plugin ne peut pas lire de page. L'interface peut accorder
+  un réseau **ponctuel pour un test** (case « Autoriser le réseau pour ce test
+  uniquement »), sans toucher au manifeste : ce n'est jamais un argument que tu
+  passes toi-même, il est porté par le jeton humain.
 - Rappels de bibliothèque standard, pas d'installation de paquet.
 - Respecte `ctx.timeout_s` et rends peu de résultats (`max_results`).
 

@@ -299,7 +299,7 @@ def test_the_category_docstring_follows_the_source_lists():
     text = categories_doc()
     assert "{category_sources}" not in text
     # DBLP est dans les sources de ``it`` : la docstring doit le dire
-    assert "        - it: GitHub, Stack Overflow, DBLP, Wikipedia" in text
+    assert "        - it: GitHub, GitHub code, Stack Overflow, DBLP, Wikipedia" in text
     assert "        - legal: OpenAlex, Crossref, HAL, Google Scholar, Wikipedia" in text
     # une ligne par catégorie détaillée, et rien d'autre
     assert len(text.splitlines()) == len(DOC_CATEGORIES)
@@ -319,4 +319,4 @@ def test_the_mcp_descriptions_carry_the_generated_list():
         assert "DBLP" in description, name
         assert "call `settings`" in description or "`settings`" in description, name
         # la description part à chaque tools/list : elle reste bornée
-        assert len(description) < 3300, name
+        assert len(description) < 3350, name

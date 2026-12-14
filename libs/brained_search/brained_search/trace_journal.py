@@ -71,6 +71,32 @@ def _errors(result: Any) -> list[dict[str, str]]:
     return out
 
 
+def _memory_meta(trace: Any) -> dict[str, Any]:
+    """Métadonnées de mémoire : **des compteurs, jamais des URL ni du texte**.
+
+    ``trace.memory`` garde ce que la mémoire a apporté (``urls_from_memory``
+    est une liste d'URL) et son écriture après réponse (``wrote.origin`` est
+    du texte). Rien de tout cela n'a sa place dans le journal : seuls les
+    compteurs, durées et statuts y entrent — une URL de souvenir est un
+    contenu, pas une métrique.
+    """
+    memory = dict(getattr(trace, "memory", None) or {}) if trace is not None else {}
+    raw_wrote = memory.get("wrote")
+    wrote: dict[str, Any] = raw_wrote if isinstance(raw_wrote, dict) else {}
+    return {
+        "enabled": bool(memory.get("enabled")),
+        "recall_ms": memory.get("recall_ms"),
+        "hits": memory.get("hits"),
+        "urls_from_memory": len(memory.get("urls_from_memory") or []),
+        "impasses_skipped": memory.get("impasses_skipped"),
+        "wrote": {
+            key: wrote.get(key)
+            for key in ("enabled", "submitted", "entries", "urls_ok", "urls_failed")
+            if key in wrote
+        },
+    }
+
+
 def _selection(trace: Any) -> dict[str, Any]:
     """Route de la présélection et délai qui lui a été accordé.
 
@@ -147,6 +173,7 @@ def build_record(
         "stages": dict(getattr(trace, "stages", None) or {})
         if trace is not None
         else {},
+        "memory": _memory_meta(trace),
         "providers": list(getattr(trace, "providers", None) or [])
         if trace is not None
         else [],
@@ -294,6 +321,19 @@ class TraceJournal:
             + (item.get("counts") or {}).get("urls_selected", 0)
             for item in records
         ]
+        # mémoire : les métriques safe, agrégées sur la fenêtre. Les anciennes
+        # lignes (avant le champ ``memory``) sont ignorées, pas comptées comme
+        # zéro — la mémoire désactivée et l'absence de données ne sont pas la
+        # même chose.
+        memory_recall_ms: list[float] = []
+        for item in records:
+            recall = (item.get("memory") or {}).get("recall_ms")
+            if recall is not None:
+                memory_recall_ms.append(float(recall))
+        memory_urls_total = sum(
+            int((item.get("memory") or {}).get("urls_from_memory") or 0)
+            for item in records
+        )
         failed = sum(
             (item.get("counts") or {}).get("pages_failed", 0) for item in records
         )
@@ -333,6 +373,17 @@ class TraceJournal:
             "selection_routes": routes,
             "rejected_reasons": reasons,
             "second_passes": sum(1 for item in records if item.get("second_pass")),
+            "memory": {
+                "with_memory": sum(
+                    1 for item in records if (item.get("memory") or {}).get("enabled")
+                ),
+                "recall_ms_median": (
+                    round(_percentile(memory_recall_ms, 50), 2)
+                    if memory_recall_ms
+                    else None
+                ),
+                "urls_from_memory_total": memory_urls_total,
+            },
             "journal": str(self.path),
         }
 

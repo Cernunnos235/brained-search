@@ -38,6 +38,7 @@ import os
 import shutil
 import tempfile
 import time
+from typing import Any
 
 import gradio as gr
 from brained_search import SearchRequest
@@ -91,10 +92,7 @@ from ktem.sel_llm_presets import (
     settings_of,
 )
 from ktem.utils import plugins as plugins_api
-from ktem.utils.plugin_results import (
-    external_results_html,
-    plugin_results_html,
-)
+from ktem.utils.plugin_results import external_results_html, plugin_results_html
 from theflow.settings import settings as flowsettings
 
 logger = logging.getLogger(__name__)
@@ -1492,6 +1490,9 @@ class BrainedSearchPage(BasePage):
                 with gr.Row():
                     self.btn_feedback_good = gr.Button("👍 Utile", size="sm")
                     self.btn_feedback_bad = gr.Button("👎 Pas utile", size="sm")
+                    self.btn_add_to_benchmark = gr.Button(
+                        "➕ Ajouter au banc", variant="secondary", size="sm"
+                    )
                     self.feedback_comment = gr.Textbox(
                         label="Commentaire (facultatif)",
                         placeholder="ce qui manquait, ce qui était hors sujet…",
@@ -2167,8 +2168,7 @@ class BrainedSearchPage(BasePage):
             return f"❌ {exc}"
         except Exception as exc:  # noqa: BLE001 - message affiché dans l'UI
             return (
-                "❌ Réglages des plugins non appliqués : "
-                f"{type(exc).__name__}: {exc}"
+                "❌ Réglages des plugins non appliqués : " f"{type(exc).__name__}: {exc}"
             )
 
         message = (
@@ -2483,13 +2483,19 @@ class BrainedSearchPage(BasePage):
         )
         self.btn_feedback_good.click(
             self._feedback_good,
-            inputs=[self.last_search_id, self.feedback_comment],
+            inputs=[self.last_search_id, self.feedback_comment, self.profile],
             outputs=[self.feedback_status],
             show_progress="hidden",
         )
         self.btn_feedback_bad.click(
             self._feedback_bad,
-            inputs=[self.last_search_id, self.feedback_comment],
+            inputs=[self.last_search_id, self.feedback_comment, self.profile],
+            outputs=[self.feedback_status],
+            show_progress="hidden",
+        )
+        self.btn_add_to_benchmark.click(
+            self._add_to_benchmark,
+            inputs=[self.last_search_id, self.brief, self.profile, self.sources],
             outputs=[self.feedback_status],
             show_progress="hidden",
         )
@@ -2677,7 +2683,7 @@ class BrainedSearchPage(BasePage):
             wrote = memory.get("wrote") or {}
             if wrote.get("entries"):
                 lines.append(
-                    f"- stored: {wrote['entries']} entrie(s), "
+                    f"- stored: {wrote['entries']} entries, "
                     f"{wrote.get('urls_ok', 0)} URL(s) read, "
                     f"{wrote.get('urls_failed', 0)} dead end(s)"
                 )
@@ -2700,7 +2706,9 @@ class BrainedSearchPage(BasePage):
             if reasons:
                 lines.append(
                     "- rejected: "
-                    + ", ".join(f"{count}×{reason}" for reason, count in reasons.items())
+                    + ", ".join(
+                        f"{count}×{reason}" for reason, count in reasons.items()
+                    )
                 )
         lines += ["", "**Stages**", ""]
         lines += [
@@ -2891,12 +2899,15 @@ class BrainedSearchPage(BasePage):
             return (gr.update(), gr.update(), gr.update(), gr.update(), "")
         return (*self._plan_outputs(plan), f"**Plan (sel_LLM)** — {plan.summary()}")
 
-    def _record_feedback(self, verdict, search_id, comment="") -> str:
+    def _record_feedback(self, verdict, search_id, comment="", profile="") -> str:
         """Enregistre l'avis 👍/👎 de l'utilisateur sur la dernière recherche.
 
         C'est un geste **humain** : l'agent d'optimisation lit ces avis mais ne
         peut pas les écrire (sinon il s'attribuerait un 👍). L'avis est rattaché
-        au ``search_id``, donc à la ligne de journal correspondante.
+        au ``search_id``, donc à la ligne de journal correspondante. Le profil
+        effectif de la recherche (``self.profile``) est transmis normalisé (un
+        nom d'outil ``brained_search`` devient ``balanced``) : il permet de
+        croiser la pertinence avec le réglage qui l'a servie.
         """
         target = str(search_id or "").strip()
         if not target:
@@ -2905,7 +2916,10 @@ class BrainedSearchPage(BasePage):
             )
         try:
             entry = optimizer_kit.record_search_feedback(
-                target, verdict, comment=comment
+                target,
+                verdict,
+                comment=comment,
+                profile=resolve_profile(str(profile or "")),
             )
         except Exception as exc:  # noqa: BLE001 - l'interface affiche, elle ne lève pas
             return f"❌ Avis non enregistré : {type(exc).__name__}: {exc}"
@@ -2915,11 +2929,48 @@ class BrainedSearchPage(BasePage):
             "Il est lu par l'agent d'optimisation, jamais écrit par lui."
         )
 
-    def _feedback_good(self, search_id, comment) -> str:
-        return self._record_feedback("good", search_id, comment)
+    def _feedback_good(self, search_id, comment, profile="") -> str:
+        return self._record_feedback("good", search_id, comment, profile)
 
-    def _feedback_bad(self, search_id, comment) -> str:
-        return self._record_feedback("bad", search_id, comment)
+    def _feedback_bad(self, search_id, comment, profile="") -> str:
+        return self._record_feedback("bad", search_id, comment, profile)
+
+    def _add_to_benchmark(self, search_id, brief, profile="", sources=None) -> str:
+        """Ajoute la dernière recherche au banc d'essai (« ➕ Ajouter au banc »).
+
+        Le brief réellement posé rejoint les cas de référence : une question
+        qui vaut la peine d'être notée vaut la peine d'être mesurée. Le profil
+        et les sources sont normalisés comme ``benchmark._clean_case`` les
+        attend ; un brief inutilisable rend un message, sans jamais casser
+        l'interface.
+        """
+        target = str(search_id or "").strip()
+        if not target:
+            return "Lancez d'abord une recherche : c'est elle que l'on met au banc."
+        text = " ".join(str(brief or "").split())
+        if len(text) < 10:
+            return (
+                "Le brief est trop court (10 caractères au moins) : impossible "
+                "de le mettre au banc tel quel."
+            )
+        sources_raw = ",".join(str(item).strip() for item in (sources or [])).lower()
+        sources_raw = ",".join(part for part in sources_raw.split(",") if part)
+        case: dict[str, Any] = {
+            "brief": text,
+            "category": "utilisateur",
+            "profile": resolve_profile(str(profile or "")),
+        }
+        if sources_raw in ("rag", "web", "rag,web"):
+            case["sources"] = sources_raw
+        try:
+            outcome = optimizer_kit.add_benchmark_case(case)
+        except Exception as exc:  # noqa: BLE001 - l'interface affiche, elle ne lève pas
+            return f"❌ Ajout au banc échoué : {type(exc).__name__}: {exc}"
+        case_id = (outcome.get("case") or {}).get("id") or "?"
+        return (
+            f"➖ **{case_id}** ajouté au banc d'essai. Il rejoindra la prochaine "
+            "exécution (`run_benchmark`)."
+        )
 
     async def _run(
         self,
@@ -3305,11 +3356,7 @@ class BrainedSearchPage(BasePage):
                 (
                     "RAG"
                     if p.kind == "rag"
-                    else (
-                        "Web (memory)"
-                        if (p.metadata or {}).get("memory")
-                        else "Web"
-                    )
+                    else ("Web (memory)" if (p.metadata or {}).get("memory") else "Web")
                 ),
                 p.source,
                 p.page_label or "",

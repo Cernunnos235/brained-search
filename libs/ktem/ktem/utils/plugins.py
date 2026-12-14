@@ -66,6 +66,7 @@ import html
 import json
 import re
 import secrets
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -521,6 +522,7 @@ def test_plugin(
     keyword_sets: Iterable[Iterable[str]],
     languages: Iterable[str],
     services: Any = None,
+    allow_network: bool = False,
 ):
     """Exécute le plugin une fois, **désactivé compris**, sans l'activer.
 
@@ -529,11 +531,13 @@ def test_plugin(
     ``isolate=True`` parce qu'un essai exécute du code fraîchement écrit —
     il tourne dans un sous-processus à l'environnement vidé, au réseau coupé
     sauf déclaration du manifeste, tué à l'expiration du délai
-    (:mod:`brained_search.search_plugins.sandbox`). Les ``services`` de
-    l'application ne traversent donc pas : le bac à sable reconstruit les
-    services par défaut (``fetch_url`` gardé, sans clé). Le code du plugin est
-    **importé et exécuté** : c'est ce qui distingue un test d'une validation
-    (:func:`validate_plugin_folder`).
+    (:mod:`brained_search.search_plugins.sandbox`). ``allow_network`` ouvre le
+    réseau **pour ce test seulement** quand le manifeste ne le déclare pas
+    (accord humain ponctuel ; le ``manifest.json`` n'est pas modifié). Les
+    ``services`` de l'application ne traversent donc pas : le bac à sable
+    reconstruit les services par défaut (``fetch_url`` gardé, sans clé). Le
+    code du plugin est **importé et exécuté** : c'est ce qui distingue un test
+    d'une validation (:func:`validate_plugin_folder`).
 
     Le verdict est enregistré (:func:`record_plugin_test`) avec l'empreinte des
     fichiers testés, ce qui permet ensuite de signaler « modifié depuis le
@@ -548,6 +552,7 @@ def test_plugin(
         services=services,
         include_disabled=True,
         isolate=True,
+        allow_network=bool(allow_network),
     )
     if isinstance(report, dict):
         record_plugin_test(root, name, report)
@@ -582,18 +587,24 @@ def _write_authorizations(data: dict[str, Any]) -> None:
 
 
 def _test_scope(
-    brief: Any, keyword_sets: Iterable[Iterable[str]], languages: Iterable[str]
+    brief: Any,
+    keyword_sets: Iterable[Iterable[str]],
+    languages: Iterable[str],
+    allow_network: bool = False,
 ) -> str:
-    """Empreinte des paramètres du test (brief, ensembles, langues).
+    """Empreinte des paramètres du test (brief, ensembles, langues, réseau).
 
     L'autorisation porte sur **ce** test, pas sur « un test » : un jeton obtenu
-    pour un brief ne permet pas d'en exécuter un autre.
+    pour un brief ne permet pas d'en exécuter un autre. Le réseau ponctuel fait
+    partie de l'empreinte : l'agent ne peut pas demander plus de réseau que ce
+    que l'utilisateur a accordé dans le jeton.
     """
     payload = json.dumps(
         {
             "brief": str(brief or ""),
             "sets": [[str(term) for term in terms] for terms in keyword_sets],
             "langs": [str(code) for code in languages],
+            "allow_network": bool(allow_network),
         },
         sort_keys=True,
         ensure_ascii=False,
@@ -607,6 +618,7 @@ def issue_test_authorization(
     brief: str,
     keyword_sets: Iterable[Iterable[str]],
     languages: Iterable[str],
+    allow_network: bool = False,
 ) -> dict[str, Any]:
     """Délivre un jeton de test à usage unique — **geste de l'interface**.
 
@@ -615,6 +627,10 @@ def issue_test_authorization(
     bout de :data:`AUTHORIZATION_TTL_S` secondes et ne sert qu'une fois. Aucun
     modèle ne peut le produire : il est tiré ici, avec :mod:`secrets`, et seul
     le fichier d'autorisations le connaît.
+
+    ``allow_network`` grave l'accord réseau **ponctuel** dans le jeton (et dans
+    son empreinte ``scope``) : un jeton émis ``False`` ne peut jamais servir à
+    un test avec réseau, quelle que soit la demande de l'agent.
     """
     sets = [[str(term) for term in terms] for terms in keyword_sets]
     langs = [str(code) for code in languages]
@@ -631,10 +647,11 @@ def issue_test_authorization(
         "root": str(plugins_root(root)),
         "name": str(name),
         "fingerprint": fingerprint,
-        "scope": _test_scope(brief, sets, langs),
+        "scope": _test_scope(brief, sets, langs, allow_network=bool(allow_network)),
         "brief": bounded_text(brief, 200),
         "keyword_sets": len(sets),
         "languages": langs,
+        "allow_network": bool(allow_network),
         "created_at": now.isoformat(timespec="seconds"),
         "expires_at": datetime.fromtimestamp(expires, timezone.utc).isoformat(
             timespec="seconds"
@@ -680,6 +697,11 @@ def consume_test_authorization(
     racine, obtenu pour d'autres paramètres ou pour un code depuis modifié est
     refusé : l'accord de l'utilisateur porte sur un test précis, pas sur
     « exécuter ce plugin » en général.
+
+    Le réseau ponctuel fait partie des paramètres liés : ``allow_network`` vaut
+    exactement ce que l'utilisateur a accordé dans le jeton (``False`` pour un
+    jeton ancien). Un agent ne peut donc pas obtenir plus de réseau que la case
+    cochée lors de l'émission.
     """
     wanted = str(token or "").strip()
     if not wanted:
@@ -721,15 +743,119 @@ def consume_test_authorization(
         )
     sets = [[str(term) for term in terms] for terms in keyword_sets]
     langs = [str(code) for code in languages]
-    if _test_scope(brief, sets, langs) != str(record.get("scope") or ""):
+    # Le réseau ponctuel fait partie des paramètres liés : on le relit depuis
+    # le jeton (``False`` pour un jeton ancien), on ne le laisse jamais choisir
+    # à l'appelant.
+    allowed_network = bool(record.get("allow_network", False))
+    if _test_scope(brief, sets, langs, allow_network=allowed_network) != str(
+        record.get("scope") or ""
+    ):
         raise ValueError(
             "Test refusé : les paramètres diffèrent de ceux autorisés (brief, "
-            "ensembles de mots-clés ou langues)."
+            "ensembles de mots-clés, langues ou réseau)."
         )
     record["used_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     data[wanted] = record
     _write_authorizations(data)
     return record
+
+
+def authorize_and_test_plugin(
+    root: str | Path,
+    name: str,
+    brief: str,
+    keyword_sets: Iterable[Iterable[str]],
+    languages: Iterable[str],
+    *,
+    allow_network: bool = False,
+) -> dict[str, Any]:
+    """Autorise **et** exécute un test en un clic, dans le bac à sable isolé.
+
+    C'est le pendant « en un geste » du jeton copié-collé (:func:`issue_test_
+    authorization` + :func:`consume_test_authorization`) : l'accord humain reste
+    **strictement hors de la conversation** — un clic de l'interface émet le
+    jeton puis le consomme immédiatement, donc aucun jeton ne reste traînard ni
+    réutilisable, et la trace d'audit enregistre le test autorisé par l'humain.
+    Le test lui-même tourne **toujours** dans le sous-processus isolé
+    (``services=None``) : rien de l'application, aucune clé, ne le traverse.
+
+    ``allow_network`` ouvre le réseau pour **ce test uniquement** (le
+    ``manifest.json`` n'est pas modifié) ; il est gravé dans le jeton émis puis
+    immédiatement consommé, exactement comme dans le flux copié-collé.
+
+    Retourne un dictionnaire structuré (sans secret, sans jeton réutilisable) :
+    ``{ok, plugin, authorization_used, allow_network, result, test_state,
+    duration_ms, error}``. Une validation en échec avant exécution ne consume
+    pas le jeton et laisse le plugin **désactivé**, l'allowlist inchangée.
+    """
+    sets = [[str(term) for term in terms] for terms in keyword_sets]
+    langs = [str(code) for code in languages]
+    brief_text = str(brief or "")
+    allowed_network = bool(allow_network)
+    started = time.monotonic()
+
+    def _fail(error: str, **extra: Any) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "ok": False,
+            "plugin": str(name or ""),
+            "authorization_used": False,
+            "allow_network": allowed_network,
+            "result": None,
+            "test_state": plugin_test_state(root, name),
+            "duration_ms": round((time.monotonic() - started) * 1000.0, 1),
+            "error": error,
+        }
+        result.update(extra)
+        return result
+
+    # L'émission échoue proprement (plugin introuvable, etc.) sans rien exécuter.
+    try:
+        granted = issue_test_authorization(
+            root, name, brief_text, sets, langs, allow_network=allowed_network
+        )
+    except Exception as exc:  # noqa: BLE001 - l'UI affiche, elle ne lève pas
+        return _fail(f"autorisation refusée : {type(exc).__name__}: {exc}")
+
+    token = str(granted.get("token") or "")
+    # Validation implicite avant de consommer le jeton : un plugin dont le
+    # manifeste ou la syntaxe ne tient pas n'a pas besoin d'être exécuté, et un
+    # test refusé ne doit pas brûler l'autorisation.
+    validation = validate_plugin_folder(root, name)
+    if not validation.get("ok"):
+        return _fail(
+            "validation statique en échec : aucun test exécuté",
+            validation=validation,
+            hint=(
+                "Le jeton n'a pas été consommé ; il reste valable jusqu'à "
+                "son expiration."
+            ),
+        )
+
+    try:
+        consume_test_authorization(root, name, token, brief_text, sets, langs)
+    except Exception as exc:  # noqa: BLE001
+        return _fail(f"autorisation refusée : {type(exc).__name__}: {exc}")
+
+    # Le jeton est consommé : le test est enregistré par ``test_plugin``.
+    report = test_plugin(
+        root,
+        name,
+        brief_text,
+        sets,
+        langs,
+        services=None,
+        allow_network=allowed_network,
+    )
+    return {
+        "ok": bool(report.get("ok")) if isinstance(report, dict) else False,
+        "plugin": report.get("name") if isinstance(report, dict) else str(name),
+        "authorization_used": True,
+        "allow_network": allowed_network,
+        "result": report if isinstance(report, dict) else None,
+        "test_state": plugin_test_state(root, name),
+        "duration_ms": round((time.monotonic() - started) * 1000.0, 1),
+        "error": "",
+    }
 
 
 # ---------------------------------------------------------------------------

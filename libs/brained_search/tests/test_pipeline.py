@@ -224,16 +224,23 @@ class PresetAndToggleTests(unittest.TestCase):
         self.assertEqual(settings.max_tokens, 42_000)
 
     def test_reading_target_and_reserve_follow_the_profile(self):
-        """Pages lues et réserve par profil : le modèle classe k × 1,5 URL."""
-        expected = {"fast": (8, 4), "balanced": (8, 4), "extended": (10, 6)}
+        """Pages lues et réserve par profil (4.md §4.47).
+
+        ``balanced`` et ``extended`` gardent une réserve d'une page et demie les
+        pages lues ; ``fast`` s'en tient à deux pages de secours : la
+        présélection demande ``max_urls + reserve_urls`` URL au modèle, et
+        raccourcir cette liste est le seul levier qui réduise vraiment son
+        délai.
+        """
+        expected = {"fast": (8, 2), "balanced": (8, 4), "extended": (10, 6)}
         for profile, (read, reserve) in expected.items():
             settings = bs_orch.effective_settings(
                 _request(), bs_config.PROFILES[profile], bs_config.BrainedSearchConfig()
             )
             self.assertEqual(settings.max_urls, read, f"profil {profile}")
             self.assertEqual(settings.reserve_urls, reserve, f"profil {profile}")
-            # la sélection en demande une fois et demie les pages lues : de
-            # quoi remplacer une page refusée sans relancer sel_LLM
+        for profile in ("balanced", "extended"):
+            read, reserve = expected[profile]
             self.assertGreaterEqual(
                 read + reserve,
                 int(read * 1.5),
@@ -1439,7 +1446,11 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
             search_provider=_ManyProvider(), llm1=lambda p: '{"answer": "ok"}'
         )
         orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
-        request = _request(max_urls=4, use_llm2=False)
+        # profil explicite : sans lui, la requête tombe sur ``balanced`` et le
+        # compte de réserve attendu ne serait plus celui de ``fast``
+        request = _request(max_urls=4, use_llm2=False).model_copy(
+            update={"profile": "fast"}
+        )
         failing = set(urls[:2])
 
         async def fake_scrape(targets, **kwargs):
@@ -1497,6 +1508,9 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
             search_provider=_ManyProvider(), llm1=lambda p: '{"answer": "ok"}'
         )
         orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
+        # ``balanced`` : sa réserve de 4 pages part en deux vagues de 2. ``fast``
+        # n'en a plus que 2 (4.md §4.47) et l'épuise donc d'un coup — c'est
+        # vérifié juste après.
         request = _request(max_urls=2, use_llm2=False)
         waves: list[list[str]] = []
 
@@ -1516,13 +1530,55 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         # la réserve entière y passe, personne n'ayant réussi
         self.assertEqual(
             sum(len(w) for w in reserve_waves),
-            bs_config.PROFILES["fast"]["reserve_urls"],
+            bs_config.PROFILES["balanced"]["reserve_urls"],
             waves,
         )
         self.assertEqual(result.passages, [])
         self.assertTrue(
             any("HTTP 500" in e.error for e in result.partial_errors),
             result.partial_errors,
+        )
+
+    async def test_fast_reserve_is_spent_in_one_wave(self):
+        """``fast`` n'a que deux pages de secours : une seule vague suffit.
+
+        C'est le prix de la présélection plus courte (4.md §4.47) : un refus
+        isolé est remplacé, trois refus laissent des places vides.
+        """
+        urls = [f"https://site{i}.example/page" for i in range(1, 12)]
+
+        class _ManyProvider:
+            name = "fake"
+
+            async def search(self, query, *, max_results=20, **kwargs):
+                return [
+                    SearchHit(title=f"T{i}", url=url, snippet="rag", engine="bing")
+                    for i, url in enumerate(urls)
+                ]
+
+        config = bs_config.BrainedSearchConfig(
+            search_provider=_ManyProvider(), llm1=lambda p: '{"answer": "ok"}'
+        )
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
+        request = _request(max_urls=4, use_llm2=False).model_copy(
+            update={"profile": "fast"}
+        )
+        waves: list[list[str]] = []
+
+        async def fake_scrape(targets, **kwargs):
+            waves.append(list(targets))
+            return [], [{"url": url, "error": "HTTP 500"} for url in targets]
+
+        with mock.patch.object(bs_orch, "scrape_urls", fake_scrape):
+            await orchestrator.research(request)
+
+        reserve = set(urls[4:])
+        reserve_waves = [w for w in waves if reserve & set(w)]
+        self.assertEqual(len(reserve_waves), 1, waves)
+        self.assertEqual(
+            len(reserve_waves[0]),
+            bs_config.PROFILES["fast"]["reserve_urls"],
+            waves,
         )
 
     async def test_reserve_is_not_scraped_when_nothing_fails(self):

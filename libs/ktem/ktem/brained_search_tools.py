@@ -54,7 +54,17 @@ class ChatToolbox:
 
     @property
     def all_specs(self) -> tuple[ToolSpec, ...]:
-        return self.specs + tuple(tool.spec for tool in self.local)
+        """Schémas MCP puis schémas locaux, sans doublon de nom.
+
+        Un outil local de même nom qu'un outil MCP **remplace** la spéc
+        MCP : c'est aussi le local qui gagne à l'appel (:meth:`call`), donc
+        le modèle ne voit jamais deux schémas pour une même décision. Sans
+        outil local, la surface est exactement celle de l'endpoint.
+        """
+        local_names = {tool.spec.name for tool in self.local}
+        return tuple(
+            spec for spec in self.specs if spec.name not in local_names
+        ) + tuple(tool.spec for tool in self.local)
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -65,7 +75,11 @@ class ChatToolbox:
         return [spec.openai_schema() for spec in self.all_specs]
 
     def call(self, name: str, arguments: Optional[dict] = None) -> ToolResult:
-        """Appelle un outil local, sinon un outil du serveur (validation incluse)."""
+        """Appelle un outil local, sinon un outil du serveur (validation incluse).
+
+        Un outil local primé par :meth:`all_specs` est ici aussi primé : il ne
+        peut pas y avoir deux comportements pour un même nom.
+        """
         for tool in self.local:
             if tool.spec.name == name:
                 return _local_call(tool, arguments)
