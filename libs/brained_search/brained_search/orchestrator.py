@@ -3892,8 +3892,8 @@ class UnifiedSearchOrchestrator:
             reason = str(e).strip() or type(e).__name__
             if isinstance(e, _TIMEOUT_ERRORS):
                 reason = (
-                    f"délai de synthèse dépassé ({budget:g} s pour "
-                    f"{attempts} modèle(s))"
+                    f"synthesis timeout exceeded ({budget:g} s for "
+                    f"{attempts} model(s))"
                 )
             errors.append(
                 PartialError(stage="synthesis", target="sum_LLM", error=reason)

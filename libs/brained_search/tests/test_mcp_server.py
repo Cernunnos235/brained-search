@@ -973,7 +973,7 @@ class ScrapeUrlsToolTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual((data["read"], data["failed"]), (0, 1))
         self.assertIn(url, data["errors"][0]["url"])
-        self.assertIn("délai", data["errors"][0]["error"])
+        self.assertIn("délai de lecture dépassé", data["errors"][0]["error"])
         self.assertFalse(data["jina_fallback"])
 
     async def test_private_hosts_are_refused_before_any_read(self):

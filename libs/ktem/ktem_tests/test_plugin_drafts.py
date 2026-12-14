@@ -82,7 +82,7 @@ def _install_plugin(root: Path, name: str, **manifest) -> Path:
 # ---------------------------------------------------------------------------
 def test_a_draft_definition_is_what_create_would_install(isolated_dirs):
     definition = plugin_api.plugin_draft_definition(
-        None, "", "https://exemple.org/un-chemin", "Ma source"
+        None, "", "https://exemple.org/un-chemin", "My source"
     )
 
     assert definition["name"] == "page_exemple_org_un_chemin"
@@ -91,7 +91,7 @@ def test_a_draft_definition_is_what_create_would_install(isolated_dirs):
     assert definition["config"]["enabled"] is False
     assert definition["manifest"]["target"] == "output"
     assert definition["manifest"]["uses"] == "both"
-    assert not any(isolated_dirs.iterdir()), "aucun dossier de plugin n'est créé"
+    assert not any(isolated_dirs.iterdir()), "aucun dossier de plugin n'est created"
 
     search = plugin_api.plugin_draft_definition(
         None, "recherche", "https://exemple.org/?q={query}"
@@ -114,7 +114,7 @@ def test_a_draft_is_saved_masked_and_listed_with_its_url(isolated_dirs):
     )
     assert not (isolated_dirs.parent / "saves" / "plugins").exists()
     text = path.read_text(encoding="utf-8")
-    assert "sk-secret" not in text, "un brouillon ne contient jamais de secret"
+    assert "sk-secret" not in text, "a draft ne contient jamais de secret"
     rows = plugin_api.list_plugin_drafts()
     assert [row["name"] for row in rows] == ["page_exemple"]
     assert rows[0]["summary"] == "https://exemple.org/page"
@@ -126,7 +126,7 @@ def test_a_draft_is_not_overwritten_without_confirmation(isolated_dirs):
     )
     plugin_api.save_plugin_draft("page_exemple", definition)
 
-    with pytest.raises(Exception, match="existe déjà"):
+    with pytest.raises(Exception, match="already exists"):
         plugin_api.save_plugin_draft("page_exemple", definition)
     plugin_api.save_plugin_draft("page_exemple", definition, overwrite=True)
     assert plugin_api.load_plugin_draft("page_exemple")["payload"]["url"] == (
@@ -176,7 +176,7 @@ def test_a_draft_is_compared_with_an_installed_plugin_read_only(isolated_dirs):
         "active_version",
     }
 
-    with pytest.raises(ValueError, match="Aucun brouillon"):
+    with pytest.raises(ValueError, match="No draft"):
         plugin_api.compare_plugin_drafts("v2", "inconnu")
 
 
@@ -236,7 +236,7 @@ def test_a_draft_written_at_the_old_place_is_still_read_and_listed(isolated_dirs
 def test_a_draft_installs_as_a_disabled_validated_plugin(isolated_dirs):
     """Chemin contrôlé : brouillon → création désactivée → validation."""
     definition = plugin_api.plugin_draft_definition(
-        None, "page_exemple", "https://exemple.org/page", "Ma source"
+        None, "page_exemple", "https://exemple.org/page", "My source"
     )
     plugin_api.save_plugin_draft("page_exemple", definition)
 
@@ -263,7 +263,7 @@ def test_installing_a_draft_never_overwrites_a_plugin_folder(isolated_dirs):
         ),
     )
 
-    with pytest.raises(ValueError, match="existe déjà"):
+    with pytest.raises(ValueError, match="already exists"):
         plugin_api.install_plugin_draft("page_exemple", isolated_dirs)
 
     # le dossier installé n'a pas bougé
@@ -276,7 +276,7 @@ def test_installing_a_draft_never_overwrites_a_plugin_folder(isolated_dirs):
 def test_installing_a_draft_without_url_is_refused(isolated_dirs):
     plugin_api.save_plugin_draft("orphelin", {"name": "orphelin", "target": "output"})
 
-    with pytest.raises(ValueError, match="sans URL"):
+    with pytest.raises(ValueError, match="no URL"):
         plugin_api.install_plugin_draft("orphelin", isolated_dirs)
 
     assert not (isolated_dirs / "orphelin").exists()
@@ -289,22 +289,22 @@ def test_the_tab_saves_loads_and_compares_drafts(isolated_dirs):
     tab = _build_tab()
 
     message, dropdown = tab.save_url_plugin_draft(
-        "page_exemple", "https://exemple.org/page", "Ma source", False
+        "page_exemple", "https://exemple.org/page", "My source", False
     )
-    assert "brouillon" in message.lower()
-    assert "rien n'a été installé" in message
+    assert "draft" in message.lower()
+    assert "nothing was installed" in message
     assert dropdown["value"] == "page_exemple"
-    assert not (isolated_dirs / "page_exemple").exists(), "rien n'est installé"
+    assert not (isolated_dirs / "page_exemple").exists(), "rien n'est installed"
 
     message, name, url, title = tab.load_url_plugin_draft("page_exemple")
     assert name["value"] == "page_exemple"
     assert url["value"] == "https://exemple.org/page"
-    assert title["value"] == "Ma source"
-    assert "Rien n'est installé" in message
+    assert title["value"] == "My source"
+    assert "Nothing is installed" in message
 
     diff = tab.compare_url_plugin_draft("page_exemple", "page_exemple")
     assert "page_exemple" in diff
-    assert "identique" in diff
+    assert "unchanged" in diff
 
 
 def test_the_tab_requires_the_overwrite_box_to_replace_a_draft(isolated_dirs):
@@ -342,7 +342,7 @@ def test_the_tab_compares_a_draft_with_a_plugin_it_never_runs(isolated_dirs):
 
     message = tab.compare_url_plugin_draft("v2", "page_exemple")
 
-    assert "plugin installé" in message
+    assert "installed" in message
     assert "max_results" in message
 
 
@@ -367,8 +367,8 @@ def test_the_tab_installs_a_draft_as_a_disabled_plugin(isolated_dirs):
 
     message, name_field = tab.install_url_plugin_draft("page_exemple")
 
-    assert "désactivé" in message
-    assert "Validation statique réussie" in message
+    assert "disabled" in message
+    assert "Static validation passed" in message
     assert name_field["value"] == "page_exemple"
     config = (isolated_dirs / "page_exemple" / "config.toml").read_text()
     assert config.startswith("enabled = false\n"), config
@@ -381,5 +381,5 @@ def test_the_tab_refuses_to_install_without_a_draft(isolated_dirs):
 
     message, name_field = tab.install_url_plugin_draft("")
 
-    assert "Choisissez" in message
+    assert "Choose" in message
     assert name_field == gr.update()

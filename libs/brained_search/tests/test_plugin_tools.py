@@ -355,7 +355,7 @@ class CallTests(PluginToolsTestCase):
         result = tools.call_plugin_tool("demo", "x")
 
         self.assertFalse(result["ok"])
-        self.assertTrue(any("désactivé" in error for error in result["errors"]))
+        self.assertTrue(any("disabled" in error for error in result["errors"]))
 
     def test_hors_allowlist_is_refused_by_the_call(self):
         # L'allowlist filtre le listing **et** l'appel : retirer un plugin de
@@ -396,7 +396,7 @@ class CallTests(PluginToolsTestCase):
         result = tools.call_plugin_tool("enorme", "x")
 
         self.assertFalse(result["ok"])
-        self.assertTrue(any("data dépasse" in error for error in result["errors"]))
+        self.assertTrue(any("data exceeds" in error for error in result["errors"]))
 
     def test_no_configuration_or_secret_in_the_result(self):
         write_plugin(self.root, "demo", config='enabled = true\napi_key = "s3cr3t"\n')
@@ -415,7 +415,7 @@ class CallTests(PluginToolsTestCase):
         result = asyncio.run(tools.call_plugin_tool_async("lent", "x", timeout_s=0.2))
 
         self.assertFalse(result["ok"])
-        self.assertIn("délai", result["errors"][0])
+        self.assertIn("timeout exceeded", result["errors"][0])
 
 
 class FetchURLTests(PluginToolsTestCase):

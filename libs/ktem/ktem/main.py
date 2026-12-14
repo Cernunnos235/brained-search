@@ -62,7 +62,7 @@ class App(BaseApp):
                 self.chat_page = ChatPage(self)
 
             with gr.Tab(
-                "Unified search",
+                "Search",
                 elem_id="brained-search-tab",
                 id="brained-search-tab",
                 visible=not self.f_user_management,

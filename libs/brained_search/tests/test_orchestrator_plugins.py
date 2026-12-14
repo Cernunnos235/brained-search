@@ -848,7 +848,7 @@ class TimeoutAndErrorTests(_Base):
         self.assertIn("plugin:demo_broken", stages)
         self.assertIn("panne simulée", stages["plugin:demo_broken"].error)
         self.assertIn("plugin:demo_slow", stages)
-        self.assertIn("délai dépassé", stages["plugin:demo_slow"].error)
+        self.assertIn("timeout exceeded", stages["plugin:demo_slow"].error)
         self.assertEqual(result.plugin_results, {"demo_output": {"kept": True}})
         self.assertLess(elapsed, 0.9)
         self.assertIsInstance(result.answer, str)

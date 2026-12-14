@@ -6,10 +6,30 @@ function run() {
   main_parent.parentNode.style = "gap: 0";
   main_parent.parentNode.parentNode.style = "padding: 0";
 
-  const version_node = document.createElement("p");
-  version_node.innerHTML = "version: KH_APP_VERSION";
-  version_node.style = "position: fixed; top: 10px; right: 10px;";
-  main_parent.appendChild(version_node);
+  // brand block at the left of the top bar ("BRAINED / RESEARCH SYSTEM")
+  const nav_bar = main_parent.childNodes[0];
+  if (!nav_bar.querySelector(".brand")) {
+    const brand = document.createElement("div");
+    brand.className = "brand";
+    brand.innerHTML =
+      '<span class="brand-name">BRAINED</span>' +
+      '<span class="brand-sub">RESEARCH SYSTEM</span>';
+    nav_bar.insertBefore(brand, nav_bar.firstChild);
+  }
+
+  // system status at the right of the top bar
+  if (!nav_bar.querySelector(".header-version")) {
+    const version_node = document.createElement("p");
+    version_node.className = "header-version";
+    version_node.innerHTML = "v" + "KH_APP_VERSION";
+    nav_bar.appendChild(version_node);
+  }
+
+  // theme toggle at the far right of the top bar (visible on every tab)
+  const dark_button = document.getElementById("toggle-dark-button");
+  if (dark_button) {
+    nav_bar.appendChild(dark_button);
+  }
 
   // add favicon
   const favicon = document.createElement("link");
@@ -43,7 +63,7 @@ function run() {
     setting_tab_nav_bar.appendChild(setting_close_button);
   }
 
-  let default_conv_column_min_width = "min(300px, 100%)";
+  let default_conv_column_min_width = "min(260px, 100%)";
   conv_column.style.minWidth = default_conv_column_min_width;
 
   globalThis.toggleChatColumn = () => {

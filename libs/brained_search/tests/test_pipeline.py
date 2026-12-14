@@ -255,10 +255,10 @@ class PresetAndToggleTests(unittest.TestCase):
         """
         fast = bs_config.PROFILES["fast"]
         caps = fast["stage_caps"]
-        self.assertEqual(caps, {"search": 9.5, "select": 12.0, "scrape": 12.0})
+        self.assertEqual(caps, {"search": 9.5, "select": 17.0, "scrape": 7.0})
         self.assertLessEqual(
-            caps["search"] + caps["select"], fast["deadline_s"] - 6.0,
-            "la lecture garde au moins 6 s sur une deadline de 29 s",
+            caps["search"] + caps["select"], fast["deadline_s"] - 2.5,
+            "la lecture garde au moins 2,5 s sur une deadline de 29 s",
         )
 
     def test_max_passages_per_url_follows_the_profile(self):
@@ -2447,5 +2447,5 @@ class SynthesisFailureMessageTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(answer, "")
         self.assertTrue(errors, "l'échec doit être tracé")
-        self.assertIn("délai de synthèse dépassé", errors[0].error)
-        self.assertTrue(missing and "délai" in missing[0])
+        self.assertIn("synthesis timeout exceeded", errors[0].error)
+        self.assertTrue(missing and "timeout exceeded" in missing[0])

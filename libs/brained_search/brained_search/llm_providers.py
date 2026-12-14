@@ -685,12 +685,12 @@ def test_connection(
     except httpx.TimeoutException:
         logger.info("test de connexion %s : délai dépassé", provider_id)
         return ConnectionTest(
-            False, True, f"délai dépassé après {timeout_s:g} s : réessayable"
+            False, True, f"timeout exceeded after {timeout_s:g} s: retryable"
         )
     except httpx.HTTPError as exc:
         logger.info("test de connexion %s : %s", provider_id, type(exc).__name__)
         return ConnectionTest(
-            False, True, f"hôte injoignable ({type(exc).__name__}) : réessayable"
+            False, True, f"host unreachable ({type(exc).__name__}): retryable"
         )
     status = response.status_code
     count = _count_models(response)
@@ -704,10 +704,10 @@ def test_connection(
         )
     if status == 429:
         return ConnectionTest(
-            False, True, "quota ou limite atteinte (HTTP 429) : réessayable", status
+            False, True, "quota or limit reached (HTTP 429): retryable", status
         )
     if status >= 500:
         return ConnectionTest(
-            False, True, f"erreur du fournisseur (HTTP {status}) : réessayable", status
+            False, True, f"provider error (HTTP {status}): retryable", status
         )
     return ConnectionTest(False, False, f"réponse inattendue (HTTP {status})", status)

@@ -200,14 +200,14 @@ def test_save_item_refuses_path_traversal_and_odd_names(saves_directory):
             saves.save_item("optimization", name, {"score": 1})
     assert not (saves_directory.parent / "evasion.json").exists()
     # un nom trop long est refusé plutôt que tronqué au hasard
-    with pytest.raises(saves.SaveError, match="trop long"):
+    with pytest.raises(saves.SaveError, match="too long"):
         saves.save_item("optimization", "a" * 200, {"score": 1})
 
 
 def test_save_item_rejects_unknown_kinds_and_non_object_payloads(saves_directory):
-    with pytest.raises(saves.SaveError, match="inconnu"):
+    with pytest.raises(saves.SaveError, match="Unknown"):
         saves.save_item("inventé", "x", {"a": 1})
-    with pytest.raises(saves.SaveError, match="objet JSON"):
+    with pytest.raises(saves.SaveError, match="JSON object"):
         saves.save_item("optimization", "x", ["pas", "un", "objet"])
 
 
@@ -242,11 +242,11 @@ def test_load_item_reports_corrupted_files_and_wrong_kinds(saves_directory):
         json.dumps({"kind": "optimization", "payload": {}}), encoding="utf-8"
     )
 
-    with pytest.raises(saves.SaveError, match="JSON invalide"):
+    with pytest.raises(saves.SaveError, match="Invalid JSON"):
         saves.load_item("plugins", "casse")
     with pytest.raises(saves.SaveError, match="type"):
         saves.load_item("plugins", "autre")
-    with pytest.raises(saves.SaveError, match="introuvable"):
+    with pytest.raises(saves.SaveError, match="not found"):
         saves.load_item("plugins", "absent")
 
 
@@ -286,7 +286,7 @@ def test_delete_item_removes_only_named_saves(saves_directory):
 
     assert saves.delete_item("plugins", "brouillon").name == "brouillon.json"
     assert saves.list_items("plugins") == []
-    with pytest.raises(saves.SaveError, match="introuvable"):
+    with pytest.raises(saves.SaveError, match="not found"):
         saves.delete_item("plugins", "brouillon")
 
 
@@ -324,4 +324,4 @@ def test_diff_payloads_on_identical_payloads_is_empty():
 
     assert diff["added"] == {} and diff["removed"] == {} and diff["changed"] == {}
     assert diff["unchanged_count"] == 1
-    assert "0** ajouté" in diff["summary_md"]
+    assert "0** added" in diff["summary_md"]

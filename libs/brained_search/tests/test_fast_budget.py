@@ -86,11 +86,13 @@ class StageCapsTests(unittest.TestCase):
         caps = fast["stage_caps"]
         self.assertEqual(set(caps), {"search", "select", "scrape"})
         # plafonds et non réservations : c'est ``search + select`` qui doit
-        # laisser du temps de lecture (4.md §4.46)
+        # laisser du temps de lecture (4.md §4.46) ; depuis §4.48 la
+        # présélection prend 5 s au scraping, la lecture garde 2,5 s au pire et
+        # tout le reste de l'échéance quand la recherche rend vite
         self.assertLessEqual(
             caps["search"] + caps["select"],
-            fast["deadline_s"] - 6.0,
-            "la lecture garde au moins 6 s sur une deadline de 29 s",
+            fast["deadline_s"] - 2.5,
+            "la lecture garde au moins 2,5 s sur une deadline de 29 s",
         )
         # la deadline reste sous la coupure des clients (30 s), avec 1 s de marge
         self.assertEqual(fast["deadline_s"], 29.0)
@@ -157,7 +159,7 @@ class StageCapsTests(unittest.TestCase):
             _request(), bs_config.PROFILES["fast"], bs_config.BrainedSearchConfig()
         )
         self.assertEqual(
-            settings.stage_caps, {"search": 9.5, "select": 12.0, "scrape": 12.0}
+            settings.stage_caps, {"search": 9.5, "select": 17.0, "scrape": 7.0}
         )
 
     def test_a_stage_cap_is_one_envelope_not_a_cap_per_call(self):

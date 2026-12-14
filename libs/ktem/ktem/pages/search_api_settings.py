@@ -80,11 +80,7 @@ def build_search_api_settings_section() -> dict[str, gr.Textbox]:
     fields: dict[str, gr.Textbox] = {}
     with gr.Group():
         gr.Markdown(
-            "Champ vide = la **variable d'environnement** correspondante "
-            "(`.env`) ; une valeur saisie ici l'emporte pour la session. Un "
-            "fichier de réglages enregistré **masque** les clés (`***`) : elles "
-            "ne sont jamais relues depuis le disque, et aucun fichier de ce "
-            "dossier ne contient de clé en clair."
+            "Empty field = the corresponding **environment variable** (`.env`); a value entered here wins for the session. A saved settings file **masks** keys (`***`): they are never read back from disk, and no file in this folder contains a plaintext key."
         )
         for name, label, info in SEARCH_API_KEY_FIELDS:
             fields[name] = gr.Textbox(

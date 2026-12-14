@@ -459,7 +459,7 @@ def test_connection_timeout_is_retryable(
     result = run_connection_test("proxy", timeout_s=0.2)
     assert result.ok is False
     assert result.retryable is True
-    assert "délai dépassé" in result.message
+    assert "timeout exceeded" in result.message
 
 
 # ---------------------------------------------------------------------------

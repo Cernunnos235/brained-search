@@ -78,7 +78,7 @@ def test_data_without_a_list_is_rendered_as_json():
 
 def test_the_banner_and_the_plugin_title_are_present():
     rendered = _html({"demo_echo": {"title": "Écho", "summary": "Note"}})
-    assert "Résultats du plugin" in rendered
+    assert "Plugin results" in rendered
     assert "demo_echo" in rendered
     assert BANNER in rendered
     assert "Écho" in rendered and "Note" in rendered
@@ -160,8 +160,8 @@ def test_entry_count_is_capped_and_the_truncation_is_reported():
     assert len(sections[0].entries) == MAX_ENTRIES
     assert sections[0].total == MAX_ENTRIES + 5
     rendered = sections_html(sections)
-    assert "5 entrée(s) supplémentaire(s) non affichée(s)" in rendered
-    assert f"plafond de {MAX_ENTRIES}" in rendered
+    assert "5 extra entr(y/ies) not shown" in rendered
+    assert f"cap of {MAX_ENTRIES}" in rendered
     assert f"entrée {MAX_ENTRIES + 4}" not in rendered
 
 
@@ -178,9 +178,9 @@ def test_long_text_is_capped():
 
 def test_long_json_is_capped_and_says_so():
     sections = plugin_sections({"demo": {"blob": "b" * (MAX_JSON_CHARS + 500)}})
-    assert len(sections[0].extra_json) <= MAX_JSON_CHARS + len("\n… (JSON tronqué)")
-    assert sections[0].extra_json.endswith("(JSON tronqué)")
-    assert "(JSON tronqué)" in sections_html(sections)
+    assert len(sections[0].extra_json) <= MAX_JSON_CHARS + len("\n… (JSON truncated)")
+    assert sections[0].extra_json.endswith("(JSON truncated)")
+    assert "(JSON truncated)" in sections_html(sections)
 
 
 def test_non_dict_values_are_ignored():
@@ -202,8 +202,8 @@ def test_empty_and_odd_inputs_render_nothing():
         assert plugin_results_html(value) == ""
     # un plugin sans donnée affichable produit tout de même son bloc
     rendered = _html({"demo": {}})
-    assert "Résultats du plugin" in rendered
-    assert "Aucune entrée à afficher" in rendered
+    assert "Plugin results" in rendered
+    assert "No entries to display." in rendered
 
 
 def test_nested_data_of_any_shape_does_not_raise():
@@ -220,7 +220,7 @@ def test_nested_data_of_any_shape_does_not_raise():
             }
         }
     )
-    assert "Résultats du plugin" in rendered
+    assert "Plugin results" in rendered
     assert "demo" in rendered
 
 
@@ -239,11 +239,11 @@ def test_deeply_nested_data_does_not_raise_and_stays_bounded():
             }
         }
     )
-    assert "Résultats du plugin profond" in rendered
+    assert "Plugin results profond" in rendered
     assert "structure profonde" in rendered
     # selon la limite de récursion de l'interpréteur, ``json`` échoue (texte de
     # repli) ou réussit (JSON tronqué) : dans les deux cas la sortie est bornée
-    assert ("données non affichables" in rendered) or ("JSON tronqué" in rendered)
+    assert ("data not displayable" in rendered) or ("JSON truncated" in rendered)
     assert len(rendered) < 20_000
 
 
@@ -291,6 +291,6 @@ def test_the_global_net_renders_an_error_block(monkeypatch):
     monkeypatch.setattr(helper, "plugin_sections", boom)
     rendered = helper.plugin_results_html({"demo": {"title": "T"}, "autre": {}})
     assert rendered.count("<details") == 2
-    assert "Résultats du plugin demo" in rendered
-    assert "Résultats du plugin autre" in rendered
-    assert "Résultat non affichable" in rendered
+    assert "Plugin results demo" in rendered
+    assert "Plugin results autre" in rendered
+    assert "Result not displayable" in rendered

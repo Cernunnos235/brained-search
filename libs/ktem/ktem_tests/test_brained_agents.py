@@ -319,10 +319,10 @@ def test_plugin_output_shows_beside_the_answer(monkeypatch):
 
     # un bloc replié par plugin, avec sa mention de provenance
     assert info.count("<details") >= 2  # sources + plugin
-    assert "Résultats du plugin demo_echo" in info
+    assert "Plugin results demo_echo" in info
     assert "demo_echo — écho de la recherche" in info
     assert "piste searxng" in info
-    assert "non intégrés à la synthèse" in info
+    assert "not part of the synthesis" in info
     # l'agent rapide reste concis : les détails de la synthèse restent cachés
     assert "Claims" not in info
     # jamais dans la réponse, ni dans le chat, ni dans le champ answer
@@ -522,7 +522,7 @@ def test_a_run_goes_round_the_whole_cycle(saves_directory):
 
     # la suppression exige le nom répété : un nom qui ne correspond pas ne
     # supprime rien
-    with pytest.raises(Exception, match="non confirmée"):
+    with pytest.raises(Exception, match="not confirmed"):
         ba.delete_run("run-2")
     assert [row["name"] for row in ba.list_runs()] == ["run-2", "run-1"]
 
@@ -533,14 +533,14 @@ def test_a_run_goes_round_the_whole_cycle(saves_directory):
     assert Path(removed["trash"]).parent.name == "deleted"
     assert "restore" in removed
     assert [row["name"] for row in ba.list_runs()] == ["run-1"]
-    with pytest.raises(Exception, match="introuvable"):
+    with pytest.raises(Exception, match="not found"):
         ba.load_run("run-2")
 
 
 def test_a_run_is_never_overwritten_without_a_confirmation(saves_directory):
     ba.save_run("run-1", {"objective": "premier"})
 
-    with pytest.raises(Exception, match="existe déjà"):
+    with pytest.raises(Exception, match="already exists"):
         ba.save_run("run-1", {"objective": "second"})
     assert ba.load_run("run-1")["payload"]["objective"] == "premier"
 
@@ -592,7 +592,7 @@ def test_the_optimizer_agent_exposes_the_run_tools(saves_directory):
     toolbox = ChatToolbox(server=object(), specs=(), local=pipeline._local_tools())
     result = toolbox.call("load_run", {"name": "absent"})
     assert result.is_error
-    assert "introuvable" in result.text
+    assert "not found" in result.text
 
 
 def test_delete_run_needs_the_name_repeated_and_keeps_the_file(saves_directory):
@@ -646,7 +646,7 @@ def test_the_optimizer_prompt_documents_the_run_tools():
     assert "overwrite" in prompt, "la règle anti-écrasement est écrite noir sur blanc"
     assert "max_provider_calls" in prompt, "le plafond de coût est nommé"
     assert "confirm_name" in prompt, "la confirmation de suppression est nommée"
-    assert "serveur MCP autonome" in prompt, "l'autre hôte et sa relance sont dits"
+    assert "standalone MCP server" in prompt, "l'autre hôte et sa relance sont dits"
 
 
 def test_effective_config_shows_provenance_and_never_a_secret(
@@ -822,7 +822,7 @@ def test_the_plugin_agent_exposes_the_creation_kit_and_never_activates(
     # le test exige un jeton venu de l'interface : sans lui, rien n'est exécuté
     with pytest.raises(Exception, match="authorization"):
         tools["test_plugin"].handler({"name": "mon_plugin", "brief": "un brief"})
-    with pytest.raises(Exception, match="inconnu"):
+    with pytest.raises(Exception, match="unknown"):
         tools["test_plugin"].handler(
             {
                 "name": "mon_plugin",
@@ -850,7 +850,7 @@ def test_the_plugin_agent_exposes_the_creation_kit_and_never_activates(
     assert (saves_directory / "plugin_tests.json").is_file()
 
     # usage unique : le même jeton ne sert pas deux fois
-    with pytest.raises(Exception, match="déjà utilisé"):
+    with pytest.raises(Exception, match="already used"):
         tools["test_plugin"].handler(
             {
                 "name": "mon_plugin",
@@ -881,7 +881,7 @@ def test_the_plugin_prompt_documents_the_creation_kit():
         "snapshot_plugin",
     ):
         assert name in prompt
-    assert "authorization" in prompt, "le test exige un jeton, pas un booléen"
+    assert "authorization" in prompt, "le test exige un token, pas un booléen"
     assert "confirmed" not in prompt, "un booléen du modèle ne prouve aucun accord"
     assert "Resources → Plugins" in prompt, "l'activation reste un geste utilisateur"
     # économie de tours : plan court, lectures groupées, budget inchangé

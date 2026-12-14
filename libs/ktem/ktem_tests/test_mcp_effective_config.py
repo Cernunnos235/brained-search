@@ -194,7 +194,7 @@ def test_output_is_bounded_even_with_a_hostile_override(tmp_path, monkeypatch):
             assert len(leaf) <= EFFECTIVE_CONFIG_MAX_STRING
     assert (
         EFFECTIVE_CONFIG_MAX_LIST >= 71
-    ), "le catalogue de requêtes ne doit pas être coupé"
+    ), "le catalogue de requêtes ne doit pas être cut off"
 
 
 def test_read_only_annotation():

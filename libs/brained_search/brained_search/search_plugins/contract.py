@@ -124,18 +124,18 @@ def validate_url(value: object) -> str:
     documents. Le message d'erreur est destiné au développeur du plugin.
     """
     if not isinstance(value, str):
-        raise ValueError("URL absente : chaîne http(s) attendue")
+        raise ValueError("URL missing: expected an http(s) string")
     text = value.strip()
     if not text:
-        raise ValueError("URL absente : chaîne http(s) attendue")
+        raise ValueError("URL missing: expected an http(s) string")
     try:
         parts = urlsplit(text)
     except ValueError as exc:  # pragma: no cover - urlsplit est très tolérant
-        raise ValueError("URL illisible") from exc
+        raise ValueError("URL unreadable") from exc
     if parts.scheme.lower() not in ("http", "https"):
-        raise ValueError("schéma refusé : http ou https attendu")
+        raise ValueError("scheme refused: http or https expected")
     if not parts.netloc or not parts.hostname:
-        raise ValueError("URL sans hôte : http(s)://hôte/chemin attendu")
+        raise ValueError("URL without host: expected http(s)://host/path")
     return text
 
 
@@ -182,12 +182,12 @@ class PluginPassage(BaseModel):
     @field_validator("text")
     @classmethod
     def _text_required(cls, value: str) -> str:
-        return _require_non_empty(value, "texte du passage")
+        return _require_non_empty(value, "passage text")
 
     @field_validator("source")
     @classmethod
     def _source_required(cls, value: str) -> str:
-        return _require_non_empty(value, "source du passage")
+        return _require_non_empty(value, "passage source")
 
     @field_validator("url")
     @classmethod
@@ -215,12 +215,12 @@ class PluginDocument(BaseModel):
     @field_validator("text")
     @classmethod
     def _text_required(cls, value: str) -> str:
-        return _require_non_empty(value, "texte du document")
+        return _require_non_empty(value, "document text")
 
     @field_validator("source")
     @classmethod
     def _source_required(cls, value: str) -> str:
-        return _require_non_empty(value, "source du document")
+        return _require_non_empty(value, "document source")
 
     @field_validator("url")
     @classmethod
@@ -231,7 +231,7 @@ class PluginDocument(BaseModel):
 def _require_non_empty(value: Any, label: str) -> str:
     """Chaîne non vide (les espaces seuls ne comptent pas)."""
     if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{label} vide : texte non vide attendu")
+        raise ValueError(f"{label} empty: non-empty text expected")
     return value
 
 
@@ -260,9 +260,7 @@ class PluginOutput(BaseModel):
             families.append("data")
         if len(families) > 1:
             raise ValueError(
-                "sortie incohérente : " + " + ".join(families) + " — une "
-                "sortie ne porte qu'une famille (hits pour llm2/scraper, "
-                "passages/documents pour llm1, data pour output)"
+                "inconsistent output: " + " + ".join(families) + " — an output carries only one family (hits for llm2/scraper, passages/documents for llm1, data for output)"
             )
         return self
 
@@ -354,32 +352,32 @@ def validate_plugin(obj: Any) -> list[str]:
     errors: list[str] = []
     name = getattr(obj, "name", None)
     if not isinstance(name, str) or not _NAME_RE.match(name):
-        errors.append("nom invalide : ^[a-z0-9_]+$ attendu")
+        errors.append("invalid name: expected ^[a-z0-9_]+$")
     elif name in RESERVED_NAMES:
-        errors.append(f"nom réservé : « {name} » est déjà utilisé par le pipeline")
+        errors.append(f"reserved name: “{name}” is already used by the pipeline")
     target = getattr(obj, "target", None)
     if target not in TARGETS:
         errors.append(
-            "cible invalide : "
+            "invalid target: "
             + ", ".join(TARGETS)
-            + " attendu (llm2, scraper, llm1, output)"
+            + " expected (llm2, scraper, llm1, output)"
         )
     uses = getattr(obj, "uses", None)
     if uses not in USES:
-        errors.append("usage invalide : brief, keywords ou both attendu")
+        errors.append("invalid uses: expected brief, keywords or both")
     max_results = getattr(obj, "max_results", None)
     if isinstance(max_results, bool) or not isinstance(max_results, int):
-        errors.append("max_results doit être un entier")
+        errors.append("max_results must be an integer")
     elif not 1 <= max_results <= MAX_PLUGIN_RESULTS:
-        errors.append(f"max_results hors bornes : 1 à {MAX_PLUGIN_RESULTS} attendu")
+        errors.append(f"max_results out of range: 1 to {MAX_PLUGIN_RESULTS} expected")
     search = getattr(obj, "search", None)
     blocking = bool(getattr(obj, "blocking", False))
     if not callable(search):
-        errors.append("search manquant : coroutine search(ctx) attendue")
+        errors.append("search missing: expected a search(ctx) coroutine")
     elif not blocking and not inspect.iscoroutinefunction(search):
         # ``blocking = True`` déclare une fonction synchrone, exécutée dans un
         # thread par le runtime (voir 4.md §4.42) : c'est le seul cas admis.
-        errors.append("search doit être une coroutine (async def)")
+        errors.append("search must be a coroutine (async def)")
     return errors
 
 
@@ -398,9 +396,9 @@ def validate_output_for_target(out: Any, target: str) -> list[str]:
     cette fonction après :func:`truncate_output`.
     """
     if not isinstance(out, PluginOutput):
-        return ["sortie invalide : PluginOutput attendu"]
+        return ["invalid output: PluginOutput expected"]
     if target not in TARGETS:
-        return [f"cible inconnue : {target!r} (llm2, scraper, llm1 ou output attendu)"]
+        return [f"unknown target: {target!r} (expected llm2, scraper, llm1 or output)"]
     errors: list[str] = []
     has_hits = bool(out.hits)
     has_texts = bool(out.passages or out.documents)
@@ -408,29 +406,29 @@ def validate_output_for_target(out: Any, target: str) -> list[str]:
     if target in ("llm2", "scraper"):
         if has_texts:
             errors.append(
-                f"sortie pour {target} : passages/documents interdits "
-                "(hits attendus)"
+                f"output for {target} : passages/documents interdits "
+                "(hits expecteds)"
             )
         if has_data:
-            errors.append(f"sortie pour {target} : data interdit (hits attendus)")
+            errors.append(f"output for {target} : data forbidden (hits expected)")
     elif target == "llm1":
         if has_hits:
             errors.append(
-                "sortie pour llm1 : hits interdits (passages/documents attendus)"
+                "output for llm1: hits forbidden (passages/documents expected)"
             )
         if has_data:
             errors.append(
-                "sortie pour llm1 : data interdit (passages/documents attendus)"
+                "output for llm1: data forbidden (passages/documents expected)"
             )
     else:  # output
         if has_hits:
-            errors.append("sortie pour output : hits interdits (data attendu)")
+            errors.append("output for output: hits forbidden (data expected)")
         if has_texts:
             errors.append(
-                "sortie pour output : passages/documents interdits (data attendu)"
+                "output for output: passages/documents forbidden (data expected)"
             )
         if out.data is not None and not isinstance(out.data, dict):
-            errors.append("sortie pour output : data doit être un dictionnaire")
+            errors.append("output for output: data must be a dictionary")
     return errors
 
 
@@ -441,7 +439,7 @@ def is_private_or_local_url(url: Any) -> bool:
     filtre rien et ne lève pas. ``True`` couvre ``localhost``, les domaines
     ``.local``/``.internal``, les hôtes sans point (``intranet``), les adresses
     IPv4/IPv6 privées, de bouclage, lien-local, réservées, multicast ou non
-    spécifiées, ainsi que toute URL illisible ou non HTTP(S).
+    spécifiées, ainsi que toute URL unreadable ou non HTTP(S).
 
     Ce n'est **pas** un garde-fou SSRF : ``brained_search.scrape`` reste la
     barrière finale (schémas, DNS épinglé, IP rejetées) et refuse de toute

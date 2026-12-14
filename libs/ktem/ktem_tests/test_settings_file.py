@@ -376,10 +376,10 @@ def test_plugin_apply_calls_the_socle_and_notes_the_standalone_mcp(
         "api_url = https://example.org/search",
     )
 
-    assert "appliqués" in message or "appliquées" in message
-    assert "MCP hébergé" in message
-    assert "MCP autonome" in message
-    assert "Redémarrage" in message
+    assert "applied" in message or "applied" in message
+    assert "Hosted MCP server" in message
+    assert "standalone MCP server" in message
+    assert "restart" in message
     assert captured["root"] == str(tmp_path / "plugins")
     assert captured["allowlist"] == ["alpha", "beta"]
     entry = captured["plugins"]["alpha"]
@@ -585,7 +585,7 @@ def test_direct_plugin_runs_in_its_own_block(monkeypatch):
     assert rendered["plugin"] == "demo"
     assert rendered["query"] == "python 3.14"
     assert rendered["result"]["output"]["hits"] == 3
-    assert "indépendant du serveur MCP" in rendered["mcp"]
+    assert "independent of the hosted MCP server" in rendered["mcp"]
     assert seen["name"] == "demo"
     assert seen["query"] == "python 3.14"
     assert seen["services"] is not None, "services du pipeline injectés"

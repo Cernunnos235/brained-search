@@ -253,11 +253,11 @@ class SynthesisEnvelopeTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(answer, "")
         self.assertEqual(errors[0].stage, "synthesis")
-        self.assertIn("délai de synthèse dépassé", errors[0].error)
-        self.assertIn("3 modèle", errors[0].error)
+        self.assertIn("synthesis timeout exceeded", errors[0].error)
+        self.assertIn("3 model", errors[0].error)
         # le message ne doit jamais être vide ni réduit au nom de la classe
         self.assertNotEqual(errors[0].error, "TimeoutError")
-        self.assertTrue(missing and "délai" in missing[0])
+        self.assertTrue(missing and "timeout exceeded" in missing[0])
 
 
 if __name__ == "__main__":

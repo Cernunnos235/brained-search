@@ -258,22 +258,21 @@ def clean_name(raw) -> str:
     """
     value = str(raw or "").strip()
     if not value:
-        raise SaveError("Nom de sauvegarde vide : indiquez un nom.")
+        raise SaveError("Empty save name: provide a name.")
     if len(value) > MAX_NAME_CHARS:
         raise SaveError(
-            f"Nom trop long ({len(value)} caractères, maximum {MAX_NAME_CHARS}) : "
+            f"Name too long ({len(value)} characters, max {MAX_NAME_CHARS}): "
             f"`{value[:40]}…`."
         )
     if ".." in value or "/" in value or "\\" in value:
         raise SaveError(
-            f"Nom de sauvegarde refusé : `{value}` (ni « .. » ni séparateur de "
+            f"Save name refused: `{value}` (no “..” or path separator)"
             "chemin)."
         )
     if not _NAME_PATTERN.match(value):
         raise SaveError(
-            f"Nom de sauvegarde refusé : `{value}` (lettres, chiffres, « . », "
-            "« - » et « _ » uniquement, en commençant par une lettre ou un "
-            "chiffre)."
+            f"Save name refused: `{value}` (letters, digits, “.”, "
+            "“-” and “_” only, starting with a letter or digit)."
         )
     return value
 
@@ -282,7 +281,7 @@ def kind_dir(kind: str) -> Path:
     """Dossier d'un type de sauvegarde (``saves/<kind>/``), créé au besoin."""
     if kind not in KINDS:
         raise SaveError(
-            f"Type de sauvegarde inconnu : `{kind}` (attendu : "
+            f"Unknown save type: `{kind}` (expected: "
             f"{', '.join(f'`{item}`' for item in KINDS)})."
         )
     directory = saves_dir() / kind
@@ -296,9 +295,9 @@ def _confined(path: Path) -> Path:
     try:
         resolved = path.resolve()
     except OSError as exc:
-        raise SaveError(f"Chemin de sauvegarde invalide `{path}` : {exc}") from exc
+        raise SaveError(f"Invalid save path `{path}`: {exc}") from exc
     if resolved != root and not resolved.is_relative_to(root):
-        raise SaveError(f"Chemin hors du dossier des sauvegardes : `{path}`")
+        raise SaveError(f"Path outside the saves folder: `{path}`")
     return resolved
 
 
@@ -313,13 +312,13 @@ def _read_json(path: Path) -> dict:
     try:
         raw = path.read_text(encoding="utf-8")
     except OSError as exc:
-        raise SaveError(f"Sauvegarde illisible `{path}` : {exc}") from exc
+        raise SaveError(f"Unreadable save `{path}`: {exc}") from exc
     try:
         payload = json.loads(raw)
     except ValueError as exc:
-        raise SaveError(f"Fichier JSON invalide `{path}` : {exc}") from exc
+        raise SaveError(f"Invalid JSON file `{path}`: {exc}") from exc
     if not isinstance(payload, dict):
-        raise SaveError(f"Fichier JSON invalide `{path}` : un objet est attendu.")
+        raise SaveError(f"Invalid JSON file `{path}`: an object is expected.")
     return payload
 
 
@@ -416,13 +415,13 @@ def save_item(
     """
     if kind not in KINDS:
         raise SaveError(
-            f"Type de sauvegarde inconnu : `{kind}` (attendu : "
+            f"Unknown save type: `{kind}` (expected: "
             f"{', '.join(f'`{item}`' for item in KINDS)})."
         )
     if not isinstance(payload, dict):
-        raise SaveError("Le contenu d'une sauvegarde doit être un objet JSON.")
+        raise SaveError("Save content must be a JSON object.")
     if metadata is not None and not isinstance(metadata, dict):
-        raise SaveError("Les métadonnées d'une sauvegarde doivent être un objet JSON.")
+        raise SaveError("Save metadata must be a JSON object.")
 
     raw_name = str(name or "").strip()
     label = clean_name(raw_name) if raw_name else default_item_name()
@@ -432,8 +431,8 @@ def save_item(
     if path.is_file():
         if not overwrite:
             raise SaveExistsError(
-                f"« {label} » existe déjà dans `{kind}/` : utilisez "
-                "`overwrite=True` pour l'écraser, ou choisissez un autre nom."
+                f"“{label}” already exists in `{kind}/`: use "
+                "`overwrite=True` to overwrite it, or choose another name."
             )
         try:
             created_at = load_item(kind, label).get("created_at") or created_at
@@ -524,14 +523,14 @@ def load_item(kind: str, name) -> dict:
         return _envelope_from(
             raw, kind=kind, name=label, legacy_part=str(raw.get("part") or "")
         )
-    raise SaveError(f"Sauvegarde `{label}` introuvable dans `{kind}/`.")
+    raise SaveError(f"Save `{label}` not found in `{kind}/`.")
 
 
 def delete_item(kind: str, name) -> Path:
     """Supprime une sauvegarde nommée et retourne le chemin effacé."""
     path = item_path(kind, name)
     if not path.is_file():
-        raise SaveError(f"Sauvegarde `{clean_name(name)}` introuvable dans `{kind}/`.")
+        raise SaveError(f"Save `{clean_name(name)}` not found in `{kind}/`.")
     path.unlink()
     logger.info("sauvegarde supprimée : %s", path)
     return path
@@ -587,14 +586,14 @@ def diff_payloads(payload_a, payload_b) -> dict:
 def _diff_summary_md(added: dict, removed: dict, changed: dict, unchanged: int) -> str:
     """Résumé Markdown borné d'un diff : les compteurs, puis quelques écarts."""
     lines = [
-        f"**{len(added)}** ajouté(s) · **{len(removed)}** retiré(s) · "
-        f"**{len(changed)}** modifié(s) · {unchanged} identique(s)"
+        f"**{len(added)}** added · **{len(removed)}** removed · "
+        f"**{len(changed)}** changed · {unchanged} unchanged"
     ]
     sections = (
-        ("Ajouté", added, lambda value: f"`{value}`"),
-        ("Retiré", removed, lambda value: f"`{value}`"),
+        ("Added", added, lambda value: f"`{value}`"),
+        ("Removed", removed, lambda value: f"`{value}`"),
         (
-            "Modifié",
+            "Changed",
             changed,
             lambda value: (
                 f"`{_one_line(str(value.get('a')))}` → "
@@ -609,7 +608,7 @@ def _diff_summary_md(added: dict, removed: dict, changed: dict, unchanged: int) 
         lines.append(f"\n**{title}**")
         lines.extend(f"- `{path}` : {render(value)}" for path, value in shown)
         if len(values) > len(shown):
-            lines.append(f"- … et {len(values) - len(shown)} autre(s)")
+            lines.append(f"- … and {len(values) - len(shown)} more")
     return "\n".join(lines)
 
 

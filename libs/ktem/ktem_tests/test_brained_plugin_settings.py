@@ -215,7 +215,7 @@ class AllowlistPersistenceTests(PluginSettingsTestCase):
         state = bridge.plugin_dashboard_state()
 
         self.assertTrue(applied["errors"])
-        self.assertTrue(any("illisible" in error for error in state["errors"]))
+        self.assertTrue(any("unreadable" in error for error in state["errors"]))
 
 
 class DashboardStateTests(PluginSettingsTestCase):
@@ -230,7 +230,7 @@ class DashboardStateTests(PluginSettingsTestCase):
         self.assertTrue(state["root_exists"])
         self.assertEqual(state["allowlist"], ["demo"])
         self.assertTrue(state["persisted"])
-        self.assertEqual(state["sources"]["allowlist"], "fichier")
+        self.assertEqual(state["sources"]["allowlist"], "file")
         # la fusion décrit aussi les intégrés : la racine testée a son entrée
         own = [e for e in state["plugins"] if not e.get("builtin")]
         self.assertEqual(len(own), 1)
@@ -239,7 +239,7 @@ class DashboardStateTests(PluginSettingsTestCase):
         self.assertFalse(entry["enabled"])
         self.assertTrue(entry["allowed"])
         self.assertEqual(state["errors"], [])
-        self.assertIn("autre processus", state["mcp"])
+        self.assertIn("autre process", state["mcp"])
 
     def test_state_reuses_describe_plugins(self):
         described = [{"name": "demo", "enabled": True, "errors": []}]
@@ -311,7 +311,7 @@ class ApplySettingsTests(PluginSettingsTestCase):
         )
 
         self.assertEqual(len(result["errors"]), 3)
-        self.assertIn("erreurs", result["message"])
+        self.assertIn("errors", result["message"])
         self.assertIn("state", result)
 
     def test_empty_root_is_ignored(self):

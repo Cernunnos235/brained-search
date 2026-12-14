@@ -1,0 +1,10 @@
+- insert:
+    - id: brained-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: brained
+        transport: streamable-http
+        url: http://127.0.0.1:8765/mcp
+        failOnStartupError: true
+        headers:
+          Authorization: Bearer QLFQUFHQOIEFJHSGERKSOIEGHSEGSH

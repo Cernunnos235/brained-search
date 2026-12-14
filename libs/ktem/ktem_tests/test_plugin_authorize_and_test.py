@@ -81,7 +81,7 @@ def test_one_click_runs_the_test_and_leaves_no_reusable_token(plugins_root):
     assert remaining, "l'émission a laissé une trace"
     assert all(
         record.get("used_at") for record in remaining.values()
-    ), "tout jeton restant est consommé, donc inutilisable"
+    ), "tout token restant est consommé, donc inutilisable"
     # le plugin reste désactivé, l'allowlist vide
     state = plugin_api.safe_dashboard_state(plugins_root)
     entry = plugin_api.find_plugin(state, "demo")
@@ -123,7 +123,7 @@ def test_a_failed_validation_consumes_nothing_and_never_activates(plugins_root):
     )
 
     assert verdict["ok"] is False
-    assert "validation statique" in verdict["error"]
+    assert "static validation" in verdict["error"]
     assert verdict["authorization_used"] is False
     # rien n'est activé, l'allowlist est vide
     state = plugin_api.safe_dashboard_state(plugins_root)
@@ -168,10 +168,10 @@ def test_the_ui_handler_renders_a_verdict_without_a_token(plugins_root, monkeypa
         "demo", "un brief", "python, version\njournal", "fr, en", True
     )
 
-    assert "testé" in message
-    assert "autorisé ponctuellement" in message
-    assert "tested" in message or "testé" in message
-    assert "L'état d'activation est inchangé" in message
+    assert "tested" in message
+    assert "granted for this test only" in message
+    assert "tested" in message or "tested" in message
+    assert "enabled state is unchanged" in message
     assert "hits" in message
     assert seen["allow_network"] is True
     assert "```text" in message

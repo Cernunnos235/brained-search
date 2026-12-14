@@ -233,6 +233,29 @@ class ChatPage(BasePage):
             with gr.Column(scale=1, elem_id="conv-settings-panel") as self.conv_column:
                 self.chat_control = ConversationControl(self._app)
 
+                # Agent + model selectors at the top-left, above the file
+                # collection accordions (elem_id used by the CSS grid).
+                with gr.Row(elem_id="agent-model-row"):
+                    reasoning_setting = (
+                        self._app.default_settings.reasoning.settings["use"]
+                    )
+                    model_setting = self._app.default_settings.reasoning.options[
+                        "simple"
+                    ].settings["llm"]
+                    self.reasoning_type = gr.Dropdown(
+                        label="Agent",
+                        choices=reasoning_setting.choices[:REASONING_LIMITS],
+                        value=reasoning_setting.value,
+                        scale=1,
+                    )
+                    self.model_type = gr.Dropdown(
+                        label="Model",
+                        choices=model_setting.choices,
+                        value=model_setting.value,
+                        scale=1,
+                        visible=not KH_DEMO_MODE and not KH_SSO_ENABLED,
+                    )
+
                 for index_id, index in enumerate(self._app.index_manager.indices):
                     index.selector = None
                     index_ui = index.get_selector_component_ui()
@@ -328,19 +351,9 @@ class ChatPage(BasePage):
                     visible=not KH_DEMO_MODE,
                 ) as self.chat_settings:
                     with gr.Row(elem_id="quick-setting-labels"):
-                        gr.HTML("Reasoning method")
-                        gr.HTML(
-                            "Model", visible=not KH_DEMO_MODE and not KH_SSO_ENABLED
-                        )
                         gr.HTML("Language")
 
                     with gr.Row():
-                        reasoning_setting = (
-                            self._app.default_settings.reasoning.settings["use"]
-                        )
-                        model_setting = self._app.default_settings.reasoning.options[
-                            "simple"
-                        ].settings["llm"]
                         language_setting = (
                             self._app.default_settings.reasoning.settings["lang"]
                         )
@@ -348,19 +361,6 @@ class ChatPage(BasePage):
                             "simple"
                         ].settings["highlight_citation"]
 
-                        self.reasoning_type = gr.Dropdown(
-                            choices=reasoning_setting.choices[:REASONING_LIMITS],
-                            value=reasoning_setting.value,
-                            container=False,
-                            show_label=False,
-                        )
-                        self.model_type = gr.Dropdown(
-                            choices=model_setting.choices,
-                            value=model_setting.value,
-                            container=False,
-                            show_label=False,
-                            visible=not KH_DEMO_MODE and not KH_SSO_ENABLED,
-                        )
                         self.language = gr.Dropdown(
                             choices=language_setting.choices,
                             value=language_setting.value,

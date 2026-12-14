@@ -89,7 +89,7 @@ def test_save_writes_a_preset_server_side_and_masks_secrets(isolated_dirs):
     message, dropdown, indicator = _save(page, "recherche_juridique")
 
     path = isolated_dirs / PRESETS_KIND / "recherche_juridique.json"
-    assert path.is_file(), "le preset est écrit côté serveur, pas seulement téléchargé"
+    assert path.is_file(), "le preset est écrit côté server, pas seulement téléloaded"
     payload = json.loads(path.read_text(encoding="utf-8"))
     assert payload["kind"] == PRESETS_KIND
     assert payload["payload"]["settings"]["deadline"] == 90.0
@@ -105,7 +105,7 @@ def test_save_needs_confirmation_before_overwriting_a_preset(isolated_dirs):
     _save(page, "preset")
     message, dropdown, _ = _save(page, "preset", deadline=30.0)
 
-    assert "existe déjà" in message
+    assert "already exists" in message
     assert dropdown == gr.update(), "la liste ne bouge pas"
     stored = json.loads(
         (isolated_dirs / PRESETS_KIND / "preset.json").read_text(encoding="utf-8")
@@ -143,14 +143,14 @@ def test_navigation_stops_at_both_ends_without_wrapping(isolated_dirs):
     _save(page, "second")
 
     message, indicator, index, *updates = BrainedSearchPage._previous_preset(page, 0)
-    assert "Début de la liste" in message
+    assert "Start of the list" in message
     assert (indicator, index) == ("1/2 – second", 0)
     assert all(
         update == gr.update() for update in updates
     ), "le formulaire n'est pas touché"
 
     message, indicator, index, *updates = BrainedSearchPage._next_preset(page, 1)
-    assert "Fin de la liste" in message
+    assert "End of the list" in message
     assert (indicator, index) == ("2/2 – premier", 1)
     assert all(update == gr.update() for update in updates)
 
@@ -160,10 +160,10 @@ def test_an_empty_folder_disables_navigation_cleanly(isolated_dirs):
 
     message, indicator, index, *updates = BrainedSearchPage._next_preset(page, -1)
 
-    assert "Aucun preset" in message
-    assert (indicator, index) == ("0/0 — aucun preset", -1)
+    assert "No preset" in message
+    assert (indicator, index) == ("0/0 — no preset", -1)
     assert all(update == gr.update() for update in updates)
-    assert BrainedSearchPage._refresh_presets(page, -1)[1] == "0/0 — aucun preset"
+    assert BrainedSearchPage._refresh_presets(page, -1)[1] == "0/0 — no preset"
 
 
 def test_a_corrupted_preset_is_reported_without_breaking_navigation(isolated_dirs):
@@ -195,7 +195,7 @@ def test_selecting_a_preset_fills_the_form_and_skips_masked_secrets(isolated_dir
     assert "value" not in by_name["decodo_api_key"], "la clé masquée n'est pas réécrite"
     assert "1/1 – preset" == indicator
     assert index == 0
-    assert "chargé" in message
+    assert "loaded" in message
 
 
 def test_refresh_relists_the_folder_and_keeps_the_selection(isolated_dirs):

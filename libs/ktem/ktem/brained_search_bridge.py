@@ -1140,7 +1140,7 @@ def plugin_dashboard_state(root=None) -> dict:
         described = describe_plugins(root_path)
     except Exception as exc:  # une racine illisible ne casse pas la page
         described = []
-        errors.append(f"plugins illisibles ({type(exc).__name__})")
+        errors.append(f"plugins unreadable ({type(exc).__name__})")
     allowed = set(valid)
     plugins = []
     for entry in described:
@@ -1250,7 +1250,7 @@ def apply_plugin_settings(payload) -> dict:
     clear_orchestrators()
     state = plugin_dashboard_state()
     if errors:
-        message = "Réglages appliqués avec des erreurs : " + "; ".join(errors)
+        message = "Settings applied with errors: " + "; ".join(errors)
     else:
         active = sum(1 for entry in state["plugins"] if entry.get("enabled"))
         message = (

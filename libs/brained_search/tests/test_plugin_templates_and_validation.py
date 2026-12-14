@@ -114,7 +114,7 @@ class TemplateTests(TempRootTestCase):
                 # créé, donc désactivé : le chargeur l'ignore
                 plugin, errors = sp.load_plugin(name, root=self.root)
                 self.assertIsNone(plugin)
-                self.assertIn("désactivé", errors[0])
+                self.assertIn("disabled", errors[0])
 
     def test_templates_are_inert_without_configuration(self):
         # Aucune URL, aucun texte dans config.toml : la sortie est vide, sans
@@ -163,7 +163,7 @@ class TemplateTests(TempRootTestCase):
                         "both",
                         template=template,
                     )
-                self.assertIn("gabarit", str(caught.exception))
+                self.assertIn("template", str(caught.exception))
         self.assertFalse((self.root / "essai_fetch").exists())
 
     def test_render_writes_nothing(self):
@@ -208,7 +208,7 @@ class ApiVersionTests(TempRootTestCase):
         plugin, errors = sp.load_plugin("flou", root=self.root)
 
         self.assertIsNone(plugin)
-        self.assertIn("api_version doit être un entier", errors[0])
+        self.assertIn("api_version must be an integer", errors[0])
 
     def test_created_manifest_declares_the_contract_version(self):
         sp.create_plugin(self.root, "declare", "output", "both")
@@ -239,7 +239,7 @@ class ValidationWithoutExecutionTests(TempRootTestCase):
         report = sp.validate_plugin_folder(self.root, "syntaxe")
 
         self.assertFalse(report["ok"])
-        self.assertIn("syntaxe invalide", report["errors"][0])
+        self.assertIn("invalid syntax", report["errors"][0])
 
     def test_missing_entry_point_attribute_is_reported(self):
         write_plugin(
@@ -252,7 +252,7 @@ class ValidationWithoutExecutionTests(TempRootTestCase):
         report = sp.validate_plugin_folder(self.root, "sans_classe")
 
         self.assertFalse(report["ok"])
-        self.assertIn("absent de plugin.py", report["errors"][0])
+        self.assertIn("missing from plugin.py", report["errors"][0])
 
     def test_entry_point_must_target_plugin_module(self):
         write_plugin(
@@ -265,13 +265,13 @@ class ValidationWithoutExecutionTests(TempRootTestCase):
         report = sp.validate_plugin_folder(self.root, "autre_module")
 
         self.assertFalse(report["ok"])
-        self.assertIn("plugin:<attribut>", report["errors"][0])
+        self.assertIn("plugin:<attribute>", report["errors"][0])
 
     def test_unknown_plugin_is_an_error_not_an_exception(self):
         report = sp.validate_plugin_folder(self.root, "inconnu")
 
         self.assertFalse(report["ok"])
-        self.assertIn("dossier introuvable", report["errors"][0])
+        self.assertIn("folder not found", report["errors"][0])
 
     def test_search_must_be_async(self):
         """Le chargeur attend une coroutine : une méthode synchrone est refusée."""
@@ -327,7 +327,7 @@ class Plugin:
         report = sp.validate_plugin_folder(self.root, "dangereux")
 
         self.assertFalse(report["ok"])
-        self.assertTrue(any("appel interdit" in item for item in report["errors"]))
+        self.assertTrue(any("forbidden call" in item for item in report["errors"]))
 
     def test_a_missing_PluginOutput_is_only_a_warning(self):
         """Le contrat de sortie ne se vérifie qu'à l'exécution : c'est un doute."""

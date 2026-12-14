@@ -114,7 +114,7 @@ def make_fetch_url(source: Any = None):
                 timeout=budget + 1.0,
             )
         except asyncio.TimeoutError as exc:
-            raise TimeoutError(f"fetch_url : délai dépassé ({budget:g} s)") from exc
+            raise TimeoutError(f"fetch_url: timeout exceeded ({budget:g} s)") from exc
         bounded_text = str(text or "")[:PLUGIN_FETCH_MAX_TEXT_CHARS]
         passages = html_to_passages(
             bounded_text,

@@ -598,7 +598,7 @@ class CreatePluginTests(TempRootTestCase):
         self.assertEqual(sp.load_plugins("demo", root=self.root), ([], []))
         plugin, errors = sp.load_plugin("demo", root=self.root)
         self.assertIsNone(plugin)
-        self.assertIn("désactivé", errors[0])
+        self.assertIn("disabled", errors[0])
 
     def test_created_skeleton_runs_once_enabled(self):
         sp.create_plugin(self.root, "demo", "llm1")
@@ -962,18 +962,18 @@ class LoadApiTests(TempRootTestCase):
 
         plugin, errors = sp.load_plugin("absent", root=self.root)
         self.assertIsNone(plugin)
-        self.assertIn("non trouvé", errors[0])
+        self.assertIn("not found", errors[0])
 
         plugin, errors = sp.load_plugin("../alpha", root=self.root)
         self.assertIsNone(plugin)
-        self.assertIn("invalide", errors[0])
+        self.assertIn("invalid", errors[0])
 
     def test_include_disabled_explains_the_reason(self):
         write_plugin(self.root, "alpha", config="enabled = false\n")
 
         plugin, errors = sp.load_plugin("alpha", root=self.root)
         self.assertIsNone(plugin)
-        self.assertTrue(any("désactivé" in error for error in errors))
+        self.assertTrue(any("disabled" in error for error in errors))
 
         plugin, errors = sp.load_plugin("alpha", root=self.root, include_disabled=True)
         self.assertIsNotNone(plugin)
@@ -1068,7 +1068,7 @@ class TestPluginTests(TempRootTestCase):
         elapsed = time.monotonic() - started
 
         self.assertFalse(report["ok"])
-        self.assertIn("délai", report["errors"][0])
+        self.assertIn("timeout exceeded", report["errors"][0])
         self.assertLess(elapsed, 3.0)
 
     def test_target_mismatch_is_reported(self):
@@ -1077,7 +1077,7 @@ class TestPluginTests(TempRootTestCase):
         report = sp.test_plugin("alpha", root=self.root)
 
         self.assertFalse(report["ok"])
-        self.assertTrue(any("data interdit" in error for error in report["errors"]))
+        self.assertTrue(any("data forbidden" in error for error in report["errors"]))
 
     def test_contract_error_is_reported(self):
         write_plugin(self.root, "alpha", source=SYNC_SEARCH_PLUGIN.format(name="alpha"))
@@ -1113,7 +1113,7 @@ class TestPluginTests(TempRootTestCase):
         report = sp.test_plugin("alpha", root=self.root)
 
         self.assertFalse(report["ok"])
-        self.assertTrue(any("data dépasse" in error for error in report["errors"]))
+        self.assertTrue(any("data exceeds" in error for error in report["errors"]))
 
     def test_invalid_dict_output_is_refused(self):
         write_plugin(
@@ -1126,7 +1126,7 @@ class TestPluginTests(TempRootTestCase):
         report = sp.test_plugin("alpha", root=self.root)
 
         self.assertFalse(report["ok"])
-        self.assertTrue(any("sortie invalide" in error for error in report["errors"]))
+        self.assertTrue(any("invalid output" in error for error in report["errors"]))
 
     def test_disabled_plugin_is_reported_unless_included(self):
         write_plugin(self.root, "alpha", config="enabled = false\n")
@@ -1136,7 +1136,7 @@ class TestPluginTests(TempRootTestCase):
 
         report = sp.run_plugin_once("alpha", root=self.root)
         self.assertFalse(report["ok"])
-        self.assertIn("désactivé", report["errors"][0])
+        self.assertIn("disabled", report["errors"][0])
 
     def test_unknown_plugin_never_raises(self):
         report = sp.test_plugin("absent", root=self.root)
@@ -1392,7 +1392,7 @@ class UrlPluginTests(TempRootTestCase):
         report = self._run("veille", failing)
 
         self.assertFalse(report["ok"])
-        self.assertTrue(any("délai" in error for error in report["errors"]))
+        self.assertTrue(any("délai dépassé" in error for error in report["errors"]))
 
     def test_mcp_tool_returns_the_generated_output(self):
         from brained_search import plugin_tools

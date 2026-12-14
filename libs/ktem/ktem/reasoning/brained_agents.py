@@ -1057,9 +1057,9 @@ def delete_run(name, confirm_name: str = "") -> dict[str, Any]:
     expected = str(confirm_name or "").strip()
     if expected != label:
         raise saves.SaveError(
-            f"Suppression de `{label}` non confirmée : répétez le nom du run dans "
-            "`confirm_name` (demandez-le explicitement à l'utilisateur). Rien "
-            "n'a été supprimé."
+            f"Deletion of `{label}` not confirmed: repeat the run name in "
+            "`confirm_name` (ask the user for it explicitly). Nothing "
+            "was deleted."
         )
     source = saves.item_path(RUNS_KIND, label)
     if not source.is_file():

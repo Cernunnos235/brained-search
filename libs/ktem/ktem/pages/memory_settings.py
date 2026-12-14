@@ -1,10 +1,10 @@
-"""Sous-onglet « Memory settings » (page Settings) : les deux mémoires.
+"""SBus-Bnglet « Memory settings » (page Settings) : les deux mémoires.
 
 L'application garde deux mémoires distinctes (Mémoire/12.md, étape 6) :
 
 - **mémoire de recherche** (``web_memory.db``) : ce que les recherches ont
   déjà payé — extraits scrapés, synthèses, URL vues. Active par défaut :
-  c'est la valeur ajoutée, et une chatbox qui n'appelle que
+  c'est la value ajoutée, et une chatbox qui n'appelle que
   ``brained_search`` en bénéficie sans rien savoir ;
 - **mémoire personnelle** (``personal_memory.db``) : des faits **explicites**
   (« retiens que… »), inactive par défaut — c'est le consent gate : aucune
@@ -68,7 +68,7 @@ def _web_stats(user_id: str) -> dict:
         return {"enabled": False}
     web_path, _ = _store_paths(user_id)
     if not web_path.exists():
-        return {"enabled": True, "passages": 0, "note": "aucune recherche mémorisée"}
+        return {"enabled": True, "passages": 0, "note": "no search remembered"}
     from brained_search.memory_store import MemoryStore
 
     store = MemoryStore(web_path, personal=False, max_db_bytes=config.memory_max_db_bytes)
@@ -82,50 +82,49 @@ def _web_stats(user_id: str) -> dict:
 
 
 def _format_bytes(size: float) -> str:
-    for unit in ("o", "Kio", "Mio", "Gio"):
-        if size < 1024 or unit == "Gio":
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if size < 1024 or unit == "GiB":
             return f"{size:.1f} {unit}"
         size /= 1024
-    return f"{size:.1f} Gio"
+    return f"{size:.1f} GiB"
 
 
 def _stats_markdown(user_id: str) -> str:
     """Bilan lisible des deux mémoires de l'utilisateur."""
     web = _web_stats(user_id)
     config = _config()
-    lines = ["### Mémoire de recherche"]
+    lines = ["### Search memory"]
     if not web.get("enabled"):
-        lines.append("Désactivée (`WEB_MEMORY_ENABLED=false`).")
+        lines.append("Disabled (`WEB_MEMORY_ENABLED=false`).")
     elif "error" in web:
-        lines.append(f"Indisponible : {web['error']}")
+        lines.append(f"Unavailable: {web['error']}")
     else:
         by_kind = web.get("by_kind") or {}
         lines.append(
-            f"{web.get('passages', 0)} entrée(s) dont {web.get('passages_valid', 0)} "
-            f"encore valide(s) — extraits : {by_kind.get('passage', 0)}, "
-            f"synthèses : {by_kind.get('synthesis', 0)}, "
-            f"URL vues : {web.get('urls_seen', 0)}. "
+            f"{web.get('passages', 0)} entries, of which {web.get('passages_valid', 0)} "
+            f"still valid — excerpts: {by_kind.get('passage', 0)}, "
+            f"summaries: {by_kind.get('synthesis', 0)}, "
+            f"URLs seen: {web.get('urls_seen', 0)}. "
             f"Taille : {_format_bytes(web.get('size_bytes', 0))}."
         )
         model = str(web.get("embed_model") or "")
         lines.append(
-            "Recherche hybride (FTS5 + vecteurs)."
+            "Hybrid search (FTS5 + vectors)."
             if model
-            else "Recherche lexicale (FTS5) : aucun embedder vectorise la mémoire."
+            else "Lexical search (FTS5): no embedder vectorizes the memory."
         )
         if model:
             lines.append(f"Embedder : `{model}` ({web.get('embed_dim', '?')} dim).")
     lines.append("")
-    lines.append("### Mémoire personnelle")
+    lines.append("### Personal memory")
     if not config.personal_memory_enabled:
         lines.append(
-            "Désactivée (`PERSONAL_MEMORY_ENABLED=false`) : la base n'est pas "
-            "ouverte, `memory_save_fact` refuse poliment."
+            "Disabled (`PERSONAL_MEMORY_ENABLED=false`): the database is not opened; `memory_save_fact` politely refuses."
         )
     else:
         store = _personal_store(user_id)
         facts = store.list_facts() if store is not None else []
-        lines.append(f"{len(facts)} fait(s) retenu(s), base ouverte.")
+        lines.append(f"{len(facts)} fact(s) retained, database open.")
     return "\n".join(lines)
 
 
@@ -133,7 +132,7 @@ def _apply_toggles(web: bool, personal: bool) -> str:
     """Applique les interrupteurs pour la session et vide le cache d'orchestrateurs.
 
     Les variables d'environnement sont la seule source de vérité du pont
-    (``BrainedSearchConfig`` les lit à la construction) : la valeur cochée
+    (``BrainedSearchConfig`` les lit à la construction) : la value cochée
     l'emporte pour la session, l'``.env`` garde ses défauts au redémarrage.
     """
     from .brained_search_bridge import clear_orchestrators
@@ -142,11 +141,11 @@ def _apply_toggles(web: bool, personal: bool) -> str:
     os.environ["BRAINED_PERSONAL_MEMORY_ENABLED"] = "true" if personal else "false"
     clear_orchestrators()
     return (
-        "Appliqué : mémoire de recherche "
-        + ("**active**" if web else "**coupée**")
-        + ", mémoire personnelle "
-        + ("**active**" if personal else "**coupée**")
-        + " (vaut pour la session ; les défauts restent ceux du `.env`)."
+        "Applied: search memory "
+        + ("**active**" if web else "**off**")
+        + ", personal memory "
+        + ("**active**" if personal else "**off**")
+        + " (applies to the session; the defaults remain those of `.env`)."
     )
 
 
@@ -172,54 +171,54 @@ def _facts_rows(user_id: str) -> list[list]:
 def _save_fact(user_id: str, subject: str, relation: str, value: str) -> str:
     store = _personal_store(user_id)
     if store is None:
-        return "La mémoire personnelle est désactivée : activez-la ci-dessus."
+        return "Personal memory is disabled: enable it above."
     subject = (subject or "").strip()
     value = (value or "").strip()
     if not subject or not value:
-        return "Un fait exige un sujet et une valeur."
+        return "A fact requires a subject and a value."
     try:
         result = store.save_fact(
             subject=subject, relation=relation or "", value=value, provenance="user"
         )
     except Exception as exc:  # noqa: BLE001 - le panneau ne lève jamais
-        return f"Échec : {exc}"
-    return f"Retenu ({result['id'][:12]})."
+        return f"Failure: {exc}"
+    return f"Retained ({result['id'][:12]})."
 
 
 def _forget_fact(user_id: str, fact_id: str) -> str:
     store = _personal_store(user_id)
     if store is None:
-        return "La mémoire personnelle est désactivée."
+        return "Personal memory is disabled."
     fact_id = (fact_id or "").strip()
     if not fact_id:
-        return "Donnez l'identifiant du fait (colonne « id » du tableau)."
+        return "Enter the fact identifier (the “id” column of the table)."
     result = store.forget_fact(fact_id)
     if result.get("deleted"):
-        return "Fait oublié."
-    return f"Aucun fait portant l'identifiant « {fact_id[:16]} »."
+        return "Fact forgotten."
+    return f"Aucun fait portant lNo fact with identifier “{fact_id[:16]} »."
 
 
 def _purge_web(user_id: str) -> str:
     """Oubli de la mémoire de recherche de l'utilisateur du panneau."""
     web_path, _ = _store_paths(user_id)
     if not web_path.exists():
-        return "Aucune mémoire de recherche à vider."
+        return "No search memory to clear."
     from brained_search.memory_store import MemoryStore
 
     store = MemoryStore(web_path, personal=False, max_db_bytes=_config().memory_max_db_bytes)
     counts = store.delete_all()
     return (
-        f"Mémoire de recherche vidée : {counts.get('passages', 0)} entrée(s), "
-        f"{counts.get('urls_seen', 0)} URL vue(s)."
+        f"Search memory cleared: {counts.get('passages', 0)} entries, "
+        f"{counts.get('urls_seen', 0)} URL(s) seen."
     )
 
 
 def _purge_personal(user_id: str) -> str:
     store = _personal_store(user_id)
     if store is None:
-        return "La mémoire personnelle est désactivée."
+        return "Personal memory is disabled."
     counts = store.delete_all()
-    return f"Mémoire personnelle vidée : {counts.get('facts', 0)} fait(s)."
+    return f"Personal memory cleared: {counts.get('facts', 0)} fact(s)."
 
 
 def build_memory_settings_section(app) -> dict:
@@ -234,25 +233,20 @@ def build_memory_settings_section(app) -> dict:
     components: dict = {}
     with gr.Group():
         gr.Markdown(
-            "La **mémoire de recherche** garde ce que les recherches ont déjà "
-            "payé (extraits, synthèses, URL) et le réutilise — meilleur "
-            "classement, scrapes évités. La **mémoire personnelle** retient des "
-            "faits explicites (« retiens que… ») ; elle est **désactivée par "
-            "défaut** et sa base n'est pas ouverte tant qu'elle ne l'est pas."
+            "The **search memory** keeps what searches have already paid for (excerpts, summaries, URLs) and reuses it — better ranking, avoided scrapes. The **personal memory** stores explicit facts (“remember that…”); it is **disabled by default** and its database stays closed until enabled."
         )
         with gr.Row():
             web_toggle = gr.Checkbox(
-                label="Mémoire de recherche",
+                label="Search memory",
                 value=config.web_memory_enabled,
-                info="WEB_MEMORY_ENABLED dans le .env ; vaut pour la session.",
+                info="WEB_MEMORY_ENABLED in .env; applies to the session.",
             )
             personal_toggle = gr.Checkbox(
-                label="Mémoire personnelle (faits)",
+                label="Personal memory (facts)",
                 value=config.personal_memory_enabled,
-                info="PERSONAL_MEMORY_ENABLED dans le .env ; consentement "
-                "requis — aucun fait n'est stocké sans activation.",
+                info="PERSONAL_MEMORY_ENABLED in .env; consent required — no fact is stored without activation.",
             )
-            apply_btn = gr.Button("Appliquer", size="sm", scale=0)
+            apply_btn = gr.Button("Apply", size="sm", scale=0)
         apply_msg = gr.Markdown()
         apply_btn.click(
             _apply_toggles,
@@ -260,34 +254,34 @@ def build_memory_settings_section(app) -> dict:
             outputs=[apply_msg],
         )
 
-        refresh_btn = gr.Button("Rafraîchir l'état", size="sm")
+        refresh_btn = gr.Button("Refresh status", size="sm")
         # l'état initial ne lit **aucune** base : la page est construite au
         # démarrage du serveur, avant tout login — les données d'un utilisateur
         # ne sont lues que sur son clic, avec son identifiant de session
         stats_box = gr.Markdown(
-            "Cliquez « Rafraîchir l'état » pour lire vos deux mémoires."
+            "Click “Refresh status” to read your two memories."
         )
         refresh_btn.click(
             _stats_markdown, inputs=[user_id], outputs=[stats_box]
         )
 
-        with gr.Accordion("Faits personnels — lire, corriger, supprimer", open=False):
+        with gr.Accordion("Personal facts — read, edit, delete", open=False):
             facts_table = gr.Dataframe(
-                headers=["id", "sujet", "relation", "valeur", "provenance", "maj"],
+                headers=["id", "subject", "relation", "value", "provenance", "maj"],
                 datatype=["str", "str", "str", "str", "str", "str"],
                 value=[],
                 type="array",
                 interactive=False,
             )
-            facts_refresh = gr.Button("Recharger les faits", size="sm")
+            facts_refresh = gr.Button("Reload facts", size="sm")
             facts_refresh.click(_facts_rows, inputs=[user_id], outputs=[facts_table])
             with gr.Row():
-                new_subject = gr.Textbox(label="Sujet", placeholder="mon VPN")
+                new_subject = gr.Textbox(label="Subject", placeholder="my VPN")
                 new_relation = gr.Textbox(
                     label="Relation (option)", placeholder="date d'expiration"
                 )
-                new_value = gr.Textbox(label="Fait", placeholder="expire en mars 2027")
-            save_btn = gr.Button("Retenir ce fait", size="sm")
+                new_value = gr.Textbox(label="Fact", placeholder="expires in March 2027")
+            save_btn = gr.Button("Remember this fact", size="sm")
             save_msg = gr.Markdown()
             save_btn.click(
                 _save_fact,
@@ -296,11 +290,11 @@ def build_memory_settings_section(app) -> dict:
             )
             with gr.Row():
                 forget_id = gr.Textbox(
-                    label="Identifiant du fait à oublier", placeholder="a1b2c3…"
+                    label="ID of the fact to forget", placeholder="a1b2c3…"
                 )
-                forget_btn = gr.Button("Oublier ce fait", size="sm")
+                forget_btn = gr.Button("Forget this fact", size="sm")
                 purge_personal_btn = gr.Button(
-                    "Vider la mémoire personnelle", size="sm", variant="stop"
+                    "Clear personal memory", size="sm", variant="stop"
                 )
             forget_msg = gr.Markdown()
             forget_btn.click(
@@ -310,15 +304,12 @@ def build_memory_settings_section(app) -> dict:
                 _purge_personal, inputs=[user_id], outputs=[forget_msg]
             )
 
-        with gr.Accordion("Mémoire de recherche — oubli", open=False):
+        with gr.Accordion("Search memory — purge", open=False):
             gr.Markdown(
-                "Vider cette mémoire ne change aucune donnée source : elle "
-                "repartira vide à la prochaine recherche. Les fenêtres de "
-                "validité expirées sont purgées automatiquement une fois par "
-                "jour."
+                "Clearing this memory changes no source data: it will be empty again on the next search. Expired validity windows are purged automatically once a day."
             )
             purge_web_btn = gr.Button(
-                "Oublier la mémoire de recherche", size="sm", variant="stop"
+                "Clear search memory", size="sm", variant="stop"
             )
             purge_msg = gr.Markdown()
             purge_web_btn.click(_purge_web, inputs=[user_id], outputs=[purge_msg])

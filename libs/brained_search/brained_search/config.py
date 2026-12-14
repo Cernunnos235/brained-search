@@ -177,13 +177,14 @@ DEFAULT_LLM_ATTEMPT_TIMEOUT_S = 45.0
 # mangeaient ainsi la deadline de ``fast_search``, la présélection puis le
 # scraping ne recevaient plus rien et la recherche rendait **zéro** passage,
 # à l'échéance, justement quand le client coupait. Les trois étapes de ``fast``
-# (recherche Web 9,5 s, présélection sel_LLM 7 s, scraping 11,5 s) tiennent en
-# 28 s, laissant 1 s de la deadline à la fusion et au reranking : la réponse
-# part avant les 30 s que coupent la plupart des chatbots, avec une seconde de
-# marge pour la sérialisation et le transport. Ces plafonds sont des **plafonds**,
+# (recherche Web 9,5 s, présélection sel_LLM 17 s, scraping 7 s) tiennent en
+# 33,5 s, au-delà des 29 s de la deadline, laissant 1 s de celle-ci à la fusion
+# et au reranking : la réponse part avant les 30 s que coupent la plupart des
+# chatbots, avec une seconde de marge pour la sérialisation et le transport.
+# Ces plafonds sont des **plafonds**,
 # pas des réservations : chaque étape prend ``min(plafond, temps restant)`` et
 # l'échéance arbitre, d'où une somme (33,5 s) supérieure à la deadline. Mesuré
-# dans l'application : la recherche rend en ~4 s, la présélection prend 8 à 12 s,
+# dans l'application : la recherche rend en ~4 s, la présélection prend 8 à 17 s,
 # la lecture 13 s — la somme réelle tient dans les 29 s.
 #
 # La répartition a été refaite deux fois, sur mesure, et la seconde fois pour
@@ -196,13 +197,20 @@ DEFAULT_LLM_ATTEMPT_TIMEOUT_S = 45.0
 # présélection sur une échéance de 87 s. La lecture, elle, n'est plafonnée que
 # pour les profils qui synthétisent (``scrape_left``), et pour ``fast`` elle
 # prend le reste de la deadline : son quota ne borne que la vague spéculative,
-# lancée pendant la présélection. D'où 12 s de présélection : le seul sel_LLM
+# lancée pendant la présélection. D'où 17 s de présélection : le seul sel_LLM
 # gratuit qui rend un JSON fiable, ``meta/muse-ember-1.1:free`` en
 # ``reasoning_effort=medium`` et 4 000 jetons, rend 8 URL sur 8 en 4,6 à 11 s
 # selon la charge du fournisseur (mesuré sur le prompt réel, 12 et 24
 # candidats : le nombre de candidats ne change pas le délai, le raisonnement
-# oui). La recherche garde 9,5 s, où tient son délai client de 8,5 s plus 0,7 s
-# de backoff, et la lecture 12 s.
+# oui), et **17 s** est la valeur qui a cessé de le couper (4.md §4.48) : à 12 s
+# le plafond était atteint à la seconde près sur deux ``fast_search`` d'affilée
+# (``select`` 12,01 s puis 12,0 s, ``used_fallback: true``), donc le modèle
+# n'avait jamais le temps de rendre son JSON et les règles classaient à sa
+# place. Les 5 s viennent du plafond de scraping, ramené de 12 à 7 s : pour
+# ``fast`` il ne borne que la vague spéculative, et la lecture prend le reste de
+# l'échéance — c'est la présélection, seul étage dont le résultat est un choix,
+# qui doit être servie. La recherche garde 9,5 s, où tient son délai client de
+# 8,5 s plus 0,7 s de backoff.
 #
 # ``stage_share`` fait le même travail en **parts de la deadline**
 # (``balanced`` et ``extended``), pour une raison mesurée : sans plafond,
@@ -238,7 +246,7 @@ PROFILES: dict[str, dict] = {
         "second_pass": False,
         "synthesize": False,
         "max_keyword_sets": 3,
-        "stage_caps": {"search": 9.5, "select": 12.0, "scrape": 12.0},
+        "stage_caps": {"search": 9.5, "select": 17.0, "scrape": 7.0},
         "locks": {"query_variants": 0, "second_pass": False},
     },
     "balanced": {

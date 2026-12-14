@@ -107,19 +107,19 @@ def test_overview_is_built_from_manifests_without_importing_code(tab, plugins_ro
     assert tab.plugin_table.value["headers"] == plugin_api.TABLE_HEADERS
     rows = _table_rows(tab)
     own = [list(r) for r in rows if list(r)[0] == "demo"]
-    assert len(own) == 1, "la racine testée décrit exactement son plugin"
+    assert len(own) == 1, "la racine testede décrit exactement son plugin"
     assert len(rows) == 1, "plus aucun plugin intégré : le paquet n'en livre pas"
     row = own[0]
     assert row[0] == "demo"
-    assert row[1] == "oui", "installé"
-    assert row[2] == "non", "pas dans la liste (allowlist vide)"
-    assert row[3] == "non", "actif exige enabled + liste"
+    assert row[1] == "yes", "installed"
+    assert row[2] == "no", "not in the list (empty allowlist)"
+    assert row[3] == "no", "active requires enabled + list"
     assert row[4] == "llm2"
     assert row[5] == "brief"
     assert row[6] == "fast, balanced"
-    assert row[7] == "fichiers de travail", "source"
-    assert str(plugins_root / "demo") in row[8], "chemin effectif"
-    assert row[9] == "fichiers de travail", "version active"
+    assert row[7] == "working files", "source"
+    assert str(plugins_root / "demo") in row[8], "effective path"
+    assert row[9] == "working files", "active version"
     assert row[10] == "v0001"
     assert row[11] == "—"
 
@@ -129,8 +129,8 @@ def test_active_state_requires_enabled_and_allowlist(plugins_root, monkeypatch):
     monkeypatch.setenv("BRAINED_PIPELINE_PLUGINS", "demo")
     built = _build_tab()
     row = list(_table_rows(built)[0])
-    assert row[2] == "oui", "dans la liste"
-    assert row[3] == "oui", "enabled + autorisé = actif"
+    assert row[2] == "yes", "in the list"
+    assert row[3] == "yes", "enabled + allowed = active"
 
 
 def test_empty_root_shows_the_guidance_message(plugins_root, tmp_path, monkeypatch):
@@ -144,7 +144,7 @@ def test_empty_root_shows_the_guidance_message(plugins_root, tmp_path, monkeypat
 
     built = _build_tab()
 
-    assert "Aucun plugin" in built.plugins_empty_message.value
+    assert "No plugin" in built.plugins_empty_message.value
     assert not [row for row in _table_rows(built) if row]
 
 
@@ -167,7 +167,7 @@ def test_no_plugins_at_all_shows_a_clear_message(plugins_root, tmp_path, monkeyp
 
     built = _build_tab()
 
-    assert "Aucun plugin dans" in built.plugins_empty_message.value
+    assert "No plugin in" in built.plugins_empty_message.value
     assert str(empty) in built.plugins_empty_message.value
     assert not any(row and any(row) for row in _table_rows(built))
 
@@ -181,14 +181,14 @@ def test_activation_adds_to_the_list_and_enables_the_plugin(tab, monkeypatch):
     )
 
     warning = tab.activate_plugin("demo", False)
-    assert "case de confiance" in warning
+    assert "trust checkbox" in warning
     assert captured == {}
 
     message = tab.activate_plugin("demo", True)
-    assert "activé" in message
+    assert "enabled" in message
     assert captured["allowlist"] == ["demo"], "ajout à la liste persistée"
     assert captured["enabled"] == {"demo": True}
-    assert "MCP hébergé" in message, "limite/redémarrage affiché"
+    assert "Hosted MCP server" in message, "limit/restart displayed"
 
 
 def test_activation_falls_back_to_allowlist_and_enabled(tab, monkeypatch):
@@ -211,7 +211,7 @@ def test_activation_falls_back_to_allowlist_and_enabled(tab, monkeypatch):
 
     message = tab.activate_plugin("demo", True)
 
-    assert "activé" in message
+    assert "enabled" in message
     assert calls == [("allowlist", ["demo"]), ("enabled", "demo", True)]
 
 
@@ -229,11 +229,11 @@ def test_disable_only_changes_enabled_and_unlist_removes_from_list(tab, monkeypa
 
     monkeypatch.setattr(plugin_api, "apply_plugin_settings", _apply_settings)
 
-    assert "désactivé" in tab.disable_plugin("demo")
+    assert "disabled" in tab.disable_plugin("demo")
     assert calls[0] == ("demo", False)
 
     # hors liste, « Retirer de la liste » laisse la liste vide
-    assert "retiré de la liste" in tab.unlist_plugin("demo")
+    assert "removed from the list" in tab.unlist_plugin("demo")
     assert ("list", []) in calls
 
 
@@ -248,8 +248,8 @@ def test_enable_on_disk_is_a_separate_action(tab, monkeypatch):
     message = tab.enable_plugin_on_disk("demo")
 
     assert calls == [("demo", True)]
-    assert "sur disque" in message
-    assert "ne sera donc pas exécuté" in message
+    assert "on disk" in message
+    assert "will not run" in message
 
 
 def test_root_is_resolved_at_call_not_from_the_frozen_textbox(
@@ -292,7 +292,7 @@ def test_plugin_config_is_written_through_the_agreed_api(tab, monkeypatch):
         "api_url = https://example.org/search",
     )
 
-    assert "enregistrée" in message
+    assert "saved" in message
     assert recorded["name"] == "demo"
     assert recorded["values"] == {
         "max_results": 5,
@@ -320,15 +320,15 @@ def test_files_can_be_read_and_written_only_with_confirmation(tab, monkeypatch):
     )
 
     status, update = tab.open_plugin_file("demo", "plugin.py")
-    assert "chargé" in status
+    assert "loaded" in status
     assert update["value"] == "# demo\n"
 
     refused = tab.save_plugin_file("demo", "plugin.py", "# new\n", False)
-    assert "Cochez" in refused
+    assert "Tick" in refused
     assert written == {}
 
     saved = tab.save_plugin_file("demo", "plugin.py", "# new\n", True)
-    assert "enregistré" in saved
+    assert "saved" in saved
     assert written == {
         "name": "demo",
         "filename": "plugin.py",
@@ -368,8 +368,8 @@ def test_test_plugin_shows_bounded_output_and_keeps_activation_state(tab, monkey
         "demo", "un brief suffisamment long", "python, version\njournal", "fr, en"
     )
 
-    assert "testé" in message
-    assert "L'état d'activation est inchangé" in message
+    assert "tested" in message
+    assert "enabled state is unchanged" in message
     assert "hits" in message
     assert seen["sets"] == [["python", "version"], ["journal"]]
     assert seen["languages"] == ["fr", "en"]
@@ -381,7 +381,7 @@ def test_test_plugin_shows_bounded_output_and_keeps_activation_state(tab, monkey
         lambda *args, **kwargs: {"ok": True, "output": "x" * 10_000},
     )
     long = tab.test_plugin("demo", "brief", "python", "fr")
-    assert "tronqué" in long
+    assert "truncated" in long
     assert len(long) < 6_000
 
 
@@ -406,7 +406,7 @@ def test_the_tab_test_always_runs_in_the_sandbox(tab, plugins_root, monkeypatch)
 
     assert seen["isolate"] is True
     assert seen["include_disabled"] is True
-    assert "testé" in message
+    assert "tested" in message
 
 
 def test_the_agent_authorization_is_issued_by_the_interface_only(tab, plugins_root):
@@ -415,7 +415,7 @@ def test_the_agent_authorization_is_issued_by_the_interface_only(tab, plugins_ro
         "demo", "un brief suffisamment long", "python, version\njournal", "fr, en"
     )
 
-    assert "Jeton d'autorisation" in message
+    assert "Authorization token" in message
     token = message.split("```text\n", 1)[1].split("```", 1)[0].strip()
     assert len(token) == 32
 
@@ -433,7 +433,7 @@ def test_the_agent_authorization_is_issued_by_the_interface_only(tab, plugins_ro
         [["python", "version"], ["journal"]],
         ["fr", "en"],
     )
-    assert "Sélectionnez" in tab.authorize_plugin_test(None, "brief", "python", "fr")
+    assert "Select" in tab.authorize_plugin_test(None, "brief", "python", "fr")
 
 
 def test_snapshot_activate_and_restore_call_the_agreed_api(tab, monkeypatch):
@@ -456,7 +456,7 @@ def test_snapshot_activate_and_restore_call_the_agreed_api(tab, monkeypatch):
     assert calls == [("snapshot", "demo")]
 
     assert "v0001" in tab.activate_plugin_version("demo", "v0001", True)
-    assert "fichiers de travail" in tab.restore_plugin_files("demo", True)
+    assert "working files" in tab.restore_plugin_files("demo", True)
     assert calls == [
         ("snapshot", "demo"),
         ("activate", "demo", "v0001"),
@@ -481,8 +481,8 @@ def test_export_and_import_archives(tab, monkeypatch, tmp_path):
     assert update["value"] == str(archive)
 
     message = tab.import_plugin_archive("demo", str(archive), True)
-    assert "importée" in message
-    assert "toujours désactivé" in message
+    assert "imported" in message
+    assert "always disabled" in message
     assert imported == {"path": str(archive), "overwrite": True}
 
 
@@ -492,10 +492,10 @@ def test_validation_runs_without_importing_the_plugin(tab):
 
     # la structure est jugée sans exécuter le module : l'attribut `Plugin`
     # manque dans ce fixture, mais l'erreur d'import du code n'apparaît pas
-    assert "attribut « Plugin » absent de plugin.py" in message
+    assert "attribute “Plugin” missing from plugin.py" in message
     assert "plugin code imported at render" not in message
-    assert "aucun code exécuté" in message
-    assert "jamais testé" in message
+    assert "no code executed" in message
+    assert "never tested" in message
 
 
 def test_validation_reports_the_manifest_errors(tab, plugins_root):
@@ -504,13 +504,13 @@ def test_validation_reports_the_manifest_errors(tab, plugins_root):
 
     message = tab.validate_plugin("demo")
 
-    assert "erreur" in message
-    assert "syntaxe invalide" in message
-    assert "aucun code exécuté" in message
+    assert "error" in message
+    assert "invalid syntax" in message
+    assert "no code executed" in message
 
 
 def test_validation_needs_a_selection(tab):
-    assert "Sélectionnez" in tab.validate_plugin("")
+    assert "Select" in tab.validate_plugin("")
 
 
 def test_create_skeleton_calls_the_agreed_api(tab, monkeypatch):
@@ -524,8 +524,8 @@ def test_create_skeleton_calls_the_agreed_api(tab, monkeypatch):
 
     message = tab.create_plugin("demo2", "scraper", "both", "hits")
 
-    assert "créé" in message
-    assert "désactivé" in message
+    assert "created" in message
+    assert "disabled" in message
     assert created == {
         "name": "demo2",
         "target": "scraper",
@@ -562,23 +562,23 @@ def test_create_url_plugin_and_its_test_activate_actions(tab, monkeypatch):
     )
 
     message, name_update = tab.create_url_plugin(
-        "urlplug", "https://exemple.org/?q={query}", "Ma source"
+        "urlplug", "https://exemple.org/?q={query}", "My source"
     )
-    assert "créé" in message
-    assert "désactivé" in message
+    assert "created" in message
+    assert "disabled" in message
     assert name_update["value"] == "urlplug"
     assert created["name"] == "urlplug"
     assert created["url"] == "https://exemple.org/?q={query}"
-    assert created["title"] == "Ma source"
+    assert created["title"] == "My source"
 
     test_message = tab.test_url_plugin("urlplug")
-    assert "testé" in test_message
+    assert "tested" in test_message
     assert tested["name"] == "urlplug"
     assert tested["services"] is not None, "services du pipeline injectés"
     assert getattr(tested["services"], "fetch_url", None) is not None
 
     activation = tab.activate_url_plugin("urlplug", True)
-    assert "activé" in activation
+    assert "enabled" in activation
 
 
 def test_url_plugin_name_is_derived_when_blank(tab, monkeypatch):
@@ -594,7 +594,7 @@ def test_url_plugin_name_is_derived_when_blank(tab, monkeypatch):
         "", "https://www.exemple.org/docs/page.html", ""
     )
 
-    assert "créé" in message
+    assert "created" in message
     assert created["name"].startswith("page_exemple_org_docs_page")
     assert name_update["value"] == created["name"]
 
@@ -643,9 +643,9 @@ def test_url_plugin_refuses_reserved_or_invalid_names(tab, monkeypatch):
     invalid, _ = tab.create_url_plugin("Mon Plugin", "https://exemple.org/page", "")
 
     assert reserved.startswith("❌")
-    assert "réservé" in reserved
+    assert "Reserved" in reserved
     assert invalid.startswith("❌")
-    assert "invalide" in invalid
+    assert "Invalid" in invalid
     assert calls == []
 
 
@@ -661,27 +661,27 @@ def test_url_plugin_warns_about_userinfo_and_tokens_without_blocking(tab, monkey
     token_message, _ = tab.create_url_plugin(
         "", "https://exemple.org/search?q=python&api_key=secret", ""
     )
-    assert "ressemblent à un jeton" in token_message
+    assert "look like a token" in token_message
     assert "api_key" in token_message
-    assert "créé" in token_message
+    assert "created" in token_message
 
     userinfo_message, _ = tab.create_url_plugin(
         "", "https://user:pass@exemple.org/page", ""
     )
-    assert "identifiants" in userinfo_message
-    assert "créé" in userinfo_message
+    assert "credentials" in userinfo_message
+    assert "created" in userinfo_message
 
     # les paramètres de recherche légitimes ne déclenchent pas d'avertissement
     clean_message, _ = tab.create_url_plugin(
         "", "https://exemple.org/search?q=python&page=2", ""
     )
-    assert "ressemblent à un jeton" not in clean_message
-    assert "créé" in clean_message
+    assert "look like a token" not in clean_message
+    assert "created" in clean_message
 
 
 def test_download_page_url_is_persisted_and_rendered_as_a_link(tab, tmp_path):
     status = tab.save_download_url("https://exemple.org/plugins")
-    assert "enregistrée" in status
+    assert "saved" in status
     saved = json.loads(
         (tmp_path / "saves" / "plugins_page.json").read_text(encoding="utf-8")
     )
@@ -757,14 +757,14 @@ def test_activation_restarts_the_hosted_mcp_when_available(plugins_root, monkeyp
 
     def _restart(target):
         restarted.append(target)
-        return "Serveur MCP hébergé redémarré."
+        return "Hosted MCP server restarted."
 
     monkeypatch.setattr(mcp_server, "restart_mcp_server", _restart)
 
     message = built.activate_plugin("demo", True)
 
     assert restarted == [app]
-    assert "Serveur MCP hébergé redémarré" in message
+    assert "Hosted MCP server restarted" in message
 
 
 def test_mcp_selection_warning_names_excluded_plugin_tools(tab, monkeypatch):
@@ -773,7 +773,7 @@ def test_mcp_selection_warning_names_excluded_plugin_tools(tab, monkeypatch):
     )
 
     all_tools = tab._plugin_mcp_warning(None)
-    assert "tous les outils" in all_tools
+    assert "all tools" in all_tools
     assert "plugin_demo" in all_tools
 
     excluded = tab._plugin_mcp_warning({"brained_search"})

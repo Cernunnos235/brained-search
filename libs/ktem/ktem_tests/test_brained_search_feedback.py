@@ -61,7 +61,7 @@ def test_the_interface_records_a_verdict_for_the_last_search(page, saves_dir):
 def test_a_verdict_without_a_search_is_refused(page, saves_dir):
     message = _feedback(page, "bad", "")
 
-    assert "Lancez d'abord une recherche" in message
+    assert "Run a search first" in message
     assert not kit.feedback_path().exists()
 
 
@@ -139,7 +139,7 @@ def test_add_to_benchmark_happy_path_with_sources(page, saves_dir):
         sources=["rag", "web"],
     )
 
-    assert "ajouté au banc" in message
+    assert "added to the benchmark" in message
     path = kit.benchmark_cases_path()
     cases = json.loads(path.read_text(encoding="utf-8")).get("cases")
     assert cases
@@ -153,13 +153,13 @@ def test_add_to_benchmark_happy_path_with_sources(page, saves_dir):
 def test_add_to_benchmark_without_a_search_is_refused(page, saves_dir):
     message = _add_to_benchmark(page, "", "Un brief suffisamment long ici.")
 
-    assert "Lancez d'abord une recherche" in message
+    assert "Run a search first" in message
 
 
 def test_add_to_benchmark_with_a_short_brief_is_refused(page, saves_dir):
     message = _add_to_benchmark(page, "abc123", "court")
 
-    assert "10 caractères" in message
+    assert "10 characters" in message
 
 
 def test_the_agent_cannot_write_a_verdict(saves_dir):

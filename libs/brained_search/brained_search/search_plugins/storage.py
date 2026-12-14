@@ -83,7 +83,7 @@ MAX_PLUGIN_FILE_BYTES = 200_000
 #: Gabarits de ``plugin.py`` proposés à la création. ``echo`` (défaut) accepte
 #: les quatre cibles et ne lit rien hors du contexte ; les autres montrent la
 #: forme attendue par une cible, sans réseau tant que ``config.toml`` ne
-#: déclare pas d'URL ou de texte (un gabarit créé reste donc inerte).
+#: declares pas d'URL ou de texte (un gabarit créé reste donc inerte).
 TEMPLATES: tuple[str, ...] = ("echo", "data", "fetch", "hits", "passages")
 #: Cibles acceptées par chaque gabarit.
 TEMPLATE_TARGETS: dict[str, tuple[str, ...]] = {
@@ -99,7 +99,7 @@ MAX_ARCHIVE_BYTES = 2_000_000
 MAX_ARCHIVE_UNCOMPRESSED = 2_000_000
 #: Nombre maximal de fichiers dans une archive importée.
 MAX_ARCHIVE_ENTRIES = 20
-#: Clés de ``config.toml`` : caractères sûrs, pas de point (donc pas de
+#: Clés de ``config.toml`` : characters sûrs, pas de point (donc pas de
 #: section) ni de séparateur de chemin.
 _CONFIG_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 #: Longueur maximale d'une valeur texte de ``config.toml`` saisie par l'UI.
@@ -158,7 +158,7 @@ def _toml_loads(text: str) -> dict[str, Any]:
             return _toml_module.loads(text)
         except Exception as exc:  # tomllib.TOMLDecodeError, UnicodeDecodeError…
             raise ValueError(
-                "config.toml illisible : syntaxe TOML non reconnue"
+                "config.toml unreadable: unrecognized TOML syntax"
             ) from exc
     return _fallback_toml(text)
 
@@ -180,13 +180,13 @@ def _fallback_toml(text: str) -> dict[str, Any]:
         if line.startswith("[") and line.endswith("]"):
             parts = [part.strip() for part in line[1:-1].split(".")]
             if not all(parts):
-                raise ValueError(f"config.toml : section invalide (ligne {lineno})")
+                raise ValueError(f"config.toml: invalid section (line {lineno})")
             section = parts
             continue
         key, separator, value = line.partition("=")
         key = key.strip()
         if not separator or not key:
-            raise ValueError(f"config.toml : « clé = valeur » attendu (ligne {lineno})")
+            raise ValueError(f"config.toml: expected “key = value” (line {lineno})")
         node = data
         for part in section:
             child = node.get(part)
@@ -226,7 +226,7 @@ def _fallback_scalar(value: str) -> Any:
         try:
             return json.loads(value)
         except json.JSONDecodeError as exc:
-            raise ValueError("config.toml : chaîne mal échappée") from exc
+            raise ValueError("config.toml: badly escaped string") from exc
     if value.startswith("'") and value.endswith("'") and len(value) >= 2:
         return value[1:-1]
     lowered = value.lower()
@@ -260,24 +260,21 @@ def _normalize_profiles(value: Any) -> tuple[Optional[list[str]], Optional[str]]
         items = list(value)
     else:
         return None, (
-            "profils invalides : liste de noms de profils attendue "
-            "(fast, balanced, extended)"
+            "invalid profiles: expected a list of profile names (fast, balanced, extended)"
         )
     profiles: list[str] = []
     for item in items:
         if not isinstance(item, str) or not item.strip():
-            return None, "profils invalides : nom de profil vide ou non textuel"
+            return None, "invalid profiles: empty or non-text profile name"
         name = PROFILE_ALIASES.get(item.strip().lower())
         if name is None:
             return None, (
-                "profil inconnu ; profils admis : fast, balanced, extended "
-                "(alias : deep/long, fast_search/brained_search/"
-                "deep_brained_search)"
+                "unknown profile; allowed profiles: fast, balanced, extended (aliases: deep/long, fast_search/brained_search/deep_brained_search)"
             )
         if name not in profiles:
             profiles.append(name)
     if not profiles:
-        return None, "profils invalides : liste vide"
+        return None, "invalid profiles: empty list"
     return profiles, None
 
 
@@ -318,7 +315,7 @@ def _normalize_config(raw: Any) -> tuple[dict[str, Any], list[str], bool]:
     if raw is None:
         return {}, errors, True
     if not isinstance(raw, dict):
-        return {}, ["config.toml doit contenir une table TOML"], True
+        return {}, ["config.toml must contain a TOML table"], True
     config = dict(raw)
     enabled = True
 
@@ -327,7 +324,7 @@ def _normalize_config(raw: Any) -> tuple[dict[str, Any], list[str], bool]:
         if isinstance(value, bool):
             enabled = value
         else:
-            errors.append("config.toml : « enabled » doit être un booléen (ignoré)")
+            errors.append("config.toml: “enabled” must be a boolean (ignored)")
             config.pop("enabled", None)
 
     if "timeout_s" in config:
@@ -338,7 +335,7 @@ def _normalize_config(raw: Any) -> tuple[dict[str, Any], list[str], bool]:
                 raise ValueError
         except (TypeError, ValueError):
             errors.append(
-                "config.toml : « timeout_s » doit être un nombre positif (ignoré)"
+                "config.toml: “timeout_s” must be a positive number (ignored)"
             )
             config.pop("timeout_s", None)
         else:
@@ -347,13 +344,13 @@ def _normalize_config(raw: Any) -> tuple[dict[str, Any], list[str], bool]:
     if "max_results" in config:
         value = config["max_results"]
         if isinstance(value, bool) or not isinstance(value, int):
-            errors.append("config.toml : « max_results » doit être un entier (ignoré)")
+            errors.append("config.toml: “max_results” must be an integer (ignored)")
             config.pop("max_results", None)
         elif value > MAX_PLUGIN_RESULTS:
             config["max_results"] = MAX_PLUGIN_RESULTS
         elif value < 1:
             errors.append(
-                "config.toml : « max_results » doit valoir au moins 1 (ignoré)"
+                "config.toml: “max_results” must be at least 1 (ignored)"
             )
             config.pop("max_results", None)
         else:
@@ -367,7 +364,7 @@ def _normalize_config(raw: Any) -> tuple[dict[str, Any], list[str], bool]:
                 raise ValueError
         except (TypeError, ValueError):
             errors.append(
-                "config.toml : « weight » doit être un nombre entre 0 et 10 " "(ignoré)"
+                "config.toml: “weight” must be a number between 0 and 10 (ignored)"
             )
             config.pop("weight", None)
         else:
@@ -376,7 +373,7 @@ def _normalize_config(raw: Any) -> tuple[dict[str, Any], list[str], bool]:
     if "profiles" in config:
         profiles, profile_error = _normalize_profiles(config["profiles"])
         if profile_error:
-            errors.append(f"config.toml : {profile_error} (ignoré)")
+            errors.append(f"config.toml : {profile_error} (ignored)")
             config.pop("profiles", None)
         else:
             config["profiles"] = profiles
@@ -385,7 +382,7 @@ def _normalize_config(raw: Any) -> tuple[dict[str, Any], list[str], bool]:
         if isinstance(config["local"], bool):
             config["local"] = bool(config["local"])
         else:
-            errors.append("config.toml : « local » doit être un booléen (ignoré)")
+            errors.append("config.toml: “local” must be a boolean (ignored)")
             config.pop("local", None)
 
     return config, errors, enabled
@@ -403,19 +400,19 @@ def _toml_scalar(value: Any, key: str) -> str:
         return str(value)
     if isinstance(value, float):
         if not math.isfinite(value):
-            raise ValueError(f"config.toml : « {key} » doit être un nombre fini")
+            raise ValueError(f"config.toml : « {key}” must be a finite number")
         return repr(value)
     if isinstance(value, str):
         if "\x00" in value:
-            raise ValueError(f"config.toml : « {key} » contient un octet nul")
+            raise ValueError(f"config.toml : « {key}” contains a null byte")
         if len(value) > MAX_CONFIG_STRING_CHARS:
             raise ValueError(
-                f"config.toml : « {key} » dépasse {MAX_CONFIG_STRING_CHARS} caractères"
+                f"config.toml : « {key}” exceeds {MAX_CONFIG_STRING_CHARS} characters"
             )
         return json.dumps(value, ensure_ascii=False)
     raise ValueError(
         f"config.toml : « {key} » a un type non pris en charge "
-        "(str, int, float, bool ou liste de ces valeurs attendu)"
+        "(str, int, float, bool ou liste de ces valeurs expected)"
     )
 
 
@@ -435,7 +432,7 @@ def _toml_dumps(data: dict[str, Any]) -> str:
             return f"{key} = {_toml_scalar(value, key)}"
         if len(value) > MAX_CONFIG_LIST_ITEMS:
             raise ValueError(
-                f"config.toml : « {key} » dépasse {MAX_CONFIG_LIST_ITEMS} éléments"
+                f"config.toml : « {key}” exceeds {MAX_CONFIG_LIST_ITEMS} items"
             )
         rendered = ", ".join(_toml_scalar(item, key) for item in value)
         return f"{key} = [{rendered}]"
@@ -449,7 +446,7 @@ def _toml_dumps(data: dict[str, Any]) -> str:
             continue
         if not _CONFIG_KEY_RE.match(str(key)):
             raise ValueError(
-                f"config.toml : clé « {key} » invalide "
+                f"config.toml: key “{key} » invalide "
                 "(lettres, chiffres, « _ » et « - », sans point)"
             )
         lines.append(render(key, data[key]))
@@ -461,7 +458,7 @@ def _validate_config_key(key: Any) -> str:
     """Valide le nom d'une clé de ``config.toml`` saisie par l'interface."""
     if not isinstance(key, str) or not _CONFIG_KEY_RE.match(key):
         raise ValueError(
-            f"config.toml : clé {key!r} invalide (lettres, chiffres, « _ » et "
+            f"config.toml: key {key!r} invalide (lettres, chiffres, « _ » et "
             "« - » ; ni point, ni séparateur de chemin)"
         )
     return key
@@ -478,7 +475,7 @@ def _validate_config_value(key: str, value: Any) -> Any:
     if isinstance(value, list):
         if len(value) > MAX_CONFIG_LIST_ITEMS:
             raise ValueError(
-                f"config.toml : « {key} » dépasse {MAX_CONFIG_LIST_ITEMS} éléments"
+                f"config.toml : « {key}” exceeds {MAX_CONFIG_LIST_ITEMS} items"
             )
         return [_validate_config_value(key, item) for item in value]
     if isinstance(value, dict):
@@ -487,7 +484,7 @@ def _validate_config_value(key: str, value: Any) -> Any:
             "(valeur scalaire ou liste attendue)"
         )
     if value is None:
-        raise ValueError(f"config.toml : « {key} » ne peut pas être vide (null)")
+        raise ValueError(f"config.toml : « {key}” cannot be empty (null)")
     _toml_scalar(value, key)  # lève sur les types non pris en charge
     return value
 
@@ -496,27 +493,27 @@ def _validate_known_config_value(key: str, value: Any) -> Any:
     """Valide une clé **connue** de ``config.toml`` (mêmes règles que le chargement)."""
     if key == "enabled":
         if not isinstance(value, bool):
-            raise ValueError("config.toml : « enabled » doit être un booléen")
+            raise ValueError("config.toml: “enabled” must be a boolean")
         return value
     if key == "max_results":
         if isinstance(value, bool) or not isinstance(value, int):
-            raise ValueError("config.toml : « max_results » doit être un entier")
+            raise ValueError("config.toml: “max_results” must be an integer")
         if not 1 <= value <= MAX_PLUGIN_RESULTS:
             raise ValueError(
-                f"config.toml : « max_results » doit être entre 1 et "
+                f"config.toml: “max_results” must be between 1 and "
                 f"{MAX_PLUGIN_RESULTS}"
             )
         return value
     if key == "timeout_s":
         number = _number_in_range(value, 0, None)
         if number is None or number <= 0:
-            raise ValueError("config.toml : « timeout_s » doit être un nombre positif")
+            raise ValueError("config.toml: “timeout_s” must be a positive number")
         return min(number, 60.0)
     if key == "weight":
         number = _number_in_range(value, 0, 10)
         if number is None:
             raise ValueError(
-                "config.toml : « weight » doit être un nombre entre 0 et 10"
+                "config.toml: “weight” must be a number between 0 and 10"
             )
         return number
     if key == "profiles":
@@ -528,9 +525,9 @@ def _validate_known_config_value(key: str, value: Any) -> Any:
         return list(profiles or [])
     if key == "local":
         if not isinstance(value, bool):
-            raise ValueError("config.toml : « local » doit être un booléen")
+            raise ValueError("config.toml: “local” must be a boolean")
         return value
-    raise ValueError(f"config.toml : clé connue inattendue {key!r}")
+    raise ValueError(f"config.toml: unexpected known key {key!r}")
 
 
 def _read_manifest(path: Path) -> dict[str, Any]:
@@ -539,13 +536,13 @@ def _read_manifest(path: Path) -> dict[str, Any]:
         with path.open("r", encoding="utf-8") as handle:
             data = json.load(handle)
     except OSError as exc:
-        raise ValueError(f"manifest.json illisible ({type(exc).__name__})") from exc
+        raise ValueError(f"manifest.json unreadable ({type(exc).__name__})") from exc
     except json.JSONDecodeError as exc:
         raise ValueError(
-            f"manifest.json invalide (ligne {exc.lineno}, colonne {exc.colno})"
+            f"manifest.json invalid (line {exc.lineno}, column {exc.colno})"
         ) from exc
     if not isinstance(data, dict):
-        raise ValueError("manifest.json doit contenir un objet JSON")
+        raise ValueError("manifest.json must contain a JSON object")
     return data
 
 
@@ -564,7 +561,7 @@ def _manifest_metadata(
     declared = manifest.get("name")
     if declared != name:
         errors.append(
-            f"manifest.json : name {declared!r} différent du dossier {name!r}"
+            f"manifest.json : name {declared!r} different from the folder {name!r}"
         )
 
     # ``api_version`` est absent des manifestes antérieurs : il vaut alors la
@@ -573,11 +570,11 @@ def _manifest_metadata(
     # manifeste), avec un message lisible plutôt qu'un échec à l'exécution.
     api_version = manifest.get("api_version", API_VERSION)
     if isinstance(api_version, bool) or not isinstance(api_version, int):
-        errors.append("manifest.json : api_version doit être un entier")
+        errors.append("manifest.json: api_version must be an integer")
     elif not 1 <= api_version <= API_VERSION:
         errors.append(
             f"manifest.json : api_version {api_version} non prise en charge "
-            f"(contrat {API_VERSION} attendu)"
+            f"(contrat {API_VERSION} expected)"
         )
     else:
         meta["api_version"] = api_version
@@ -589,7 +586,7 @@ def _manifest_metadata(
         meta["active_version"] = active
     else:
         errors.append(
-            "manifest.json : active_version doit être null ou un nom du type v0001"
+            "manifest.json: active_version must be null or a v0001-style name"
         )
         meta["active_version"] = None
 
@@ -597,7 +594,7 @@ def _manifest_metadata(
     if isinstance(entry_point, str) and ":" in entry_point:
         meta["entry_point"] = entry_point.strip()
     else:
-        errors.append("manifest.json : entry_point doit ressembler à plugin:Plugin")
+        errors.append("manifest.json: entry_point must look like plugin:Plugin")
 
     target = manifest.get("target")
     if target is not None:
@@ -605,7 +602,7 @@ def _manifest_metadata(
             meta["target"] = target
         else:
             errors.append(
-                "manifest.json : target doit être llm2, scraper, llm1 ou output"
+                "manifest.json: target must be llm2, scraper, llm1 or output"
             )
 
     uses = manifest.get("uses")
@@ -613,15 +610,15 @@ def _manifest_metadata(
         if uses in USES:
             meta["uses"] = uses
         else:
-            errors.append("manifest.json : uses doit être brief, keywords ou both")
+            errors.append("manifest.json: uses must be brief, keywords or both")
 
     max_results = manifest.get("max_results")
     if max_results is not None:
         if isinstance(max_results, bool) or not isinstance(max_results, int):
-            errors.append("manifest.json : max_results doit être un entier")
+            errors.append("manifest.json: max_results must be an integer")
         elif not 1 <= max_results <= MAX_PLUGIN_RESULTS:
             errors.append(
-                f"manifest.json : max_results doit être entre 1 et "
+                f"manifest.json: max_results must be between 1 and "
                 f"{MAX_PLUGIN_RESULTS}"
             )
         else:
@@ -637,7 +634,7 @@ def _manifest_metadata(
         if raw_description is None:
             continue
         if not isinstance(raw_description, str) or not raw_description.strip():
-            errors.append(f"manifest.json : {key} doit être un texte non vide")
+            errors.append(f"manifest.json : {key} must be a non-empty string")
             continue
         text = " ".join(raw_description.split())
         meta["description"] = text[:MAX_DESCRIPTION_CHARS]
@@ -648,7 +645,7 @@ def _manifest_metadata(
         if isinstance(version, int) and not isinstance(version, bool) and version >= 0:
             meta["version"] = version
         else:
-            errors.append("manifest.json : version doit être un entier positif")
+            errors.append("manifest.json: version must be a positive integer")
 
     # ``profiles`` et ``local`` sont des métadonnées déclaratives : elles
     # pilotent le routage côté orchestrateur, jamais un contournement des
@@ -669,13 +666,13 @@ def _manifest_metadata(
     elif isinstance(local, bool):
         meta["local"] = local
     else:
-        errors.append("manifest.json : local doit être un booléen")
+        errors.append("manifest.json: local must be a boolean")
 
     weight = manifest.get("weight")
     if weight is not None:
         number = _number_in_range(weight, 0, 10)
         if number is None:
-            errors.append("manifest.json : weight doit être un nombre entre 0 et 10")
+            errors.append("manifest.json: weight must be a number between 0 and 10")
         else:
             meta["weight"] = number
 
@@ -683,7 +680,7 @@ def _manifest_metadata(
     if timeout_s is not None:
         number = _number_in_range(timeout_s, 0, None)
         if number is None or number <= 0:
-            errors.append("manifest.json : timeout_s doit être un nombre positif")
+            errors.append("manifest.json: timeout_s must be a positive number")
         else:
             meta["timeout_s"] = number
 
@@ -697,7 +694,7 @@ def _manifest_metadata(
     elif isinstance(network, bool):
         meta["network"] = network
     else:
-        errors.append("manifest.json : network doit être un booléen")
+        errors.append("manifest.json: network must be a boolean")
 
     return meta, errors
 
@@ -777,7 +774,7 @@ def _within(root: Path, path: Path) -> bool:
 def _confined(root: Path, path: Path, label: str) -> None:
     """Lève ``ValueError`` si ``path`` sort de ``root`` (traversée de chemin)."""
     if not _within(root, path):
-        raise ValueError(f"{label} hors de la racine des plugins")
+        raise ValueError(f"{label} outside the plugins root")
 
 
 # ---------------------------------------------------------------------------
@@ -788,21 +785,21 @@ def _confined(root: Path, path: Path, label: str) -> None:
 def _read_working_manifest(root: Path, name: str) -> tuple[Path, dict[str, Any]]:
     """Lit le manifeste de travail d'un plugin, en vérifiant le confinement."""
     if not _NAME_RE.match(name):
-        raise ValueError(f"nom de plugin invalide : {name!r}")
+        raise ValueError(f"invalid plugin name: {name!r}")
     base = root / name
     if not base.is_dir():
-        raise FileNotFoundError(f"plugin « {name} » : dossier introuvable")
+        raise FileNotFoundError(f"plugin « {name}”: folder not found")
     if not _within(root, base):
-        raise ValueError(f"plugin « {name} » : chemin hors de la racine")
+        raise ValueError(f"plugin « {name}”: path outside the root")
     manifest_path = base / "manifest.json"
     if not manifest_path.is_file():
         raise FileNotFoundError(f"plugin « {name} » : manifest.json absent")
     if not _within(root, manifest_path):
-        raise ValueError(f"plugin « {name} » : manifest.json hors de la racine")
+        raise ValueError(f"plugin « {name}”: manifest.json outside the root")
     manifest = _read_manifest(manifest_path)
     if manifest.get("name") != name:
         raise ValueError(
-            f"plugin « {name} » : manifest.json déclare " f"{manifest.get('name')!r}"
+            f"plugin « {name}”: manifest.json declares " f"{manifest.get('name')!r}"
         )
     return base, manifest
 
@@ -845,14 +842,14 @@ def create_snapshot(root: str | Path, name: str) -> Path:
     if not plugin_source.is_file():
         raise FileNotFoundError(f"plugin « {name} » : plugin.py absent")
     if not _within(root_path, plugin_source):
-        raise ValueError(f"plugin « {name} » : plugin.py hors de la racine")
+        raise ValueError(f"plugin « {name}”: plugin.py outside the root")
 
     snapshot.mkdir(parents=False)
     shutil.copy2(plugin_source, snapshot / "plugin.py")
     config_source = base / "config.toml"
     if config_source.is_file():
         if not _within(root_path, config_source):
-            raise ValueError(f"plugin « {name} » : config.toml hors de la racine")
+            raise ValueError(f"plugin « {name}”: config.toml outside the root")
         shutil.copy2(config_source, snapshot / "config.toml")
 
     snapshot_manifest = dict(manifest)
@@ -903,7 +900,7 @@ def _read_config_for_state(
             errors.append(f"config.toml : {_exc_text(exc)}")
             continue
         if not isinstance(data, dict):
-            errors.append("config.toml : table TOML attendue")
+            errors.append("config.toml: TOML table expected")
             continue
         raw.update(data)
     config, config_errors, enabled = _normalize_config(raw)
@@ -946,13 +943,13 @@ def _describe_dir(root: Path, child: Path) -> dict[str, Any]:
                 item.name for item in versions_dir.iterdir() if item.is_dir()
             )
         except OSError:  # pragma: no cover - dossier illisible
-            entry["errors"].append("versions illisible")
+            entry["errors"].append("versions unreadable")
     manifest_path = child / "manifest.json"
     if not manifest_path.is_file():
         entry["errors"].append("manifest.json absent")
         return entry
     if not _within(root, manifest_path):
-        entry["errors"].append("manifest.json hors de la racine")
+        entry["errors"].append("manifest.json outside the root")
         return entry
     try:
         manifest = _read_manifest(manifest_path)
@@ -987,7 +984,7 @@ def _describe_dir(root: Path, child: Path) -> dict[str, Any]:
             effective = snapshot
             entry["source"] = "version"
         else:
-            entry["errors"].append(f"snapshot {active} introuvable")
+            entry["errors"].append(f"snapshot {active} not found")
     entry["effective_path"] = str(effective)
     entry["has_plugin_py"] = (effective / "plugin.py").is_file()
     entry["versions_detail"] = [
@@ -1089,16 +1086,16 @@ def _plugin_base(root: Path, name: str) -> Path:
     """Dossier d'un plugin existant, nom validé et chemin confiné."""
     name = str(name)
     if not _NAME_RE.match(name):
-        raise ValueError(f"nom de plugin invalide : {name!r} (^[a-z0-9_]+$ attendu)")
+        raise ValueError(f"invalid plugin name: {name!r} (expected ^[a-z0-9_]+$)")
     if name in RESERVED_NAMES:
-        raise ValueError(f"nom de plugin réservé : « {name} »")
+        raise ValueError(f"reserved plugin name: “{name} »")
     base = root / name
     if base.is_symlink():
-        raise ValueError(f"plugin « {name} » : dossier symbolique refusé")
+        raise ValueError(f"plugin « {name}”: symlinked folder refused")
     if not base.is_dir():
-        raise FileNotFoundError(f"plugin « {name} » : dossier introuvable")
+        raise FileNotFoundError(f"plugin « {name}”: folder not found")
     if not _within(root, base):
-        raise ValueError(f"plugin « {name} » : chemin hors de la racine")
+        raise ValueError(f"plugin « {name}”: path outside the root")
     return base
 
 
@@ -1179,9 +1176,9 @@ def _contract_checks(
     for name, line in calls:
         if name in _FORBIDDEN_CALLS:
             errors.append(
-                f"plugin.py ligne {line} : appel interdit `{name}` — un plugin "
-                "lit les pages avec `services.fetch_url`, il n'ouvre ni le "
-                "processus ni le disque"
+                f"plugin.py line {line}: forbidden call `{name}` — a plugin "
+                "reads pages with `services.fetch_url`; it opens neither the "
+                "process nor the disk"
             )
     klass = next(
         (
@@ -1206,12 +1203,11 @@ def _contract_checks(
         elif not isinstance(search, ast.AsyncFunctionDef):
             errors.append(
                 f"classe {attribute} : `search` doit être `async def` (le "
-                "chargeur l'attend)"
+                "chargeur l : `search` must be `async def` (the loader expects it)"
             )
     if not any("PluginOutput" in name for name, _line in calls):
         warnings.append(
-            "aucune construction de `PluginOutput` détectée : la sortie du "
-            "plugin ne se vérifie qu'au test"
+            "no `PluginOutput` construction detected: the plugin output is only checked at test time"
         )
     return errors, warnings
 
@@ -1311,7 +1307,7 @@ def validate_plugin_folder(
         "warnings": [],
     }
     if entry is None:
-        result["errors"].append(f"plugin « {name} » : dossier introuvable")
+        result["errors"].append(f"plugin « {name}”: folder not found")
         return result
     errors: list[str] = list(result["errors"])
     for key in ("target", "uses", "entry_point", "api_version"):
@@ -1321,21 +1317,18 @@ def validate_plugin_folder(
     result["effective_path"] = str(effective)
     if entry.get("source") == "version":
         result["warnings"].append(
-            f"les fichiers de travail diffèrent peut-être : la version active "
-            f"{entry.get('active_version')} est celle qui sera chargée"
+            f"the working files may differ: the active version "
+            f"{entry.get('active_version')} is the one that will be loaded"
         )
     if not entry.get("description"):
         result["warnings"].append(
-            "manifest.json : pas de `description` (description vide dans "
-            "l'interface et dans l'outil MCP)"
+            "manifest.json: no `description` (empty description in the UI and in the MCP tool)"
         )
     if not entry.get("has_config"):
-        result["warnings"].append("config.toml absent : `enabled` vaut true par défaut")
+        result["warnings"].append("config.toml absent: `enabled` defaults to true")
     if "network" not in _manifest_keys(effective):
         result["warnings"].append(
-            "manifest.json ne déclare pas `network` : le test s'exécute réseau "
-            'coupé. Ajoutez `"network": true` si le plugin lit des pages '
-            "(gabarits `fetch` et plugins créés depuis une URL)"
+            "manifest.json does not declare `network`: the test runs with the network cut off. Add `\manifest.json does not declare `network`: the test runs with the network cut off. Add `\"network\": true` if the plugin reads pages (template `fetch` and plugins created from a URL): true` if the plugin reads pages (template `fetch` and plugins created from a URL)"
         )
 
     plugin_path = effective / "plugin.py"
@@ -1353,7 +1346,7 @@ def validate_plugin_folder(
             tree = ast.parse(source, filename="plugin.py")
         except SyntaxError as exc:
             errors.append(
-                f"plugin.py : syntaxe invalide (ligne {exc.lineno}) — la "
+                f"plugin.py: invalid syntax (line {exc.lineno}) — la "
                 "validation ne peut pas aller plus loin"
             )
     if tree is not None:
@@ -1361,16 +1354,15 @@ def validate_plugin_folder(
         declared = str(entry.get("entry_point") or "plugin:Plugin")
         module_part, _, attribute = declared.partition(":")
         if module_part.strip() not in ("plugin", "plugin.py"):
-            errors.append("entry_point doit référencer plugin:<attribut>")
+            errors.append("entry_point must reference plugin:<attribute>")
         elif "create_plugin" in names:
             result["warnings"].append(
-                "plugin.py définit `create_plugin` : la fabrique est utilisée à "
-                "la place de l'`entry_point`"
+                "plugin.py defines `create_plugin`: the factory is used instead of `entry_point`"
             )
         elif not attribute.strip().isidentifier():
-            errors.append("entry_point invalide : attribut Python attendu")
+            errors.append("entry_point invalid: Python attribute expected")
         elif attribute.strip() not in names:
-            errors.append(f"attribut « {attribute.strip()} » absent de plugin.py")
+            errors.append(f"attribute “{attribute.strip()}” missing from plugin.py")
         else:
             contract_errors, contract_warnings = _contract_checks(
                 tree, attribute.strip(), str(entry.get("target") or "")
@@ -1380,11 +1372,9 @@ def validate_plugin_folder(
         network_imports = sorted(_imported_roots(tree) & set(_NETWORK_MODULES))
         if network_imports and not entry.get("network"):
             result["warnings"].append(
-                "plugin.py importe "
+                "plugin.py imports "
                 + ", ".join(f"`{name}`" for name in network_imports)
-                + " sans que le manifeste déclare `network: true` : le test "
-                "s'exécute réseau coupé, et un accès direct sort du contrat "
-                "(la lecture d'une page passe par `services.fetch_url`)"
+                + " without the manifest declaring `network: true`: the test runs with the network cut off, and direct access is outside the contract (page reading goes through `services.fetch_url`)"
             )
 
     result["errors"] = errors
@@ -1395,7 +1385,7 @@ def validate_plugin_folder(
 def _validate_config_updates(values: Any) -> dict[str, Any]:
     """Valide les valeurs d'une écriture de ``config.toml``."""
     if not isinstance(values, dict):
-        raise ValueError("config.toml : dictionnaire de valeurs attendu")
+        raise ValueError("config.toml: value dictionary expected")
     updates: dict[str, Any] = {}
     for key, value in values.items():
         key = _validate_config_key(key)
@@ -1418,7 +1408,7 @@ def _write_config_updates(root: Path, name: str, updates: dict[str, Any]) -> dic
     base = _plugin_base(root, name)
     path = base / "config.toml"
     if path.is_symlink():
-        raise ValueError("config.toml : lien symbolique refusé")
+        raise ValueError("config.toml: symlink refused")
     existing: dict[str, Any] = {}
     if path.is_file():
         _confined(root, path, "config.toml")
@@ -1426,15 +1416,15 @@ def _write_config_updates(root: Path, name: str, updates: dict[str, Any]) -> dic
             raw = _toml_loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise ValueError(
-                "config.toml illisible : écriture refusée (corrigez le fichier)"
+                "config.toml unreadable: write refused (fix the file)"
             ) from exc
         if not isinstance(raw, dict):
-            raise ValueError("config.toml : table TOML attendue")
+            raise ValueError("config.toml: TOML table expected")
         sections = sorted(key for key, value in raw.items() if isinstance(value, dict))
         if sections:
             raise ValueError(
                 "config.toml contient des sections TOML "
-                f"({', '.join(sections)}) : édition depuis l'interface refusée"
+                f"({', '.join(sections)}) : édition depuis l) : editing from the UI refused"
             )
         existing = dict(raw)
     merged = dict(existing)
@@ -1445,7 +1435,7 @@ def _write_config_updates(root: Path, name: str, updates: dict[str, Any]) -> dic
     text = _toml_dumps(merged)
     if len(text.encode("utf-8")) > MAX_CONFIG_BYTES:
         raise ValueError(
-            f"config.toml : contenu trop volumineux (max {MAX_CONFIG_BYTES} octets)"
+            f"config.toml: content too large (max {MAX_CONFIG_BYTES} octets)"
         )
     _write_text_atomic(path, text)
     return _state_after(root, name)
@@ -1460,7 +1450,7 @@ def set_plugin_enabled(
     préservées. Retourne l'état décrit du plugin (``describe_plugin``).
     """
     if not isinstance(enabled, bool):
-        raise ValueError("« enabled » doit être un booléen")
+        raise ValueError("“enabled” must be a boolean")
     return _write_config_updates(plugins_root(root), name, {"enabled": enabled})
 
 
@@ -1475,7 +1465,7 @@ def set_plugin_config(
     retirée) et ``local``. Les autres clés sont des **paramètres libres** :
     scalaires (str, int, float fini, bool) ou listes de scalaires, nom sans
     point ni séparateur de chemin, texte ≤ 2 000 caractères, liste ≤ 100
-    éléments, fichier ≤ 20 000 octets. Un type exotique (table, ``None``,
+    items, fichier ≤ 20 000 octets. Un type exotique (table, ``None``,
     date, objet) est refusé par ``ValueError``. Retourne l'état décrit.
     """
     return _write_config_updates(
@@ -1503,26 +1493,25 @@ def activate_version(
         version = str(version)
         if not _VERSION_RE.match(version):
             raise ValueError(
-                "version invalide : nom du type v0001 attendu (ou None pour "
-                "les fichiers de travail)"
+                "invalid version: expected a v0001-style name (or None for the working files)"
             )
         snapshot = base / "versions" / version
         if not snapshot.is_dir():
             raise FileNotFoundError(
-                f"plugin « {name} » : snapshot {version} introuvable"
+                f"plugin « {name} » : snapshot {version} not found"
             )
         if not _within(root_path, snapshot):
             raise ValueError(
-                f"plugin « {name} » : snapshot {version} hors de la racine"
+                f"plugin « {name} » : snapshot {version} outside the root"
             )
         plugin_path = snapshot / "plugin.py"
         if not plugin_path.is_file():
             raise FileNotFoundError(
-                f"plugin « {name} » : plugin.py absent du snapshot {version}"
+                f"plugin « {name}”: plugin.py missing from the snapshot {version}"
             )
         if not _within(root_path, plugin_path):
             raise ValueError(
-                f"plugin « {name} » : plugin.py du snapshot {version} hors de "
+                f"plugin « {name}”: plugin.py from the snapshot {version} hors de "
                 "la racine"
             )
         snapshot_manifest = snapshot / "manifest.json"
@@ -1536,12 +1525,12 @@ def activate_version(
                 ) from exc
             if declared.get("name") not in (None, name):
                 raise ValueError(
-                    f"plugin « {name} » : le snapshot {version} déclare "
+                    f"plugin « {name}”: the snapshot {version} declares "
                     f"{declared.get('name')!r}"
                 )
         match = _VERSION_RE.fullmatch(version)
         if match is None:  # pragma: no cover - version validée ci-dessus
-            raise ValueError(f"version invalide : {version!r}")
+            raise ValueError(f"invalid version: {version!r}")
         updated["active_version"] = version
         updated["version"] = int(match.group(1))
     _write_json(base / "manifest.json", updated)
@@ -1552,9 +1541,9 @@ def _validate_new_plugin_name(name: Any) -> str:
     """Valide le nom d'un plugin à créer (format et noms réservés)."""
     name = str(name)
     if not _NAME_RE.match(name):
-        raise ValueError(f"nom de plugin invalide : {name!r} (^[a-z0-9_]+$ attendu)")
+        raise ValueError(f"invalid plugin name: {name!r} (expected ^[a-z0-9_]+$)")
     if name in RESERVED_NAMES:
-        raise ValueError(f"nom de plugin réservé : « {name} »")
+        raise ValueError(f"reserved plugin name: “{name} »")
     return name
 
 
@@ -1564,7 +1553,7 @@ def _new_plugin_dir(root: Path, name: str) -> Path:
     root_path.mkdir(parents=True, exist_ok=True)
     base = root_path / name
     if base.exists() or base.is_symlink():
-        raise ValueError(f"plugin « {name} » : un dossier de ce nom existe déjà")
+        raise ValueError(f"plugin « {name}”: a folder with this name already exists")
     base.mkdir(parents=False)
     return base
 
@@ -1716,22 +1705,22 @@ def render_plugin_template(
 def _check_template(
     name: str, target: str, uses: str, template: str
 ) -> tuple[str, str, str, str]:
-    """Valide nom, cible, usages et gabarit ; retourne les valeurs normalisées."""
+    """Valide nom, cible, usages et template ; retourne les valeurs normalisées."""
     name = _validate_new_plugin_name(name)
     if target not in TARGETS:
-        raise ValueError("cible invalide : llm2, scraper, llm1 ou output attendu")
+        raise ValueError("invalid target: expected llm2, scraper, llm1 or output")
     if uses not in USES:
-        raise ValueError("usage invalide : brief, keywords ou both attendu")
+        raise ValueError("invalid uses: expected brief, keywords or both")
     template = str(template or "echo").strip().lower()
     if template not in TEMPLATES:
         raise ValueError(
-            f"gabarit inconnu : {template!r} ({', '.join(TEMPLATES)} attendu)"
+            f"unknown template: {template!r} ({', '.join(TEMPLATES)} expected)"
         )
     allowed = TEMPLATE_TARGETS[template]
     if target not in allowed:
         raise ValueError(
-            f"gabarit {template!r} pour la cible {' ou '.join(allowed)} "
-            f"uniquement (cible {target!r} reçue) ; « echo » accepte les quatre"
+            f"template {template!r} for target {' or '.join(allowed)} "
+            f"only (target {target!r} received); “echo” accepts all four"
         )
     return template, target, uses, name
 
@@ -1810,7 +1799,7 @@ def create_plugin(
     root_path.mkdir(parents=True, exist_ok=True)
     base = root_path / name
     if base.exists() or base.is_symlink():
-        raise ValueError(f"plugin « {name} » : un dossier de ce nom existe déjà")
+        raise ValueError(f"plugin « {name}”: a folder with this name already exists")
     base.mkdir(parents=False)
     try:
         _write_text_atomic(
@@ -1835,15 +1824,15 @@ def _plugin_file_path(root: Path, name: str, filename: str) -> Path:
     filename = str(filename)
     if filename not in PLUGIN_FILES:
         raise ValueError(
-            f"fichier non autorisé : {filename!r} "
-            "(plugin.py, config.toml, manifest.json ou README.md attendu)"
+            f"file not allowed: {filename!r} "
+            "(plugin.py, config.toml, manifest.json ou README.md expected)"
         )
     base = _plugin_base(root, name)
     path = base / filename
     if not _within(root, path):
-        raise ValueError(f"{filename} hors de la racine des plugins")
+        raise ValueError(f"{filename} outside the root des plugins")
     if path.is_symlink():
-        raise ValueError(f"{filename} : lien symbolique refusé")
+        raise ValueError(f"{filename} : symlink refused")
     return path
 
 
@@ -1857,12 +1846,12 @@ def _read_text_limited(path: Path, label: str) -> str:
         ) from exc
     if size > MAX_PLUGIN_FILE_BYTES:
         raise ValueError(
-            f"{label} : fichier trop volumineux (max {MAX_PLUGIN_FILE_BYTES} octets)"
+            f"{label} : file too large (max {MAX_PLUGIN_FILE_BYTES} octets)"
         )
     try:
         return path.read_text(encoding="utf-8")
     except UnicodeDecodeError as exc:
-        raise ValueError(f"{label} : contenu non UTF-8") from exc
+        raise ValueError(f"{label} : non-UTF-8 content") from exc
     except OSError as exc:
         raise ValueError(
             f"{label} : lecture impossible ({type(exc).__name__})"
@@ -1873,7 +1862,7 @@ def read_plugin_file(root: str | Path | None, name: str, filename: str) -> str:
     """Lit un fichier d'un plugin, confiné et borné.
 
     Liste blanche : ``plugin.py``, ``config.toml``, ``manifest.json``,
-    ``README.md``. Un lien symbolique, un chemin hors de la racine, un fichier
+    ``README.md``. Un lien symbolique, un chemin outside the root, un fichier
     absent, non UTF-8 ou plus gros que 200 000 octets lèvent ``ValueError`` /
     ``FileNotFoundError``. ``config.toml`` est lisible (l'interface l'édite) :
     c'est à l'appelant de ne pas afficher ses valeurs sensibles.
@@ -1902,11 +1891,11 @@ def write_plugin_file(
     root_path = plugins_root(root)
     path = _plugin_file_path(root_path, name, filename)
     if not isinstance(content, str):
-        raise ValueError("contenu texte attendu")
+        raise ValueError("text content expected")
     try:
         payload = content.encode("utf-8")
     except UnicodeEncodeError as exc:  # pragma: no cover - chaîne Python valide
-        raise ValueError("contenu non encodable en UTF-8") from exc
+        raise ValueError("content not encodable in UTF-8") from exc
     if len(payload) > MAX_PLUGIN_FILE_BYTES:
         raise ValueError(
             f"{filename} : contenu trop volumineux "
@@ -1917,21 +1906,21 @@ def write_plugin_file(
             compile(content, filename, "exec")
         except SyntaxError as exc:
             raise ValueError(
-                f"plugin.py : erreur de syntaxe (ligne {exc.lineno or '?'})"
+                f"plugin.py: syntax error (line {exc.lineno or '?'})"
             ) from exc
     elif filename == "manifest.json":
         try:
             data = json.loads(content)
         except json.JSONDecodeError as exc:
             raise ValueError(
-                f"manifest.json : JSON invalide (ligne {exc.lineno}, "
+                f"manifest.json: invalid JSON (line {exc.lineno}, "
                 f"colonne {exc.colno})"
             ) from exc
         if not isinstance(data, dict):
-            raise ValueError("manifest.json doit contenir un objet JSON")
+            raise ValueError("manifest.json must contain a JSON object")
         if data.get("name") != name:
             raise ValueError(
-                f"manifest.json : name doit valoir « {name} » (dossier du plugin)"
+                f"manifest.json: name must equal “{name}” (plugin folder)"
             )
         _, manifest_errors = _manifest_metadata(data, name)
         if manifest_errors:
@@ -1959,26 +1948,26 @@ def _archive_read(data: Any) -> tuple[str, dict[str, bytes]]:
     ne sont pas exportés) et un ``plugin.py`` qui ne compile pas.
     """
     if not isinstance(data, (bytes, bytearray)):
-        raise ValueError("archive : contenu binaire attendu")
+        raise ValueError("archive: binary content expected")
     payload = bytes(data)
     if not payload:
-        raise ValueError("archive vide")
+        raise ValueError("archive empty")
     if len(payload) > MAX_ARCHIVE_BYTES:
-        raise ValueError(f"archive trop volumineuse (max {MAX_ARCHIVE_BYTES} octets)")
+        raise ValueError(f"archive too large (max {MAX_ARCHIVE_BYTES} octets)")
     try:
         archive = zipfile.ZipFile(io.BytesIO(payload))
     except (zipfile.BadZipFile, OSError) as exc:
-        raise ValueError("archive zip illisible") from exc
+        raise ValueError("unreadable zip archive") from exc
     files: dict[str, bytes] = {}
     roots: set[str] = set()
     total = 0
     with archive:
         infos = [info for info in archive.infolist() if not info.is_dir()]
         if not infos:
-            raise ValueError("archive vide")
+            raise ValueError("archive empty")
         if len(infos) > MAX_ARCHIVE_ENTRIES:
             raise ValueError(
-                f"archive : {MAX_ARCHIVE_ENTRIES} fichiers au plus attendus"
+                f"archive : {MAX_ARCHIVE_ENTRIES} files at most expected"
             )
         for info in infos:
             entry = info.filename.replace("\\", "/")
@@ -1989,15 +1978,15 @@ def _archive_read(data: Any) -> tuple[str, dict[str, bytes]]:
                 or any(part in ("", ".", "..") for part in parts)
             ):
                 raise ValueError(
-                    f"archive : chemin invalide {entry!r} "
+                    f"archive: invalid path {entry!r} "
                     "(un dossier racine et un fichier attendus)"
                 )
             mode = (info.external_attr >> 16) & 0xFFFF
             if stat.S_ISLNK(mode):
-                raise ValueError(f"archive : lien symbolique refusé ({entry!r})")
+                raise ValueError(f"archive: symlink refused ({entry!r})")
             if info.file_size > MAX_PLUGIN_FILE_BYTES:
                 raise ValueError(
-                    f"archive : {entry!r} dépasse {MAX_PLUGIN_FILE_BYTES} octets"
+                    f"archive : {entry!r} exceeds {MAX_PLUGIN_FILE_BYTES} octets"
                 )
             total += info.file_size
             if total > MAX_ARCHIVE_UNCOMPRESSED:
@@ -2007,22 +1996,22 @@ def _archive_read(data: Any) -> tuple[str, dict[str, bytes]]:
                 )
             if parts[1] not in PLUGIN_FILES:
                 raise ValueError(
-                    f"archive : fichier non autorisé {parts[1]!r} "
+                    f"archive: file not allowed {parts[1]!r} "
                     "(plugin.py, config.toml, manifest.json ou README.md)"
                 )
             if parts[1] in files:
-                raise ValueError(f"archive : fichier en double ({parts[1]!r})")
+                raise ValueError(f"archive: duplicate file ({parts[1]!r})")
             roots.add(parts[0])
             files[parts[1]] = archive.read(info)
     if len(roots) != 1:
-        raise ValueError("archive : un seul dossier racine attendu")
+        raise ValueError("archive: a single root folder expected")
     name = roots.pop()
     if not _NAME_RE.match(name):
         raise ValueError(
-            f"archive : nom de plugin invalide {name!r} (^[a-z0-9_]+$ attendu)"
+            f"archive: invalid plugin name {name!r} (expected ^[a-z0-9_]+$)"
         )
     if name in RESERVED_NAMES:
-        raise ValueError(f"archive : nom de plugin réservé « {name} »")
+        raise ValueError(f"archive: reserved plugin name “{name} »")
     if "manifest.json" not in files:
         raise ValueError("archive : manifest.json absent")
     if "plugin.py" not in files:
@@ -2030,18 +2019,17 @@ def _archive_read(data: Any) -> tuple[str, dict[str, bytes]]:
     try:
         manifest = json.loads(files["manifest.json"].decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError("archive : manifest.json illisible") from exc
+        raise ValueError("archive: manifest.json unreadable") from exc
     if not isinstance(manifest, dict):
-        raise ValueError("archive : manifest.json doit contenir un objet JSON")
+        raise ValueError("archive: manifest.json must contain a JSON object")
     if manifest.get("name") != name:
         raise ValueError(
-            f"archive : manifest.json déclare {manifest.get('name')!r}, "
+            f"archive: manifest.json declares {manifest.get('name')!r}, "
             f"dossier {name!r}"
         )
     if manifest.get("active_version") not in (None, ""):
         raise ValueError(
-            "archive : active_version doit être null "
-            "(les snapshots ne sont pas exportés)"
+            "archive: active_version must be null (snapshots are not exported)"
         )
     _, manifest_errors = _manifest_metadata(manifest, name)
     if manifest_errors:
@@ -2055,9 +2043,9 @@ def _archive_read(data: Any) -> tuple[str, dict[str, bytes]]:
         try:
             imported = _toml_loads(files["config.toml"].decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as exc:
-            raise ValueError("archive : config.toml illisible") from exc
+            raise ValueError("archive: config.toml unreadable") from exc
         if not isinstance(imported, dict):
-            raise ValueError("archive : config.toml doit être une table TOML")
+            raise ValueError("archive: config.toml must be a TOML table")
         sections = sorted(
             key for key, value in imported.items() if isinstance(value, dict)
         )
@@ -2066,7 +2054,7 @@ def _archive_read(data: Any) -> tuple[str, dict[str, bytes]]:
             # risquerait de les perdre. Refuser est sûr et explicite.
             raise ValueError(
                 "archive : config.toml contient des sections TOML "
-                f"({', '.join(sections)}), import refusé"
+                f"({', '.join(sections)}), import refused"
             )
     else:
         imported = {}
@@ -2075,12 +2063,12 @@ def _archive_read(data: Any) -> tuple[str, dict[str, bytes]]:
     try:
         source = files["plugin.py"].decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise ValueError("archive : plugin.py non UTF-8") from exc
+        raise ValueError("archive: plugin.py not UTF-8") from exc
     try:
         compile(source, "plugin.py", "exec")
     except SyntaxError as exc:
         raise ValueError(
-            f"archive : plugin.py erreur de syntaxe (ligne {exc.lineno or '?'})"
+            f"archive: plugin.py syntax error (line {exc.lineno or '?'})"
         ) from exc
     return name, files
 
@@ -2107,9 +2095,9 @@ def import_plugin_archive(
     root_path.mkdir(parents=True, exist_ok=True)
     target = root_path / name
     if target.is_symlink():
-        raise ValueError(f"plugin « {name} » : dossier symbolique refusé")
+        raise ValueError(f"plugin « {name}”: symlinked folder refused")
     if target.exists() and not replace:
-        raise ValueError(f"plugin « {name} » : déjà installé (remplacement refusé)")
+        raise ValueError(f"plugin « {name}”: already installed (replacement refused)")
     temporary = root_path / f".import-{uuid.uuid4().hex[:8]}"
     previous: Path | None = None
     temporary.mkdir(parents=False)
@@ -2190,7 +2178,7 @@ def export_plugin_archive(root: str | Path | None, name: str) -> bytes:
         manifest = _read_manifest(manifest_path)
     except ValueError as exc:
         raise ValueError(
-            f"plugin « {name} » : manifest.json illisible ({_exc_text(exc)})"
+            f"plugin « {name} » : manifest.json unreadable ({_exc_text(exc)})"
         ) from exc
     exported = dict(manifest)
     exported["active_version"] = None
@@ -2201,7 +2189,7 @@ def export_plugin_archive(root: str | Path | None, name: str) -> bytes:
     if not plugin_path.is_file():
         raise FileNotFoundError(f"plugin « {name} » : plugin.py absent")
     if plugin_path.is_symlink():
-        raise ValueError("plugin.py : lien symbolique refusé")
+        raise ValueError("plugin.py: symlink refused")
     files["plugin.py"] = _read_text_limited(plugin_path, "plugin.py")
     readme_path = base / "README.md"
     if readme_path.is_file() and not readme_path.is_symlink():
@@ -2216,7 +2204,7 @@ def export_plugin_archive(root: str | Path | None, name: str) -> bytes:
     total = sum(len(str(content).encode("utf-8")) for content in files.values())
     if total > MAX_ARCHIVE_UNCOMPRESSED:
         raise ValueError(
-            f"archive : contenu trop volumineux (max {MAX_ARCHIVE_UNCOMPRESSED} "
+            f"archive : content too large (max {MAX_ARCHIVE_UNCOMPRESSED} "
             "octets)"
         )
     buffer = io.BytesIO()
@@ -2230,7 +2218,7 @@ def export_plugin_archive(root: str | Path | None, name: str) -> bytes:
             archive.writestr(info, files[filename])
     payload = buffer.getvalue()
     if len(payload) > MAX_ARCHIVE_BYTES:  # pragma: no cover - contenu déjà borné
-        raise ValueError(f"archive trop volumineuse (max {MAX_ARCHIVE_BYTES} octets)")
+        raise ValueError(f"archive too large (max {MAX_ARCHIVE_BYTES} octets)")
     return payload
 
 
@@ -2245,7 +2233,7 @@ def delete_snapshot(root: str | Path | None, name: str, version: str) -> dict:
     base, manifest = _read_working_manifest(root_path, name)
     version = str(version or "")
     if not _VERSION_RE.match(version):
-        raise ValueError("version invalide : nom du type v0001 attendu")
+        raise ValueError("invalid version: expected a v0001-style name")
     if manifest.get("active_version") == version:
         raise ValueError(
             f"snapshot {version} actif : revenez aux fichiers de travail avant "
@@ -2253,11 +2241,11 @@ def delete_snapshot(root: str | Path | None, name: str, version: str) -> dict:
         )
     snapshot = base / "versions" / version
     if snapshot.is_symlink():
-        raise ValueError(f"snapshot {version} : lien symbolique refusé")
+        raise ValueError(f"snapshot {version} : symlink refused")
     if not snapshot.is_dir():
-        raise FileNotFoundError(f"plugin « {name} » : snapshot {version} introuvable")
+        raise FileNotFoundError(f"plugin « {name} » : snapshot {version} not found")
     if not _within(root_path, snapshot):
-        raise ValueError(f"snapshot {version} : chemin hors de la racine")
+        raise ValueError(f"snapshot {version} : path outside the root")
     shutil.rmtree(snapshot)
     return _state_after(root_path, name)
 
@@ -2274,7 +2262,7 @@ def remove_plugin(
     root_path = plugins_root(root)
     base = _plugin_base(root_path, name)
     if confirm is not True:
-        raise ValueError("suppression refusée : confirmation explicite requise")
+        raise ValueError("deletion refused: explicit confirmation required")
     path = str(base)
     shutil.rmtree(base)
     return {"removed": str(name), "path": path}
@@ -2429,34 +2417,34 @@ def validate_page_url(url: Any) -> tuple[str, str]:
 
     Refuse (``ValueError``) : non-chaîne, vide, > 2 048 caractères, espace ou
     caractère de contrôle, schéma autre que ``http``/``https`` (donc
-    ``javascript:``, ``data:``, ``file:``…), URL sans hôte, **identifiants
+    ``javascript:``, ``data:``, ``file:``…), URL without host, **identifiants
     dans l'URL** (``user:pass@``) et ``{query}`` dans l'hôte (le modèle ne
     peut pas changer de destination). Le mode est ``search_template`` si
     l'URL contient ``{query}``, sinon ``page``. Aucun appel réseau n'est fait.
     """
     if not isinstance(url, str):
-        raise ValueError("URL attendue (chaîne http(s))")
+        raise ValueError("URL expected (http(s) string)")
     text = url.strip()
     if not text:
-        raise ValueError("URL vide")
+        raise ValueError("URL empty")
     if len(text) > MAX_URL_CHARS:
-        raise ValueError(f"URL trop longue (max {MAX_URL_CHARS} caractères)")
+        raise ValueError(f"URL too long (max {MAX_URL_CHARS} characters)")
     if any(char.isspace() or ord(char) < 32 for char in text):
-        raise ValueError("URL invalide (espace ou caractère de contrôle)")
+        raise ValueError("URL invalid (space or control character)")
     try:
         parts = urlsplit(text)
     except ValueError as exc:  # pragma: no cover - urlsplit est tolérant
-        raise ValueError("URL illisible") from exc
+        raise ValueError("URL unreadable") from exc
     if parts.scheme.lower() not in ("http", "https"):
         raise ValueError(
-            "URL http(s) attendue (javascript:, data: et file: sont refusés)"
+            "http(s) URL expected (javascript:, data: and file: are refused)"
         )
     if not parts.hostname:
-        raise ValueError("URL sans hôte")
+        raise ValueError("URL without host")
     if parts.username or parts.password:
-        raise ValueError("URL avec identifiants (user:pass@) refusée")
+        raise ValueError("URL with credentials (user:pass@) refused")
     if URL_TEMPLATE_MARKER in parts.netloc:
-        raise ValueError("le modèle {query} ne peut pas viser l'hôte de l'URL")
+        raise ValueError("the {query} pattern cannot target the URL's host")
     mode = "search_template" if URL_TEMPLATE_MARKER in text else "page"
     return text, mode
 
@@ -2511,7 +2499,7 @@ def url_warning(url: str) -> str:
     Une URL de modèle de recherche porte souvent ``?q=`` (normal) : ce n'est
     pas un blocage, seulement un rappel. Un nom de paramètre qui évoque un
     secret est signalé plus explicitement (l'URL n'est pas recopiée dans la
-    description de l'outil MCP).
+    description de lmanifest.json: no `description` (empty description in the UI and in the MCP tool).
     """
     names = url_query_parameters(url)
     if not names:

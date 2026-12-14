@@ -53,7 +53,13 @@ MCP_TOOL_LABELS = {
         "no sum_LLM synthesis"
     ),
     "rag_search": "Document search only (internal indices, no web)",
-    "list_collections": "Document collections available to the user",
+    "list_collections": "RAG Document collections (local documents available)",
+    "memory_recall": (
+        "Research memories and personal facts of this instance "
+        "(explicit lookup outside a search)"
+    ),
+    "memory_save_fact": "Save a personal fact (subject, relation, value)",
+    "memory_forget": "Forget one memory entry by its id",
     "settings": (
         "Search tools settings: advanced parameters, application categories "
         "and SearXNG categories/engines"
@@ -220,25 +226,12 @@ class ResourcesTab(BasePage):
         """Gestion des plugins de pipeline : code tiers exécuté dans la recherche.
 
         L'onglet ne **charge aucun code** au rendu : la vue d'ensemble vient de
-        ``describe_plugins`` (manifestes et snapshots). Activer, tester ou
+        ``describe_plugins`` (manifestes et snapshots). Enable, tester ou
         éditer un plugin est un geste explicite ; activer et tester exécutent du
         Python, d'où l'avertissement et la case de confiance.
         """
         gr.Markdown(
-            "## Plugins de pipeline\n"
-            "Un plugin est du code Python exécuté dans le pipeline de "
-            "recherche (cible `llm2`, `scraper`, `llm1` ou `output`). Il "
-            "**n'est pas isolé** : n'activez que du code de confiance. Cet "
-            "onglet n'importe aucun code de plugin au chargement ; la vue "
-            "d'ensemble ne lit que les manifestes.\n\n"
-            "À ne pas confondre avec les **fournisseurs de recherche** "
-            "(paquets installés, groupes d'entry points "
-            "`brained_search.providers`), qui rendent des résultats web et se "
-            "règlent dans l'onglet *Categories* : un plugin de pipeline est "
-            "un dossier versionné (`plugin.py`, `manifest.json`, "
-            "`config.toml`) qui exécute une étape de la recherche. Les deux "
-            "mécanismes ont des cycles de vie différents et ne se remplacent "
-            "pas."
+            "## Pipeline plugins\nA plugin is Python code executed in the search pipeline (target `llm2`, `scraper`, `llm1` or `output`). It is **not isolated**: only enable trusted code. This tab imports no plugin code on load; the overview only reads the manifests.\n\nNot to be confused with **search providers** (installed packages, `brained_search.providers` entry-point groups), which return web results and are configured in the *Categories* tab: a pipeline plugin is a versioned folder (`plugin.py`, `manifest.json`, `config.toml`) that runs one step of the search. The two mechanisms have different lifecycles and do not replace each other."
         )
         state = plugins_api.safe_dashboard_state()
         first_plugin = state["plugins"][0] if state["plugins"] else {}
@@ -253,28 +246,24 @@ class ResourcesTab(BasePage):
             ""
             if state["plugins"]
             else (
-                f"Aucun plugin dans `{state['root']}`. Créez un squelette "
-                "ci-dessous, importez une archive ou créez-en un depuis une URL."
+                f"No plugin in `{state['root']}`. Create a skeleton "
+                "below, import an archive, or create one from a URL."
             )
         )
         with gr.Row():
             self.plugin_root_display = gr.Textbox(
-                label="Dossier des plugins (résolu)",
+                label="Plugin folder (resolved)",
                 value=state["root"],
                 interactive=False,
                 scale=3,
             )
-            self.btn_plugins_refresh = gr.Button("Rafraîchir", size="sm", scale=0)
+            self.btn_plugins_refresh = gr.Button("Refresh", size="sm", scale=0)
         self.plugin_allowlist_display = gr.Textbox(
-            label="Liste d'autorisation effective (ordonnée)",
+            label="Effective allowlist (ordered)",
             value=", ".join(state["allowlist"]),
             interactive=False,
             info=(
-                "Lue depuis `saves/pipeline_plugins.json` (racine de "
-                "l'appli) ou, si elle est "
-                "définie, de BRAINED_PIPELINE_PLUGINS. Ce même fichier est lu "
-                "par le serveur MCP autonome. « Activer » ajoute le plugin à "
-                "cette liste ; un plugin absent de la liste n'est pas exécuté."
+                "Read from `saves/pipeline_plugins.json` (app root) or, if set, from BRAINED_PIPELINE_PLUGINS. The standalone MCP server reads the same file. “Enable” adds the plugin to this list; a plugin missing from the list is not run."
             ),
         )
         self.plugins_empty_message = gr.Markdown(empty)
@@ -300,115 +289,94 @@ class ResourcesTab(BasePage):
         with gr.Row():
             self.chk_plugin_trust = gr.Checkbox(
                 label=(
-                    "Je comprends qu'activer un plugin exécute son code Python "
-                    "(code de confiance uniquement)"
+                    "I understand that enabling a plugin runs its Python code (trusted code only)"
                 ),
                 value=False,
                 scale=2,
             )
             self.btn_plugin_enable = gr.Button(
-                "Activer", size="sm", scale=0, variant="primary"
+                "Enable", size="sm", scale=0, variant="primary"
             )
-            self.btn_plugin_disable = gr.Button("Désactiver", size="sm", scale=0)
+            self.btn_plugin_disable = gr.Button("Disable", size="sm", scale=0)
         with gr.Row():
             self.btn_plugin_enable_disk = gr.Button(
-                "Activer sur disque uniquement", size="sm", scale=0
+                "Enable on disk only", size="sm", scale=0
             )
             self.btn_plugin_unlist = gr.Button(
-                "Retirer de la liste", size="sm", scale=0
+                "Remove from list", size="sm", scale=0
             )
         gr.Markdown(
-            "*« Activer » fait les deux gestes nécessaires : `enabled = true` "
-            "**et** ajout à la liste d'autorisation persistée. « Activer sur "
-            "disque uniquement » ne modifie pas la liste : le plugin reste "
-            "donc inactif pour la recherche.*"
+            "*“Enable” performs both required actions: `enabled = true` **and** addition to the persisted allowlist. “Enable on disk only” does not touch the list: the plugin therefore stays inactive for search.*"
         )
 
-        with gr.Accordion("Créer un plugin depuis une URL", open=True):
+        with gr.Accordion("Create a plugin from a URL", open=True):
             gr.Markdown(
-                "Deux modes, selon l'adresse :\n"
-                "- **page fixe** : l'URL ne contient pas `{query}` ; le plugin "
-                "lit cette page et en extrait le contenu ;\n"
-                "- **recherche** : l'URL contient `{query}` ; chaque requête "
-                "remplace ce marqueur par les mots recherchés (encodés pour "
-                "l'URL).\n\n"
-                "Le plugin créé est **désactivé** : testez-le, puis activez-le "
-                "explicitement (case de confiance obligatoire). Le résultat "
-                "est la page consultée, pas une SERP analysée."
+                "Two modes, depending on the address:\n- **fixed page**: the URL does not contain `{query}`; the plugin reads this page and extracts its content;\n- **search**: the URL contains `{query}`; each query replaces this marker with the searched keywords (URL-encoded).\n\nThe created plugin is **disabled**: test it, then enable it explicitly (trust checkbox required). The result is the fetched page, not a parsed SERP."
             )
             with gr.Row():
                 self.url_plugin_name = gr.Textbox(
-                    label="Nom du plugin (facultatif)",
-                    placeholder="dérivé de l'URL si vide",
+                    label="Plugin name (optional)",
+                    placeholder="derived from the URL if empty",
                     info=(
-                        "Minuscules, chiffres et underscores uniquement. "
-                        "Vide = nom dérivé du host/chemin, préfixé `page_` ou "
-                        "`search_`, avec suffixe `_2`, `_3`… en cas de collision."
+                        "Lowercase letters, digits and underscores only. Empty = name derived from host/path, prefixed `page_` or `search_`, with a `_2`, `_3`… suffix on collision."
                     ),
                 )
                 self.url_plugin_url = gr.Textbox(
                     label="URL",
                     placeholder=(
-                        "https://exemple.org/page ou " "https://exemple.org/?q={query}"
+                        "https://exemple.org/page or https://exemple.org/?q={query}"
                     ),
                 )
                 self.url_plugin_title = gr.Textbox(
-                    label="Titre (facultatif)",
-                    placeholder="Ma source",
+                    label="Title (optional)",
+                    placeholder="My source",
                 )
             with gr.Row():
                 self.btn_url_plugin_create = gr.Button(
-                    "Créer", size="sm", variant="primary"
+                    "Create", size="sm", variant="primary"
                 )
                 self.btn_url_plugin_test = gr.Button("Tester", size="sm")
-                self.btn_url_plugin_activate = gr.Button("Activer", size="sm")
+                self.btn_url_plugin_activate = gr.Button("Enable", size="sm")
             self.url_plugin_status = gr.Markdown()
 
             gr.Markdown(
-                "*Brouillons* : la définition courante (URL validée, nom dérivé, "
-                "manifeste et configuration) s'enregistre sous "
-                "`saves/plugin_drafts/` — **rien n'est installé**, aucun code "
-                "n'est exécuté et l'allowlist n'est pas touchée. Relisez, "
-                "comparez, puis « Installer ce brouillon » (désactivé) ou "
-                "« Créer » quand la définition vous convient."
+                "*Drafts*: the current definition (validated URL, derived name, manifest and configuration) is saved under `saves/plugin_drafts/` — **nothing is installed**, no code runs and the allowlist is untouched. Review, compare, then “Install this draft” (disabled) or “Create” once the definition suits you."
             )
             with gr.Row():
                 self.btn_url_plugin_draft_save = gr.Button(
-                    "Sauvegarder brouillon", size="sm"
+                    "Save draft", size="sm"
                 )
                 self.chk_url_plugin_draft_overwrite = gr.Checkbox(
-                    label="Écraser le brouillon du même nom",
+                    label="Overwrite draft with the same name",
                     value=False,
                     container=False,
                 )
                 self.url_plugin_draft_target = gr.Textbox(
-                    label="Comparer avec (brouillon ou plugin installé)",
-                    placeholder="nom du brouillon ou du plugin",
+                    label="Compare with (draft or installed plugin)",
+                    placeholder="draft or plugin name",
                     scale=2,
                 )
-                self.btn_url_plugin_draft_compare = gr.Button("Comparer", size="sm")
+                self.btn_url_plugin_draft_compare = gr.Button("Compare", size="sm")
             with gr.Row():
                 self.url_plugin_draft = gr.Dropdown(
-                    label="Brouillons enregistrés",
+                    label="Saved drafts",
                     choices=self._draft_choices(),
                     value=None,
                     interactive=True,
                     scale=2,
                 )
                 self.btn_url_plugin_draft_load = gr.Button(
-                    "Charger dans le formulaire", size="sm"
+                    "Load into form", size="sm"
                 )
                 self.btn_url_plugin_draft_install = gr.Button(
-                    "Installer ce brouillon (désactivé)", size="sm"
+                    "Install this draft (disabled)", size="sm"
                 )
-                self.btn_url_plugin_draft_refresh = gr.Button("Rafraîchir", size="sm")
+                self.btn_url_plugin_draft_refresh = gr.Button("Refresh", size="sm")
             self.url_plugin_draft_status = gr.Markdown()
 
         with gr.Accordion("Configuration (config.toml)", open=False):
             gr.Markdown(
-                "Un champ numérique vide conserve la valeur actuelle. "
-                "`profiles` et `local` sont toujours écrits ; les clés libres "
-                "sont transmises au plugin via `PluginServices.config`."
+                "An empty numeric field keeps the current value. `profiles` and `local` are always written; free keys are passed to the plugin via `PluginServices.config`."
             )
             with gr.Row():
                 self.plugin_max_results = gr.Number(
@@ -419,12 +387,12 @@ class ResourcesTab(BasePage):
                     maximum=50,
                 )
                 self.plugin_timeout_s = gr.Number(
-                    label="timeout_s (secondes, vide = aucune)",
+                    label="timeout_s (seconds, empty = none)",
                     value=first_plugin.get("timeout_s"),
                     minimum=0,
                 )
                 self.plugin_weight = gr.Number(
-                    label="weight (0 à 10)",
+                    label="weight (0 to 10)",
                     value=first_plugin.get("weight"),
                     minimum=0,
                     maximum=10,
@@ -432,8 +400,7 @@ class ResourcesTab(BasePage):
             with gr.Row():
                 self.plugin_profiles = gr.Textbox(
                     label=(
-                        "profils (séparés par des virgules : fast, balanced, "
-                        "extended)"
+                        "profiles (comma-separated: fast, balanced, extended)"
                     ),
                     value=", ".join(
                         first_plugin.get("profiles") or plugins_api.PIPELINE_PROFILES
@@ -443,178 +410,154 @@ class ResourcesTab(BasePage):
                     label="local", value=bool(first_plugin.get("local"))
                 )
             self.plugin_free_keys = gr.Textbox(
-                label="Clés libres (une `clé = valeur` par ligne)",
+                label="Free keys (one `key = value` per line)",
                 lines=3,
                 placeholder="api_url = https://exemple.org/search",
                 info=(
-                    "Vide = les clés libres existantes du plugin sont "
-                    "conservées. Les valeurs secrètes ne sont jamais affichées "
-                    "dans la vue d'ensemble."
+                    "Empty = the plugin's existing free keys are kept. Secret values are never shown in the overview."
                 ),
             )
             with gr.Row():
                 self.btn_plugin_config_save = gr.Button(
-                    "Enregistrer la configuration", size="sm", variant="primary"
+                    "Save configuration", size="sm", variant="primary"
                 )
             self.plugin_config_status = gr.Markdown()
 
-        with gr.Accordion("Fichiers (copie de travail)", open=False):
+        with gr.Accordion("Files (working copy)", open=False):
             gr.Markdown(
-                "Modifier `plugin.py` écrit du code exécutable. Lisez le "
-                "fichier, puis cochez la confirmation avant d'enregistrer ; "
-                "faites un instantané des fichiers de travail si vous devrez "
-                "revenir en arrière."
+                "Editing `plugin.py` writes executable code. Read the file, then tick the confirmation before saving; snapshot the working files if you may need to roll back."
             )
             with gr.Row():
                 self.plugin_file_name = gr.Dropdown(
-                    label="Fichier",
+                    label="File",
                     choices=list(plugins_api.PLUGIN_FILES),
                     value="plugin.py",
                     allow_custom_value=True,
                 )
-                self.btn_plugin_file_open = gr.Button("Ouvrir", size="sm", scale=0)
+                self.btn_plugin_file_open = gr.Button("Open", size="sm", scale=0)
             self.plugin_file_content = gr.Code(
-                label="Contenu", language="python", lines=18
+                label="Content", language="python", lines=18
             )
             with gr.Row():
                 self.chk_plugin_confirm_write = gr.Checkbox(
-                    label="J'ai lu ce fichier ; écraser la copie de travail",
+                    label="I have read this file; overwrite the working copy",
                     value=False,
                 )
                 self.btn_plugin_file_save = gr.Button(
-                    "Enregistrer le fichier", size="sm", variant="primary"
+                    "Save file", size="sm", variant="primary"
                 )
             self.plugin_files_status = gr.Markdown()
 
-        with gr.Accordion("Valider et tester (l'activation est inchangée)", open=False):
+        with gr.Accordion("Validate and test (activation unchanged)", open=False):
             gr.Markdown(
-                "**Valider** lit le manifeste, `config.toml` et la syntaxe de "
-                "`plugin.py` : aucun code n'est exécuté. **Tester** importe et "
-                "exécute `plugin.py` une fois, **dans un sous-processus isolé** "
-                "(environnement vidé, réseau coupé sauf déclaration, délai réel), "
-                "avec un brief artificiel. Dans les deux cas, **l'état "
-                "d'activation est inchangé** et la liste d'autorisation n'est pas "
-                "modifiée."
+                "**Validate** reads the manifest, `config.toml` and the syntax of `plugin.py`: no code is executed. **Test** imports and runs `plugin.py` once, **in an isolated subprocess** (wiped environment, network cut unless declared, real timeout), with an artificial brief. In both cases, **the enabled state is unchanged** and the allowlist is not modified."
             )
             self.plugin_test_brief = gr.Textbox(
                 label="Brief",
                 value=(
-                    "Que disent les notes de version de Python 3.14 ? "
-                    "Un brief assez long pour respecter le contrat de recherche."
+                    "What do the Python 3.14 release notes say? A brief long enough to satisfy the search contract."
                 ),
                 lines=2,
             )
             self.plugin_test_keywords = gr.Textbox(
                 label=(
-                    "Ensembles de mots-clés (un par ligne, termes séparés "
-                    "par des virgules)"
+                    "Keyword sets (one per line, terms separated by commas)"
                 ),
                 value=(
-                    "notes de version python 3.14\n"
-                    "journal des modifications python 3.14"
+                    "python 3.14 release notes\npython 3.14 changelog"
                 ),
                 lines=2,
             )
             self.plugin_test_languages = gr.Textbox(
-                label="Langues (séparées par des virgules)", value="fr"
+                label="Languages (comma-separated)", value="fr"
             )
             self.plugin_test_allow_network = gr.Checkbox(
                 label=(
-                    "Autoriser le réseau pour ce test uniquement "
-                    "(sans modifier manifest.json)"
+                    "Allow network for this test only (without editing manifest.json)"
                 ),
                 value=False,
             )
             with gr.Row():
                 self.btn_plugin_validate = gr.Button(
-                    "Valider (sans exécuter)", size="sm"
+                    "Validate (without executing)", size="sm"
                 )
-                self.btn_plugin_test = gr.Button("Tester le plugin", size="sm")
+                self.btn_plugin_test = gr.Button("Test plugin", size="sm")
             self.plugin_validate_output = gr.Markdown()
             self.plugin_test_output = gr.Markdown()
             gr.Markdown(
-                "**Autoriser un test par l'agent** : le chat ne peut pas "
-                "exécuter le code d'un plugin sans votre accord. Ce bouton "
-                "délivre un jeton à usage unique, lié à ce plugin, aux fichiers "
-                "actuels et aux paramètres ci-dessus ; collez-le dans la "
-                "conversation. Il expire au bout de "
-                f"{plugins_api.AUTHORIZATION_TTL_S // 60} minutes et ne sert "
-                "qu'une fois. **Autoriser et tester** fait la même chose en un "
-                "clic : le jeton est émis puis consommé immédiatement (aucun "
-                "jeton à copier), et le test tourne dans le bac à sable isolé."
+                "**Grant a test by the agent**: the chat cannot "
+                "run a plugin's code without your consent. This button "
+                "issues a single-use token, tied to this plugin, the "
+                "current files and the settings above ; paste it into the "
+                "conversation. It expires after "
+                f"{plugins_api.AUTHORIZATION_TTL_S // 60} minutes and is only "
+                "good for one use. **Grant and test** does the same in one "
+                "click: the token is issued then consumed immediately (no "
+                "token to copy), and the test runs in the isolated sandbox."
             )
             with gr.Row():
                 self.btn_plugin_authorize = gr.Button(
-                    "Autoriser un test par l'agent", size="sm"
+                    "Grant a test by the agent", size="sm"
                 )
                 self.btn_plugin_authorize_and_test = gr.Button(
-                    "Autoriser et tester", variant="primary", size="sm"
+                    "Grant and test", variant="primary", size="sm"
                 )
             self.plugin_authorization_output = gr.Markdown()
 
         with gr.Accordion("Versions", open=False):
             gr.Markdown(
-                "Un instantané fige les fichiers de travail sous "
-                "`versions/vNNNN` et devient la version active. Activer une "
-                "version (ou revenir aux fichiers de travail) remplace ce que "
-                "le chargeur exécute."
+                "A snapshot freezes the working files under `versions/vNNNN` and becomes the active version. Activating a version (or returning to the working files) replaces what the loader runs."
             )
             self.plugin_versions = gr.Dropdown(
                 label="Version", choices=first_versions, value=first_version
             )
             with gr.Row():
                 self.btn_plugin_snapshot = gr.Button(
-                    "Créer un instantané des fichiers de travail", size="sm"
+                    "Snapshot working files", size="sm"
                 )
                 self.btn_plugin_activate_version = gr.Button(
-                    "Activer la version sélectionnée", size="sm"
+                    "Activate selected version", size="sm"
                 )
                 self.btn_plugin_restore_working = gr.Button(
-                    "Revenir aux fichiers de travail", size="sm"
+                    "Return to working files", size="sm"
                 )
             self.chk_plugin_confirm_version = gr.Checkbox(
-                label="Je comprends que cela remplace les fichiers exécutés",
+                label="I understand that this replaces the executed files",
                 value=False,
             )
             self.plugin_versions_status = gr.Markdown()
 
         with gr.Accordion("Import / export", open=False):
             gr.Markdown(
-                "L'export est une archive ZIP du dossier du plugin. L'import "
-                "lit uniquement une archive ZIP locale ; l'application ne "
-                "télécharge jamais une archive d'elle-même. Le plugin importé "
-                "reste **désactivé**."
+                "The export is a ZIP archive of the plugin folder. The import only reads a local ZIP archive; the app never downloads an archive by itself. The imported plugin stays **disabled**."
             )
             with gr.Row():
                 self.btn_plugin_export = gr.Button(
                     "Exporter l'archive (ZIP)", size="sm"
                 )
                 self.plugin_export_file = gr.File(
-                    label="Archive à télécharger", interactive=False
+                    label="Archive to download", interactive=False
                 )
             with gr.Row():
                 self.plugin_import_archive = gr.UploadButton(
-                    "Importer une archive de plugin (ZIP)",
+                    "Import a plugin archive (ZIP)",
                     file_types=[".zip"],
                     size="sm",
                 )
                 self.chk_plugin_import_overwrite = gr.Checkbox(
-                    label="Remplacer un plugin du même nom",
+                    label="Replace plugin with the same name",
                     value=False,
                 )
             self.plugin_import_status = gr.Markdown()
 
-        with gr.Accordion("Créer un squelette de plugin", open=False):
+        with gr.Accordion("Create a plugin skeleton", open=False):
             gr.Markdown(
-                "Crée `manifest.json`, `plugin.py`, `config.toml` et "
-                "`README.md` avec des valeurs neutres ; modifiez-les ensuite. "
-                "Pour une source Web simple, préférez « Créer un plugin depuis "
-                "une URL »."
+                "Creates `manifest.json`, `plugin.py`, `config.toml` and `README.md` with neutral values; edit them afterwards. For a simple web source, prefer “Create a plugin from a URL”."
             )
             with gr.Row():
-                self.new_plugin_name = gr.Textbox(label="Nom", placeholder="mon_plugin")
+                self.new_plugin_name = gr.Textbox(label="Name", placeholder="mon_plugin")
                 self.new_plugin_target = gr.Dropdown(
-                    label="Cible",
+                    label="Target",
                     choices=list(plugins_api.TARGETS),
                     value="llm2",
                 )
@@ -624,41 +567,34 @@ class ResourcesTab(BasePage):
                     value="brief",
                 )
                 self.new_plugin_template = gr.Dropdown(
-                    label="Gabarit",
+                    label="Template",
                     choices=list(plugins_api.TEMPLATES),
                     value="echo",
                     info=(
-                        "echo : aucun réseau, toutes cibles ; data : output ; "
-                        "fetch : scraper ; hits : llm2/scraper ; passages : llm1"
+                        "echo: no network, all targets; data: output; fetch: scraper; hits: llm2/scraper; passages: llm1"
                     ),
                 )
-            self.btn_plugin_create = gr.Button("Créer", size="sm", variant="primary")
+            self.btn_plugin_create = gr.Button("Create", size="sm", variant="primary")
             self.plugin_create_status = gr.Markdown()
 
-        with gr.Accordion("Page de téléchargement des plugins", open=False):
+        with gr.Accordion("Plugin download page", open=False):
             gr.Markdown(
-                "Adresse facultative d'une page où les plugins sont publiés. "
-                "L'application affiche seulement un lien cliquable : aucune "
-                "page distante n'est intégrée ni récupérée, donc une page non "
-                "fiable ne peut rien injecter ici. Vous pouvez saisir "
-                "l'adresse maintenant ou plus tard."
+                "Optional address of a page where plugins are published. The app only shows a clickable link: no remote page is embedded or fetched, so an untrusted page cannot inject anything here. You can enter the address now or later."
             )
             self.plugins_download_url = gr.Textbox(
-                label="URL de la page web",
+                label="Web page URL",
                 value=plugins_api.download_page_url(),
                 placeholder="https://exemple.org/plugins",
             )
             with gr.Row():
-                self.btn_plugins_save_url = gr.Button("Enregistrer l'URL", size="sm")
-                self.btn_plugins_open_page = gr.Button("Ouvrir la page", size="sm")
+                self.btn_plugins_save_url = gr.Button("Save URL", size="sm")
+                self.btn_plugins_open_page = gr.Button("Open page", size="sm")
             self.plugins_page_html = gr.HTML("")
             self.plugin_archive_url = gr.Textbox(
-                label="URL d'archive (à télécharger dans le navigateur, puis importer)",
+                label="Archive URL (download in the browser, then import)",
                 placeholder="https://exemple.org/plugins/mon_plugin.zip",
                 info=(
-                    "Affichée seulement ; l'application ne la récupère pas. "
-                    "Téléchargez le ZIP puis utilisez « Importer une archive "
-                    "de plugin » ci-dessus."
+                    "Shown only; the app does not fetch it. Download the ZIP, then use “Import a plugin archive” above."
                 ),
             )
             self.plugins_download_status = gr.Markdown()
@@ -669,7 +605,7 @@ class ResourcesTab(BasePage):
             "plugins.json",
             "Plugins",
             lambda: plugins_api.export_state(),
-            label="Enregistrer l'état des plugins dans un fichier",
+            label="Save plugin state to a file",
         )
 
     # ------------------------------------------------------------------
@@ -678,7 +614,7 @@ class ResourcesTab(BasePage):
     def _plugin_root_value(self) -> str:
         """Racine effective, résolue **à l'appel** (jamais le champ figé).
 
-        Le champ « Dossier des plugins » est un affichage : après un « Apply »
+        Le champ « Dossier des plugins » est un affichage : after un « Apply »
         dans Unified search, la racine persistée peut avoir changé. Les
         callbacks doivent écrire dans la racine courante, pas dans celle du
         rendu de la page.
@@ -691,16 +627,16 @@ class ResourcesTab(BasePage):
         return plugins_api.plugin_services(self._app)
 
     def _plugin_state_line(self, name: str) -> str:
-        """Décrit l'état réel : installé, dans la liste, activité sur disque."""
+        """Décrit l'état réel : installed, in the list, activité sur disque."""
         state = plugins_api.safe_dashboard_state()
         plugin = plugins_api.find_plugin(state, name)
         if plugin is None:
-            return "introuvable après l'action"
-        installed = "installé"
-        in_list = "dans la liste" if plugin.get("allowed") else "hors de la liste"
+            return "not found after the action"
+        installed = "installed"
+        in_list = "in the list" if plugin.get("allowed") else "not in the list"
         enabled = "enabled=true" if plugin.get("enabled") else "enabled=false"
         tested = plugins_api.TEST_STATE_LABELS.get(
-            str(plugin.get("test_state") or "never"), "jamais testé"
+            str(plugin.get("test_state") or "never"), "never tested"
         )
         return f"{installed}, {in_list}, {enabled}, {tested}"
 
@@ -716,8 +652,8 @@ class ResourcesTab(BasePage):
             ""
             if names
             else (
-                f"Aucun plugin dans `{state['root']}`. Créez un squelette "
-                "ci-dessous, importez une archive ou créez-en un depuis une URL."
+                f"No plugin in `{state['root']}`. Create a skeleton "
+                "below, import an archive, or create one from a URL."
             )
         )
         status = ""
@@ -756,7 +692,7 @@ class ResourcesTab(BasePage):
                 gr.update(),
                 gr.update(value=""),
                 gr.update(choices=[], value=None),
-                "Sélectionnez d'abord un plugin.",
+                "Select a plugin first.",
             )
         state = plugins_api.safe_dashboard_state()
         plugin = plugins_api.find_plugin(state, name)
@@ -769,7 +705,7 @@ class ResourcesTab(BasePage):
                 gr.update(),
                 gr.update(value=""),
                 gr.update(choices=[], value=None),
-                f"❌ `{name}` n'est pas dans `{state['root']}`.",
+                f"❌ `{name}` n` is not in `{state['root']}`.",
             )
         versions = [str(item) for item in plugin.get("versions") or []]
         active = plugin.get("active_version")
@@ -783,19 +719,18 @@ class ResourcesTab(BasePage):
             gr.update(value=""),
             gr.update(choices=versions, value=value),
             (
-                f"Métadonnées chargées pour `{name}`. Les clés libres ne sont "
-                "pas affichées ; un champ vide conserve sa valeur actuelle."
+                f"Metadata loaded for `{name}`. Free keys are "
+                "not displayed; an empty field keeps its current value."
             ),
         )
 
     def activate_plugin(self, name, confirmed):
         """Active réellement : ``enabled=true`` **et** ajout à l'allowlist."""
         if not name:
-            return "Sélectionnez d'abord un plugin."
+            return "Select a plugin first."
         if not confirmed:
             return (
-                "⚠️ Cochez d'abord la case de confiance : activer un plugin "
-                "exécute son code Python dans le processus de recherche."
+                "⚠️ Tick the trust checkbox first: enabling a plugin runs its Python code in the search process."
             )
         root = self._plugin_root_value()
         state = plugins_api.safe_dashboard_state()
@@ -823,60 +758,58 @@ class ResourcesTab(BasePage):
                 plugins_api.set_plugin_enabled(root, name, True)
             except Exception as exc:  # noqa: BLE001
                 return (
-                    f"❌ `{name}` n'a pas pu être activé : {exc}. La liste "
-                    "d'autorisation et `enabled` n'ont pas été modifiés "
-                    "ensemble ; corrigez puis réessayez."
+                    f"❌ `{name}` could not be enabled: {exc}. The allowlist "
+                    "and `enabled` were not modified together; fix and "
+                    "retry."
                 )
         except Exception as exc:  # noqa: BLE001
-            return f"❌ `{name}` n'a pas pu être activé : {exc}"
+            return f"❌ `{name}` could not be enabled: {exc}"
         message = (
-            f"✅ `{name}` activé dans l'application : "
-            f"{self._plugin_state_line(name)}. Il sera exécuté lors des "
-            "recherches, même si le serveur MCP hébergé n'est pas encore "
-            "redémarré."
+            f"✅ `{name}` enabled in the app: "
+            f"{self._plugin_state_line(name)}. It will run during "
+            "searches, even if the hosted MCP server is not restarted yet."
         )
         if errors:
             message += "\n\n⚠️ " + "; ".join(errors)
-        message += "\n\n**État MCP hébergé** : " + self._restart_hosted_mcp()
+        message += "\n\n**Hosted MCP status**: " + self._restart_hosted_mcp()
         message += (
-            "\n\n*L'appel direct depuis « Recherche unifiée » est indépendant "
-            "du redémarrage MCP : il utilise les mêmes services du pipeline.*"
+            "\n\n*The direct call from “Unified search” is independent of the MCP restart: it uses the same pipeline services.*"
         )
         return message
 
     def enable_plugin_on_disk(self, name):
         """Active ``enabled`` sans toucher à l'allowlist (action distincte)."""
         if not name:
-            return "Sélectionnez d'abord un plugin."
+            return "Select a plugin first."
         try:
             plugins_api.set_plugin_enabled(self._plugin_root_value(), name, True)
         except Exception as exc:  # noqa: BLE001
-            return f"❌ `{name}` n'a pas pu être activé sur disque : {exc}"
+            return f"❌ `{name}` n` could not be enabled on disk: {exc}"
         return (
-            f"✅ `{name}` activé sur disque : {self._plugin_state_line(name)}. "
-            "Il n'est pas ajouté à la liste d'autorisation : il ne sera donc "
-            "pas exécuté tant que vous n'utiliserez pas « Activer »."
+            f"✅ `{name}` enabled on disk: {self._plugin_state_line(name)}. "
+            "It is not added to the allowlist: it will not run until you "
+            "use “Enable”."
         )
 
     def disable_plugin(self, name):
         if not name:
-            return "Sélectionnez d'abord un plugin."
+            return "Select a plugin first."
         try:
             plugins_api.set_plugin_enabled(self._plugin_root_value(), name, False)
         except Exception as exc:  # noqa: BLE001
-            return f"❌ `{name}` n'a pas pu être désactivé : {exc}"
+            return f"❌ `{name}` could not be disabled: {exc}"
         message = (
-            f"✅ `{name}` désactivé dans l'application : "
-            f"{self._plugin_state_line(name)}. Il reste dans la liste mais ne "
-            "sera pas exécuté."
+            f"✅ `{name}` disabled in the app: "
+            f"{self._plugin_state_line(name)}. It stays in the list but will "
+            "not run."
         )
-        message += "\n\n**État MCP hébergé** : " + self._restart_hosted_mcp()
+        message += "\n\n**Hosted MCP status**: " + self._restart_hosted_mcp()
         return message
 
     def unlist_plugin(self, name):
         """Retire le plugin de l'allowlist persistée (sans changer enabled)."""
         if not name:
-            return "Sélectionnez d'abord un plugin."
+            return "Select a plugin first."
         root = self._plugin_root_value()
         state = plugins_api.safe_dashboard_state()
         allowlist = [item for item in state["allowlist"] if item != name]
@@ -886,15 +819,15 @@ class ResourcesTab(BasePage):
             try:
                 plugins_api.set_pipeline_plugin_allowlist(allowlist)
             except Exception as exc:  # noqa: BLE001
-                return f"❌ `{name}` n'a pas pu être retiré de la liste : {exc}"
+                return f"❌ `{name}` could not be removed from the list: {exc}"
         except Exception as exc:  # noqa: BLE001
-            return f"❌ `{name}` n'a pas pu être retiré de la liste : {exc}"
+            return f"❌ `{name}` n` could not be removed from the list: {exc}"
         message = (
-            f"✅ `{name}` retiré de la liste dans l'application : "
-            f"{self._plugin_state_line(name)}. Il ne sera plus exécuté ; "
-            "`enabled` n'a pas été modifié."
+            f"✅ `{name}` removed from the list in the app: "
+            f"{self._plugin_state_line(name)}. It will no longer run; "
+            "`enabled` was not changed."
         )
-        message += "\n\n**État MCP hébergé** : " + self._restart_hosted_mcp()
+        message += "\n\n**Hosted MCP status**: " + self._restart_hosted_mcp()
         return message
 
     def save_plugin_config(
@@ -909,7 +842,7 @@ class ResourcesTab(BasePage):
     ):
         """Écrit les surcharges dans ``config.toml`` (valeurs vides ignorées)."""
         if not name:
-            return "Sélectionnez d'abord un plugin."
+            return "Select a plugin first."
         values: dict = {}
         try:
             if max_results not in (None, ""):
@@ -919,7 +852,7 @@ class ResourcesTab(BasePage):
             if weight not in (None, ""):
                 values["weight"] = float(weight)
         except (TypeError, ValueError) as exc:
-            return f"❌ Valeur numérique invalide : {exc}"
+            return f"❌ Invalid numeric value: {exc}"
         selected_profiles = plugins_api.parse_csv(profiles)
         if selected_profiles:
             values["profiles"] = selected_profiles
@@ -931,43 +864,42 @@ class ResourcesTab(BasePage):
         try:
             plugins_api.set_plugin_config(self._plugin_root_value(), name, values)
         except Exception as exc:  # noqa: BLE001
-            return f"❌ Configuration de `{name}` non enregistrée : {exc}"
+            return f"❌ Configuration of `{name}` not saved: {exc}"
         return (
-            f"✅ Configuration de `{name}` enregistrée dans `config.toml`. "
-            "Les prochaines recherches (après « Apply ») l'utiliseront."
+            f"✅ Configuration of `{name}` saved in `config.toml`. "
+            "Upcoming searches (after “Apply”) will use it."
         )
 
     def open_plugin_file(self, name, filename):
         if not name or not filename:
-            return "Sélectionnez d'abord un plugin et un fichier.", gr.update()
+            return "Select a plugin and a file first.", gr.update()
         try:
             content = plugins_api.read_plugin_file(
                 self._plugin_root_value(), name, filename
             )
         except Exception as exc:  # noqa: BLE001
-            return f"❌ `{filename}` non lu : {exc}", gr.update()
+            return f"❌ `{filename}` not read: {exc}", gr.update()
         return (
-            f"`{filename}` chargé depuis `{name}` (copie de travail).",
+            f"`{filename}` loaded from `{name}` (working copy).",
             gr.update(value=content),
         )
 
     def save_plugin_file(self, name, filename, content, confirmed):
         if not name or not filename:
-            return "Sélectionnez d'abord un plugin et un fichier."
+            return "Select a plugin and a file first."
         if not confirmed:
             return (
-                "⚠️ Cochez d'abord « J'ai lu ce fichier » : écrire "
-                "`plugin.py` modifie le code qui sera exécuté."
+                "⚠️ Tick “I have read this file” first: writing `plugin.py` changes the code that will run."
             )
         try:
             plugins_api.write_plugin_file(
                 self._plugin_root_value(), name, filename, content or ""
             )
         except Exception as exc:  # noqa: BLE001
-            return f"❌ `{filename}` non enregistré : {exc}"
+            return f"❌ `{filename}` not saved: {exc}"
         return (
-            f"✅ `{filename}` enregistré pour `{name}`. Créez un instantané "
-            "des fichiers de travail si vous devrez revenir à cet état."
+            f"✅ `{filename}` saved for `{name}`. Create a snapshot "
+            "of the working files if you will need to come back to this state."
         )
 
     def validate_plugin(self, name):
@@ -978,28 +910,28 @@ class ResourcesTab(BasePage):
         (familles de sortie, cibles) n'est vérifié qu'au test.
         """
         if not name:
-            return "Sélectionnez d'abord un plugin."
+            return "Select a plugin first."
         try:
             report = plugins_api.validate_plugin_folder(self._plugin_root_value(), name)
         except Exception as exc:  # noqa: BLE001 - l'onglet doit rester utilisable
-            return f"❌ Validation de `{name}` impossible : {exc}"
+            return f"❌ Validation of `{name}` impossible : {exc}"
         errors = [str(item) for item in report.get("errors") or []]
         warnings = [str(item) for item in report.get("warnings") or []]
         lines: list[str] = []
         if errors:
-            lines.append(f"❌ `{name}` : {len(errors)} erreur(s), aucun code exécuté.")
+            lines.append(f"❌ `{name}` : {len(errors)} error(s), no code executed.")
             lines.extend(f"- {item}" for item in errors[:10])
         else:
-            lines.append(f"✅ `{name}` : structure valide, aucun code exécuté.")
+            lines.append(f"✅ `{name}` : valid structure, no code executed.")
         if warnings:
             lines.append("")
-            lines.append("*Avertissements*")
+            lines.append("*Warnings*")
             lines.extend(f"- {item}" for item in warnings[:6])
         tested = plugins_api.TEST_STATE_LABELS.get(
             plugins_api.plugin_test_state(self._plugin_root_value(), name),
-            "jamais testé",
+            "never tested",
         )
-        lines.extend(["", f"État du test : **{tested}**."])
+        lines.extend(["", f"Test state: **{tested}**."])
         return "\n".join(lines)
 
     def test_plugin(self, name, brief, keyword_sets, languages, allow_network=False):
@@ -1009,7 +941,7 @@ class ResourcesTab(BasePage):
         à sable (accord ponctuel) ; le ``manifest.json`` n'est pas modifié.
         """
         if not name:
-            return "Sélectionnez d'abord un plugin."
+            return "Select a plugin first."
         sets = [
             [term.strip() for term in line.split(",") if term.strip()]
             for line in str(keyword_sets or "").splitlines()
@@ -1017,7 +949,7 @@ class ResourcesTab(BasePage):
         ]
         sets = [terms for terms in sets if terms]
         if not sets:
-            return "❌ Au moins un ensemble de mots-clés est nécessaire au test."
+            return "❌ At least one keyword set is required for the test."
         started = time.monotonic()
         services = self._plugin_services()
         kwargs: dict = {}
@@ -1039,15 +971,14 @@ class ResourcesTab(BasePage):
         except Exception as exc:  # noqa: BLE001
             elapsed = time.monotonic() - started
             return (
-                f"❌ Test de `{name}` échoué après {elapsed:.2f} s : "
-                f"{type(exc).__name__}: {exc}\n\n*L'état d'activation est "
-                "inchangé.*"
+                f"❌ Test of `{name}` failed after {elapsed:.2f} s : "
+                f"{type(exc).__name__}: {exc}\n\n*The enabled state is unchanged.*"
             )
         elapsed = time.monotonic() - started
         output = plugins_api.bounded_text(result)
         tested = plugins_api.TEST_STATE_LABELS.get(
             plugins_api.plugin_test_state(self._plugin_root_value(), name),
-            "testé",
+            "tested",
         )
         sandbox = (result or {}).get("sandbox") if isinstance(result, dict) else None
         limits = ""
@@ -1055,21 +986,21 @@ class ResourcesTab(BasePage):
             if sandbox.get("isolated"):
                 reason = sandbox.get("network")
                 if reason == "declared":
-                    network = "déclaré par le manifeste"
+                    network = "declared by the manifest"
                 elif reason == "granted":
-                    network = "**autorisé ponctuellement pour ce test**"
+                    network = "**granted for this test only**"
                 else:
-                    network = "**coupé**"
+                    network = "**cut off**"
                 limits = (
-                    f" Sous-processus isolé : environnement vidé, réseau "
-                    f"{network}, processus tué à l'expiration du délai."
+                    f" Isolated subprocess: wiped environment, network "
+                    f"{network}, process killed when the timeout expires."
                 )
             else:
-                limits = " Exécuté **dans le processus de l'application**."
+                limits = " Run **in the app process**."
         return (
-            f"**{name}** — testé en {elapsed:.2f} s (`plugin.py` a été importé "
-            f"et exécuté).{limits} L'état d'activation est inchangé ; "
-            f"état du test : **{tested}**.\n\n```text\n"
+            f"**{name}** — tested in {elapsed:.2f} s (`plugin.py` was imported "
+            f"and run).{limits} The enabled state is unchanged; "
+            f"test state: **{tested}**.\n\n```text\n"
             f"{output}\n```"
         )
 
@@ -1084,7 +1015,7 @@ class ResourcesTab(BasePage):
         réseau ponctuel compris (``allow_network``).
         """
         if not name:
-            return "Sélectionnez d'abord un plugin."
+            return "Select a plugin first."
         sets = [
             [term.strip() for term in line.split(",") if term.strip()]
             for line in str(keyword_sets or "").splitlines()
@@ -1092,7 +1023,7 @@ class ResourcesTab(BasePage):
         ]
         sets = [terms for terms in sets if terms]
         if not sets:
-            return "❌ Au moins un ensemble de mots-clés est nécessaire au test."
+            return "❌ At least one keyword set is required for the test."
         try:
             granted = plugins_api.issue_test_authorization(
                 self._plugin_root_value(),
@@ -1103,23 +1034,23 @@ class ResourcesTab(BasePage):
                 allow_network=bool(allow_network),
             )
         except Exception as exc:  # noqa: BLE001 - l'UI affiche, elle ne lève pas
-            return f"❌ Autorisation refusée : {type(exc).__name__}: {exc}"
+            return f"❌ Authorization refused: {type(exc).__name__}: {exc}"
         state = plugins_api.TEST_STATE_LABELS.get(
             plugins_api.plugin_test_state(self._plugin_root_value(), name),
-            "inconnu",
+            "unknown",
         )
         network = (
-            " ; réseau **autorisé ponctuellement** pour ce test"
+            " ; network **granted for this test only**"
             if bool(allow_network)
             else ""
         )
         return (
-            f"Jeton d'autorisation pour **{name}** (valable une fois, expire à "
-            f"`{granted['expires_at']}`, état du test : *{state}*"
-            f"{network}) :\n\n"
+            f"Authorization token for **{name}** (valid once, expires at "
+            f"`{granted['expires_at']}`, test state: *{state}*"
+            f"{network}) :\n```\n\nPaste it into the conversation. Any change to the plugin files revokes the authorization.\n"
             f"```text\n{granted['token']}\n```\n\n"
-            "Collez-le dans la conversation. Toute modification des fichiers "
-            "du plugin annule l'autorisation."
+            "Paste it into the conversation. Any change to the plugin files "
+            "revokes the authorization."
         )
 
     def authorize_and_test_plugin(
@@ -1136,7 +1067,7 @@ class ResourcesTab(BasePage):
         ``validate_plugin`` sans qu'aucun jeton ne circule.
         """
         if not name:
-            return "Sélectionnez d'abord un plugin."
+            return "Select a plugin first."
         sets = [
             [term.strip() for term in line.split(",") if term.strip()]
             for line in str(keyword_sets or "").splitlines()
@@ -1144,7 +1075,7 @@ class ResourcesTab(BasePage):
         ]
         sets = [terms for terms in sets if terms]
         if not sets:
-            return "❌ Au moins un ensemble de mots-clés est nécessaire au test."
+            return "❌ At least one keyword set is required for the test."
         started = time.monotonic()
         try:
             verdict = plugins_api.authorize_and_test_plugin(
@@ -1156,17 +1087,17 @@ class ResourcesTab(BasePage):
                 allow_network=bool(allow_network),
             )
         except Exception as exc:  # noqa: BLE001 - l'UI affiche, elle ne lève pas
-            return f"❌ « Autoriser et tester » échoué : {type(exc).__name__}: {exc}"
+            return f"❌ “Grant and test” failed: {type(exc).__name__}: {exc}"
         elapsed = time.monotonic() - started
         state = plugins_api.TEST_STATE_LABELS.get(
-            str(verdict.get("test_state") or "never"), "jamais testé"
+            str(verdict.get("test_state") or "never"), "never tested"
         )
         if not verdict.get("ok"):
-            error = str(verdict.get("error") or "test en échec")
+            error = str(verdict.get("error") or "test failed")
             return (
-                f"❌ **{name}** — « Autoriser et tester » : {error} "
-                f"après {elapsed:.2f} s. État du test : **{state}**. "
-                "*L'état d'activation est inchangé.*"
+                f"❌ **{name}** — “Grant and test”: {error} "
+                f"after {elapsed:.2f} s. Test state: **{state}**. "
+                "*The enabled state is unchanged.*"
             )
         result = verdict.get("result") or {}
         sandbox = result.get("sandbox") if isinstance(result, dict) else None
@@ -1174,12 +1105,12 @@ class ResourcesTab(BasePage):
         if isinstance(sandbox, dict) and sandbox.get("isolated"):
             reason = sandbox.get("network")
             if reason == "declared":
-                network = "réseau **déclaré par le manifeste**"
+                network = "network **declared by the manifest**"
             elif reason == "granted":
-                network = "réseau **autorisé ponctuellement pour ce test**"
+                network = "network **granted for this test only**"
             else:
-                network = "réseau **coupé**"
-            environment = "environnement vidé" if sandbox.get("environment") else ""
+                network = "network **cut off**"
+            environment = "wiped environment" if sandbox.get("environment") else ""
             limits = " ; ".join(part for part in (network, environment) if part)
             limits = f" ({limits})"
         duration = result.get("duration_ms")
@@ -1190,12 +1121,12 @@ class ResourcesTab(BasePage):
         )
         output = plugins_api.bounded_text(result)
         return (
-            f"✅ **{name}** — testé en {duration_text}, dans le sous-processus "
-            f"isolé{limits}. État du test : **{state}**. L'état d'activation "
-            "est inchangé.\n\n"
-            "Le verdict est enregistré (`plugin_tests.json`) : l'agent peut le "
-            "relire via `list_plugins` / `validate_plugin`, sans copier de "
-            "jeton.\n\n```text\n"
+            f"✅ **{name}** — tested in {duration_text}, in the isolated "
+            f"subprocess{limits}. Test state: **{state}**. The enabled state "
+            "is unchanged.\n\n"
+            "The verdict is saved (`plugin_tests.json`): the agent can read it "
+            "back via `list_plugins` / `validate_plugin`, without copying a "
+            "token.\n\n```text\n"
             f"{output}\n```"
         )
 
@@ -1203,103 +1134,100 @@ class ResourcesTab(BasePage):
         """Teste le plugin créé depuis une URL avec un brief neutre."""
         return self.test_plugin(
             name,
-            "Test d'un plugin créé depuis une URL ; ce brief suffit au contrat.",
+            "Test of a plugin created from a URL; this brief is enough for the contract.",
             "test plugin url",
             "fr",
         )
 
     def snapshot_plugin(self, name):
         if not name:
-            return "Sélectionnez d'abord un plugin."
+            return "Select a plugin first."
         try:
             path = plugins_api.create_snapshot(self._plugin_root_value(), name)
         except Exception as exc:  # noqa: BLE001
-            return f"❌ Instantané de `{name}` échoué : {exc}"
-        return f"✅ Instantané créé et activé : `{path}`."
+            return f"❌ Snapshot of `{name}` failed: {exc}"
+        return f"✅ Snapshot created and activated: `{path}`."
 
     def activate_plugin_version(self, name, version, confirmed):
         if not name:
-            return "Sélectionnez d'abord un plugin."
+            return "Select a plugin first."
         if not version:
             return (
-                "Choisissez d'abord une version "
-                "(ou « Revenir aux fichiers de travail »)."
+                "Choose a version first (or “Return to working files”)."
             )
         if not confirmed:
             return (
-                "⚠️ Cochez d'abord la confirmation : le chargeur exécutera la "
-                "version sélectionnée."
+                "⚠️ Tick the confirmation first: the loader will run the selected version."
             )
         try:
             plugins_api.activate_version(self._plugin_root_value(), name, version)
         except Exception as exc:  # noqa: BLE001
-            return f"❌ Version `{version}` non activée : {exc}"
-        return f"✅ `{name}` exécute maintenant la version `{version}`."
+            return f"❌ Version `{version}` not activated: {exc}"
+        return f"✅ `{name}` now runs version `{version}`."
 
     def restore_plugin_files(self, name, confirmed):
         if not name:
-            return "Sélectionnez d'abord un plugin."
+            return "Select a plugin first."
         if not confirmed:
             return (
-                "⚠️ Cochez d'abord la confirmation : le chargeur exécutera les "
-                "fichiers de travail au lieu de l'instantané actif."
+                "⚠️ Tick the confirmation first: the loader will run the working files instead of the active snapshot."
             )
         try:
             plugins_api.activate_version(self._plugin_root_value(), name, None)
         except Exception as exc:  # noqa: BLE001
-            return f"❌ Fichiers de travail non restaurés : {exc}"
-        return f"✅ `{name}` exécute maintenant ses fichiers de travail."
+            return f"❌ Working files not restored: {exc}"
+        return f"✅ `{name}` now runs its working files."
 
     def export_plugin(self, name):
         if not name:
-            return "Sélectionnez d'abord un plugin.", gr.update()
+            return "Select a plugin first.", gr.update()
         try:
             path = plugins_api.export_plugin_archive(self._plugin_root_value(), name)
         except Exception as exc:  # noqa: BLE001
-            return f"❌ Export de `{name}` échoué : {exc}", gr.update()
+            return f"❌ Export of `{name}` failed: {exc}", gr.update()
         return (
-            f"✅ Archive écrite : `{path}` — cliquez le fichier pour la télécharger.",
+            f"✅ Archive written: `{path}` — click the file to download it.",
             gr.update(value=str(path)),
         )
 
     def import_plugin_archive(self, name, archive, overwrite):
         """Importe une archive ZIP déjà présente sur le disque (upload)."""
         if not archive:
-            return "Choisissez d'abord une archive ZIP."
+            return "Choose a ZIP archive first."
         if isinstance(archive, (list, tuple)):
             archive = archive[0] if archive else ""
         if not archive:
-            return "Choisissez d'abord une archive ZIP."
+            return "Choose a ZIP archive first."
         try:
             result = plugins_api.import_plugin_archive(
                 self._plugin_root_value(), archive, bool(overwrite)
             )
         except Exception as exc:  # noqa: BLE001
-            return f"❌ Import échoué : {exc}"
+            return f"❌ Import failed: {exc}"
         detail = ""
         if isinstance(result, dict):
             name_imported = result.get("name") or result.get("plugin")
             if name_imported:
                 detail = f" (`{name_imported}`)"
         return (
-            f"✅ Archive importée{detail}. Le plugin importé est **toujours "
-            "désactivé** : relisez ses fichiers, testez-le, puis activez-le "
-            "explicitement."
+            f"✅ Archive imported{detail}. The imported plugin is **always "
+            "disabled**: review its files, test it, then enable it "
+            "explicitly."
         )
 
     def create_plugin(self, name, target, uses, template="echo"):
         if not name:
-            return "Saisissez d'abord un nom de plugin."
+            return "Enter a plugin name first."
         try:
             plugins_api.create_plugin(
                 self._plugin_root_value(), name, target, uses, template=template
             )
         except Exception as exc:  # noqa: BLE001
-            return f"❌ Plugin `{name}` non créé : {exc}"
+            return f"❌ Plugin `{name}` not created: {exc}"
         return (
-            f"✅ Plugin `{name}` créé (cible `{target}`, usages `{uses}`, "
-            f"gabarit `{template}`), **désactivé**. Validez-le (aucun code "
-            "exécuté), testez-le, puis activez-le si vous faites confiance au "
+            f"✅ Plugin `{name}` created (target `{target}`, usages `{uses}`, "
+            f"template `{template}`), **disabled**. Validate it (no code "
+            "runs), test it, then enable it if you trust the "
             "code."
         )
 
@@ -1308,12 +1236,12 @@ class ResourcesTab(BasePage):
 
         Retourne ``(message, mise_à_jour_du_champ_nom)`` : le nom réellement
         créé est réaffiché, ce qui permet d'enchaîner « Tester » et
-        « Activer » sans le retaper.
+        « Enable » sans le retaper.
         """
         name = str(name or "").strip()
         url = str(url or "").strip()
         if not url:
-            return "Saisissez d'abord une URL.", gr.update()
+            return "Enter a URL first.", gr.update()
         warning = plugins_api.url_security_warning(url)
         existing = [
             str(plugin.get("name"))
@@ -1325,14 +1253,14 @@ class ResourcesTab(BasePage):
             name = plugins_api.derive_url_plugin_name(url, existing, reserved)
         elif not re.match(r"^[a-z0-9_]+$", name):
             message = (
-                f"❌ Nom de plugin invalide : `{name}` "
-                "(minuscules, chiffres et underscores uniquement)."
+                f"❌ Invalid plugin name: `{name}` "
+                "(lowercase letters, digits and underscores only)."
             )
             if warning:
                 message = f"⚠️ {warning}\n\n{message}"
             return message, gr.update()
         elif name in reserved:
-            message = f"❌ Nom de plugin réservé : `{name}`. Choisissez un autre nom."
+            message = f"❌ Reserved plugin name: `{name}`. Choose another name."
             if warning:
                 message = f"⚠️ {warning}\n\n{message}"
             return message, gr.update()
@@ -1343,15 +1271,15 @@ class ResourcesTab(BasePage):
         except plugins_api.PluginApiUnavailable as exc:
             return f"❌ {exc}", gr.update()
         except Exception as exc:  # noqa: BLE001
-            message = f"❌ Plugin `{name}` non créé depuis l'URL : {exc}"
+            message = f"❌ Plugin `{name}` not created from the URL: {exc}"
             if warning:
                 message = f"⚠️ {warning}\n\n{message}"
             return message, gr.update(value=name)
         message = (
-            f"✅ Plugin `{name}` créé depuis l'URL et **désactivé**. "
-            "Testez-le avec « Tester », puis activez-le avec « Activer » "
-            "(case de confiance). Le résultat est la page consultée, pas une "
-            "SERP analysée."
+            f"✅ Plugin `{name}` created from the URL and **disabled**. "
+            "Test it with “Test”, then enable it with “Enable” "
+            "(trust checkbox). The result is the fetched page, not a "
+            "parsed SERP."
         )
         if warning:
             message = f"⚠️ {warning}\n\n{message}"
@@ -1361,7 +1289,7 @@ class ResourcesTab(BasePage):
         return self.activate_plugin(name, confirmed)
 
     def _draft_choices(self) -> list[str]:
-        """Noms des brouillons lisibles, pour le menu déroulant."""
+        """Names des brouillons lisibles, pour le menu déroulant."""
         try:
             return [
                 str(row.get("name"))
@@ -1379,13 +1307,13 @@ class ResourcesTab(BasePage):
         """Enregistre la définition du formulaire comme brouillon, sans installer.
 
         La définition vient de :func:`plugins_api.plugin_draft_definition` :
-        c'est exactement ce que « Créer » installerait (URL validée, mode,
+        c'est exactement ce que « Create » installerait (URL validée, mode,
         manifeste, configuration), mais seul un fichier de
         ``saves/plugin_drafts/`` est écrit. Un brouillon existant n'est
         remplacé que si la case « Écraser » est cochée.
         """
         if not str(url or "").strip():
-            return "Saisissez d'abord une URL.", gr.update()
+            return "Enter a URL first.", gr.update()
         try:
             definition = plugins_api.plugin_draft_definition(
                 self._plugin_root_value(), name, url, title
@@ -1394,23 +1322,23 @@ class ResourcesTab(BasePage):
                 definition["name"], definition, overwrite=bool(overwrite)
             )
         except Exception as exc:  # noqa: BLE001
-            return f"❌ Brouillon non enregistré : {exc}", gr.update()
+            return f"❌ Draft not saved: {exc}", gr.update()
         fields = sorted(definition.get("manifest") or {})
         return (
-            f"✅ Brouillon `{path.stem}` enregistré dans `{path}` — **rien n'a "
-            "été installé**. Cliquez « Installer ce brouillon » pour en faire "
-            "un plugin désactivé, « Créer » pour réinstaller la définition du "
-            f"formulaire, ou « Comparer » pour l'opposer à une autre version. "
-            f"Manifeste : `{len(fields)}` champ(s).",
+            f"✅ Draft `{path.stem}` saved in `{path}` — **nothing was "
+            "installed**. Click “Install this draft” to make it a disabled "
+            "plugin, “Create” to reinstall the definition from "
+            f"the form, or “Compare” to set it against another version. "
+            f"Manifest: `{len(fields)}` field(s).",
             gr.update(choices=self._draft_choices(), value=path.stem),
         )
 
     def load_url_plugin_draft(self, draft):
-        """Remplit le formulaire depuis un brouillon (jamais depuis un plugin)."""
+        """Remplit le formulaire depuis a draft (jamais depuis un plugin)."""
         name = str(draft or "").strip()
         if not name:
             return (
-                "Choisissez d'abord un brouillon.",
+                "Choose a draft first.",
                 gr.update(),
                 gr.update(),
                 gr.update(),
@@ -1419,7 +1347,7 @@ class ResourcesTab(BasePage):
             payload = plugins_api.load_plugin_draft(name).get("payload") or {}
         except Exception as exc:  # noqa: BLE001
             return (
-                f"❌ Brouillon `{name}` illisible : {exc}",
+                f"❌ Draft `{name}` unreadable: {exc}",
                 gr.update(),
                 gr.update(),
                 gr.update(),
@@ -1427,8 +1355,8 @@ class ResourcesTab(BasePage):
         url = str(payload.get("url") or "")
         if not url:
             return (
-                f"❌ Brouillon `{name}` sans URL : il a été écrit par autre chose "
-                "que le formulaire.",
+                f"❌ Draft `{name}` has no URL: it was written by something "
+                "other than the form.",
                 gr.update(),
                 gr.update(),
                 gr.update(),
@@ -1436,8 +1364,8 @@ class ResourcesTab(BasePage):
         warning = str(payload.get("security_warning") or "").strip()
         mode = payload.get("mode") or "page"
         message = (
-            f"✅ Formulaire rempli depuis le brouillon `{name}` (`{mode}`). "
-            "**Rien n'est installé** : « Créer » reste le geste d'installation."
+            f"✅ Form filled from draft `{name}` (`{mode}`). "
+            "**Nothing is installed**: “Create” remains the install action."
         )
         if warning:
             message = f"⚠️ {warning}\n\n{message}"
@@ -1449,7 +1377,7 @@ class ResourcesTab(BasePage):
         )
 
     def install_url_plugin_draft(self, draft):
-        """Installe un brouillon comme plugin **désactivé**, puis le valide.
+        """Installe a draft comme plugin **désactivé**, puis le valide.
 
         C'est la suite qui manquait à un brouillon : il devient un vrai dossier
         de plugin (``enabled = false``), validé sans exécuter son code. Aucun
@@ -1457,27 +1385,26 @@ class ResourcesTab(BasePage):
         """
         name = str(draft or "").strip()
         if not name:
-            return "Choisissez d'abord un brouillon.", gr.update()
+            return "Choose a draft first.", gr.update()
         try:
             result = plugins_api.install_plugin_draft(name, self._plugin_root_value())
         except Exception as exc:  # noqa: BLE001
-            return f"❌ Brouillon non installé : {exc}", gr.update()
+            return f"❌ Draft not installed: {exc}", gr.update()
         errors = [
             str(item) for item in (result["validation"] or {}).get("errors") or []
         ]
         lines = [
-            f"✅ Brouillon `{name}` installé comme plugin "
-            f"`{result['installed']['name']}` **désactivé** "
-            f"(cible `{result['installed']['target']}`)."
+            f"✅ Draft `{name}` installed as plugin "
+            f"`{result['installed']['name']}` **disabled** "
+            f"(target `{result['installed']['target']}`)."
         ]
         if errors:
-            lines.append(f"❌ Validation : {len(errors)} erreur(s), aucun code exécuté.")
+            lines.append(f"❌ Validation : {len(errors)} error(s), no code executed.")
             lines.extend(f"- {item}" for item in errors[:10])
         else:
-            lines.append("✅ Validation statique réussie (aucun code exécuté).")
+            lines.append("✅ Static validation passed (no code executed).")
         lines.append(
-            "Testez-le avec « Tester » (jeton d'autorisation), puis activez-le "
-            "avec la case de confiance."
+            "Test it with “Test” (authorization token), then enable it with the trust checkbox."
         )
         return "\n\n".join(lines), gr.update(value=result["installed"]["name"])
 
@@ -1490,21 +1417,21 @@ class ResourcesTab(BasePage):
         """
         name_a = str(draft or "").strip()
         if not name_a:
-            return "Choisissez d'abord un brouillon (menu « Brouillons enregistrés »)."
+            return "Choose a draft first (“Saved drafts” menu)."
         target = str(other or "").strip() or name_a
         try:
             diff = plugins_api.compare_plugin_drafts(
                 name_a, target, self._plugin_root_value()
             )
         except Exception as exc:  # noqa: BLE001
-            return f"❌ Comparaison impossible : {exc}"
+            return f"❌ Comparison impossible: {exc}"
         source = (
-            "un brouillon"
+            "a draft"
             if diff.get("source_b") == "draft"
-            else "un plugin installé (manifeste seulement)"
+            else "an installed plugin (manifest only)"
         )
         return (
-            f"**`{diff['a']}`** contre **`{diff['b']}`** ({source})\n\n"
+            f"**`{diff['a']}`** vs **`{diff['b']}`** ({source})\n\n"
             f"{diff['summary_md']}"
         )
 
@@ -1514,8 +1441,8 @@ class ResourcesTab(BasePage):
         except ValueError as exc:
             return f"❌ {exc}"
         if str(url or "").strip():
-            return f"✅ Adresse de la page de téléchargement enregistrée dans `{path}`."
-        return "✅ Adresse de la page de téléchargement effacée."
+            return f"✅ Download page address saved in `{path}`."
+        return "✅ Download page address cleared."
 
     def open_download_page(self, url):
         """Affiche un lien cliquable — jamais le contenu distant lui-même."""
@@ -1543,24 +1470,21 @@ class ResourcesTab(BasePage):
         listed = ", ".join(f"`{name}`" for name in names)
         if current is None:
             return (
-                "**Outils MCP des plugins** : "
+                "**Plugin MCP tools**: "
                 + listed
-                + " — la sélection vaut « tous les outils », ils sont donc "
-                "exposés après reconstruction du serveur MCP hébergé."
+                + " — the selection means “all tools”, so they are exposed once the hosted MCP server is rebuilt."
             )
         excluded = [name for name in names if name not in set(current)]
         text = (
-            "**Outils MCP des plugins** : "
+            "**Plugin MCP tools**: "
             + listed
-            + " (dérivés des plugins `output` actifs et autorisés)."
+            + " (derived from active, allowed `output` plugins)."
         )
         if excluded:
             text += (
-                "\n\n⚠️ **Sélection MCP** : les outils de plugins suivants ne "
-                "sont pas cochés et ne seront donc pas exposés par le serveur "
-                "MCP hébergé : "
+                "\n\n⚠️ **MCP selection**: the following plugin tools are unchecked and will therefore not be exposed by the hosted MCP server: "
                 + ", ".join(f"`{name}`" for name in excluded)
-                + ". Modifiez la sélection (`mcp_tools.json`) puis « Apply »."
+                + ". Change the selection (`mcp_tools.json`) then “Apply”."
             )
         return text
 

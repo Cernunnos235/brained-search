@@ -83,7 +83,7 @@ def test_a_token_cannot_be_reused(plugins_root):
     plugin_api.consume_test_authorization(
         plugins_root, "demo", granted["token"], "b", [["x"]], []
     )
-    with pytest.raises(ValueError, match="déjà utilisé"):
+    with pytest.raises(ValueError, match="already used"):
         plugin_api.consume_test_authorization(
             plugins_root, "demo", granted["token"], "b", [["x"]], []
         )
@@ -95,7 +95,7 @@ def test_other_test_parameters_are_refused(plugins_root):
         plugins_root, "demo", "b", [["x"]], []
     )
 
-    with pytest.raises(ValueError, match="paramètres"):
+    with pytest.raises(ValueError, match="parameters"):
         plugin_api.consume_test_authorization(
             plugins_root, "demo", granted["token"], "autre brief", [["x"]], []
         )
@@ -114,7 +114,7 @@ def test_modifying_the_plugin_revokes_the_authorization(plugins_root):
         PLUGIN.format(name="demo").replace('"brief"', '"brief_modifié"'),
     )
 
-    with pytest.raises(ValueError, match="changé"):
+    with pytest.raises(ValueError, match="changed"):
         plugin_api.consume_test_authorization(
             plugins_root, "demo", granted["token"], "b", [["x"]], []
         )
@@ -135,7 +135,7 @@ def test_an_expired_token_is_refused(plugins_root):
         json.dumps(data), encoding="utf-8"
     )
 
-    with pytest.raises(ValueError, match="expiré"):
+    with pytest.raises(ValueError, match="expired"):
         plugin_api.consume_test_authorization(
             plugins_root, "demo", granted["token"], "b", [["x"]], []
         )
@@ -164,7 +164,7 @@ def test_the_token_carries_the_network_grant(plugins_root):
     assert consumed["allow_network"] is False
 
     # le jeton avec réseau, consommé avec les mêmes paramètres, le rend bien
-    with pytest.raises(ValueError, match="déjà utilisé"):
+    with pytest.raises(ValueError, match="already used"):
         plugin_api.consume_test_authorization(
             plugins_root, "demo", without["token"], "b", [["x"]], []
         )
@@ -246,9 +246,9 @@ def test_the_agent_kit_refuses_a_fabricated_token(plugins_root):
     _create(plugins_root)
     tools = {tool.spec.name: tool for tool in plugin_agent_tools()}
 
-    with pytest.raises(ValueError, match="requis"):
+    with pytest.raises(ValueError, match="required"):
         tools["test_plugin"].handler({"name": "demo", "brief": "b"})
-    with pytest.raises(ValueError, match="inconnu"):
+    with pytest.raises(ValueError, match="unknown"):
         tools["test_plugin"].handler(
             {"name": "demo", "brief": "b", "authorization": "f" * 32}
         )
@@ -280,7 +280,7 @@ def test_the_prompt_documents_the_interface_token():
 
     prompt = plugin_agent_system_prompt()
     assert "authorization" in prompt
-    assert "Autoriser un test par l'agent" in prompt
+    assert "Grant a test by the agent" in prompt
     assert "confirmed" not in prompt
 
 
@@ -359,7 +359,7 @@ def test_a_test_is_refused_by_static_validation_without_burning_the_token(
     )
 
     assert report["ok"] is False
-    assert "validation statique" in report["refused"]
+    assert "static validation" in report["refused"]
     assert report["validation"]["errors"]
     assert "non consommée" in report["authorization"]
     # le jeton est toujours là : le prochain essai avec les mêmes fichiers et

@@ -336,7 +336,7 @@ class TestC1Refusal:
         # targeting 10 again should be refused
         r = kit.experiment("brained_search", {"max_urls": 10}, cases=_MIN_CASES)
         assert r["ok"] is False
-        assert "cible déjà testée" in " ".join(r.get("refused") or [])
+        assert "target already tested" in " ".join(r.get("refused") or [])
         assert "C1" in " ".join(r.get("refused") or [])
 
     def test_same_lever_different_value_accepted(self, isolated_app):
@@ -724,7 +724,7 @@ class TestExperiment:
             reverse_order=False,
             accept_cost_increase=True,
         )
-        assert r["ok"] is False, "pas de banc « après » → rien à garder"
+        assert r["ok"] is False, "pas de banc « after » → rien à garder"
         assert r["rolled_back"] is True, "échec de mesure → retour arrière"
         assert r["error"], r
         # exactement un effet enregistré, avec son erreur

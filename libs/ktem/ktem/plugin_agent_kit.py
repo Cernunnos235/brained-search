@@ -269,7 +269,7 @@ def plugin_agent_tools() -> tuple[LocalTool, ...]:
             return _json(
                 {
                     "ok": False,
-                    "refused": "validation statique en échec : aucun test exécuté",
+                    "refused": "static validation failed: no test executed",
                     "validation": validation,
                     "authorization": "non consommée, le jeton reste valable",
                 }

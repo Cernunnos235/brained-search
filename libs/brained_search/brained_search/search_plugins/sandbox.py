@@ -208,7 +208,7 @@ def run_isolated(
     except OSError as exc:
         return _error_report(
             name,
-            f"bac à sable indisponible : {type(exc).__name__}: {exc}",
+            f"sandbox unavailable: {type(exc).__name__}: {exc}",
             duration_ms=round((time.monotonic() - started) * 1000.0, 1),
             sandbox={
                 "isolated": False,
@@ -239,7 +239,7 @@ def run_isolated(
     if killed:
         return _error_report(
             name,
-            f"délai dépassé ({limit:g} s) : le processus du plugin a été tué",
+            f"timeout exceeded ({limit:g} s): the plugin process was killed",
             duration_ms=elapsed,
             sandbox=sandbox,
         )
@@ -250,7 +250,7 @@ def run_isolated(
         detail = " ".join(str(stderr or "").split())[:MAX_STDERR_CHARS]
         return _error_report(
             name,
-            f"rapport du bac à sable illisible (code {process.returncode})"
+            f"sandbox report unreadable (code {process.returncode})"
             + (f" : {detail}" if detail else ""),
             duration_ms=elapsed,
             sandbox=sandbox,
@@ -258,7 +258,7 @@ def run_isolated(
     if not isinstance(report, dict):
         return _error_report(
             name,
-            "rapport du bac à sable invalide (objet JSON attendu)",
+            "invalid sandbox report (JSON object expected)",
             duration_ms=elapsed,
             sandbox=sandbox,
         )
@@ -299,15 +299,14 @@ def seal(network: bool = False) -> dict[str, Any]:
     blocked: list[str] = []
     if not network:
         message = (
-            "réseau coupé : le manifeste du plugin ne déclare pas "
-            "`network: true` (test isolé)"
+            "network cut off: the plugin manifest does not declare `network: true` (isolated test)"
         )
         socket.socket.connect = _refuse(message)  # type: ignore[method-assign]
         socket.socket.connect_ex = _refuse(message)  # type: ignore[method-assign]
         socket.create_connection = _refuse(message)  # type: ignore[assignment]
         socket.getaddrinfo = _refuse(message)  # type: ignore[assignment]
         blocked.append("network")
-    process_message = "exécution de processus interdite pendant un test de plugin"
+    process_message = "process execution forbidden during a plugin test"
     os.system = _refuse(process_message)  # type: ignore[assignment]
     os.popen = _refuse(process_message)  # type: ignore[assignment]
     for attr in ("execv", "execve", "execvp", "execvpe", "spawnv", "spawnve"):

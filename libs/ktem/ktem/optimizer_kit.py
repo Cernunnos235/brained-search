@@ -783,11 +783,11 @@ def _coerce(name: str, value: Any, rule: tuple[str, float, float]) -> tuple[Any,
         else:
             clean = float(value)
     except (TypeError, ValueError):
-        return None, f"{name}: {kind} attendu, reçu {value!r}"
+        return None, f"{name}: {kind} expected, got {value!r}"
     if not low <= clean <= high:
         return (
             None,
-            f"{name}: {clean} hors bornes ({settings_reference._number(low)} – "
+            f"{name}: {clean} out of bounds ({settings_reference._number(low)} – "
             f"{settings_reference._number(high)})",
         )
     return clean, ""
@@ -797,7 +797,7 @@ def _validate(profile: str, changes: dict[str, Any]) -> tuple[str, dict, list[st
     """Profil résolu, valeurs nettoyées, et refus (jamais d'écriture ici)."""
     key = resolve_profile(str(profile or ""))
     if key not in PROFILES:
-        return key, {}, [f"profil inconnu : `{profile}`"]
+        return key, {}, [f"unknown profile: `{profile}`"]
     if not isinstance(changes, dict) or not changes:
         return key, {}, ["`changes` doit être un objet non vide {réglage: valeur}"]
     clean: dict[str, Any] = {}
@@ -806,12 +806,12 @@ def _validate(profile: str, changes: dict[str, Any]) -> tuple[str, dict, list[st
         name = str(name)
         if name in settings_reference.CODE_ONLY_KEYS:
             refused.append(
-                f"{name}: non modifiable — le découpage des étapes vit dans le code"
+                f"{name}: not modifiable — the step split lives in the code"
             )
             continue
         rule = PROFILE_OVERRIDE_KEYS.get(name)
         if rule is None:
-            refused.append(f"{name}: réglage inconnu ou non modifiable")
+            refused.append(f"{name}: unknown or non-modifiable setting")
             continue
         coerced, error = _coerce(name, value, rule)
         if error:
@@ -888,36 +888,36 @@ def propose_config_change(
                 cost_rise.append(name)
             if name in ("max_passages", "max_tokens", "rag_top_k") and after > before:
                 warnings.append(
-                    f"{name} augmente le contexte de synthèse sans garantir que "
-                    "davantage de passages seront cités"
+                    f"{name} grows the synthesis context without guaranteeing that "
+                    "more passages will be cited"
                 )
             if name == "deadline_s" and after < before:
                 warnings.append(
-                    "deadline_s raccourcie : une étape coupée transforme la "
-                    "réponse en `partial_errors` (échec visible, pas un gain)"
+                    "deadline_s shortened: a cut step turns the "
+                    "answer into `partial_errors` (visible failure, not a gain)"
                 )
         except TypeError:  # pragma: no cover - valeurs non comparables
             pass
     if not diff:
         return {
             "ok": False,
-            "refused": ["les valeurs proposées sont déjà en place"],
+            "refused": ["the proposed values are already in place"],
             "unchanged": unchanged,
         }
     if len(diff) > 1:
         warnings.append(
-            f"{len(diff)} réglages changent à la fois : le gain ne sera pas "
-            "attribuable. Un levier principal par expérience."
+            f"{len(diff)} settings change at once: the gain will not be "
+            "attributable. One main lever per experiment."
         )
     paid = _paid_configured()
     if cost_rise and paid:
         warnings.append(
-            "hausse d'appels fournisseurs ("
+            "rise in provider calls ("
             + ", ".join(cost_rise)
             + ") alors que des fournisseurs facturés sont configurés ("
             + ", ".join(paid)
-            + ") : le coût en crédits est **inconnu**, seuls les appels sont "
-            "comptés"
+            + "): the cost in credits is **unknown**, only calls are "
+            "counted"
         )
     payload = json.dumps(
         {"profile": key, "changes": diff, "config": bridge.configuration_fingerprint()},
@@ -1325,7 +1325,7 @@ def run_benchmark(
     if reps < 1 or reps > MAX_BENCH_REPETITIONS:
         return {
             "refused": [
-                f"repetitions hors bornes (1 – {MAX_BENCH_REPETITIONS}) : "
+                f"repetitions out of bounds (1 – {MAX_BENCH_REPETITIONS}): "
                 f"{repetitions}"
             ]
         }
@@ -1663,7 +1663,7 @@ def experiment(
     """
     key = resolve_profile(str(profile or ""))
     if key not in PROFILES:
-        return {"ok": False, "refused": [f"profil inconnu : `{profile}`"]}
+        return {"ok": False, "refused": [f"unknown profile: `{profile}`"]}
     if not isinstance(changes, dict) or not changes:
         return {"ok": False, "refused": ["`changes` doit contenir un réglage"]}
     if len(changes) != 1:
@@ -1751,7 +1751,7 @@ def experiment(
         return {
             "ok": False,
             "refused": [
-                f"cible déjà testée : `{lever}` = {after_value!r} sur `{key}` "
+                f"target already tested: `{lever}` = {after_value!r} on `{key}` "
                 f"(effet {last_on_lever.get('effect_id') or '?'}). Deux "
                 "expériences consécutives ne testent jamais la même valeur "
                 "(critère C1) ; `past_experiments` montre ce que l'historique "

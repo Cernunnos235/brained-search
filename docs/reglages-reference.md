@@ -4,7 +4,7 @@
 > Ne pas l'éditer à la main : lancer
 > `python scripts/generate_settings_reference.py`.
 
-Empreinte des réglages : `04ced379c102`.
+Empreinte des réglages : `44775f059cb6`.
 
 ## Comment une valeur effective est choisie
 
@@ -36,14 +36,14 @@ que par son nom de variable et son état « configuré / absent ».
 | second_pass | non | 0 – 1 | Second tour Web ciblé sur les manques de la synthèse ; la seconde synthèse remplace la première |
 | synthesize | non | 0 – 1 | Appel de sum_LLM ; à False (fast_search) la recherche rend les extraits bruts |
 | max_keyword_sets | 3 | 1 – 10 | Ensembles de mots-clés acceptés par la recherche |
-| stage_caps | {"scrape": 12.0, "search": 9.5, "select": 12.0} | code | — |
+| stage_caps | {"scrape": 7.0, "search": 9.5, "select": 17.0} | code | — |
 | locks | {"query_variants": 0, "second_pass": false} | code | — |
 
 Découpage du pipeline (non modifiable) :
 
 | Réglage | Valeur | Effet |
 |---|---|---|
-| stage_caps | {"scrape": 12.0, "search": 9.5, "select": 12.0} | Plafond en secondes de chaque étape (recherche, présélection, scraping) : empêche une étape lente de manger la deadline |
+| stage_caps | {"scrape": 7.0, "search": 9.5, "select": 17.0} | Plafond en secondes de chaque étape (recherche, présélection, scraping) : empêche une étape lente de manger la deadline |
 | locks | {"query_variants": 0, "second_pass": false} | Options que l'outil n'expose pas (l'interface les verrouille) : query_variants/second_pass hors de leur profil |
 
 ## Profil `balanced` (outil `brained_search`)

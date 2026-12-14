@@ -126,7 +126,7 @@ def _load_module_file(path: Path, name: str, version: str | None) -> Any:
     module_name = _module_name_for(name, version)
     spec = importlib.util.spec_from_file_location(module_name, str(path))
     if spec is None or spec.loader is None:
-        raise ImportError("plugin.py non importable")
+        raise ImportError("plugin.py not importable")
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
     try:
@@ -183,7 +183,7 @@ def _config_file(
         errors.append(f"plugin « {name} » : {_exc_text(exc)}")
         return {}
     if not isinstance(raw, dict):
-        errors.append(f"plugin « {name} » : config.toml doit être une table TOML")
+        errors.append(f"plugin « {name}”: config.toml must be a TOML table")
         return {}
     return raw
 
@@ -244,18 +244,18 @@ def _load_directory_entry(
     plugin avant activation).
     """
     if not _NAME_RE.match(name):
-        errors.append(f"plugin « {name} » : nom invalide (^[a-z0-9_]+$ attendu)")
+        errors.append(f"plugin « {name}”: invalid name (expected ^[a-z0-9_]+$)")
         return None
     if name in RESERVED_NAMES:
-        errors.append(f"plugin « {name} » : nom réservé")
+        errors.append(f"plugin « {name}”: reserved name")
         return None
 
     base = root / name
     if not base.is_dir():
-        errors.append(f"plugin « {name} » : dossier introuvable sous la racine")
+        errors.append(f"plugin « {name}”: folder not found under the root")
         return None
     if not _within(root, base):
-        errors.append(f"plugin « {name} » : chemin hors de la racine des plugins")
+        errors.append(f"plugin « {name}”: path outside the plugins root")
         return None
 
     manifest_path = base / "manifest.json"
@@ -281,11 +281,11 @@ def _load_directory_entry(
     if active is not None:
         snapshot_dir = base / "versions" / active
         if not snapshot_dir.is_dir():
-            errors.append(f"plugin « {name} » : snapshot {active} introuvable")
+            errors.append(f"plugin « {name} » : snapshot {active} not found")
             return None
         if not _within(root, snapshot_dir):
             errors.append(
-                f"plugin « {name} » : snapshot {active} hors de la racine des plugins"
+                f"plugin « {name} » : snapshot {active} outside the plugins root"
             )
             return None
         plugin_dir = snapshot_dir
@@ -334,7 +334,7 @@ def _load_directory_entry(
         if not include_disabled:
             if explain_disabled:
                 errors.append(
-                    f"plugin « {name} » : désactivé (config.toml : enabled = false)"
+                    f"plugin « {name}”: disabled (config.toml: enabled = false)"
                 )
             return None
 
@@ -348,7 +348,7 @@ def _load_directory_entry(
         module = _load_module_file(plugin_path, name, active)
     except Exception as exc:
         errors.append(
-            f"plugin « {name} » : chargement du module impossible ({_exc_text(exc)})"
+            f"plugin « {name}”: module load failed ({_exc_text(exc)})"
         )
         return None
 
@@ -362,13 +362,13 @@ def _load_directory_entry(
             entry_point = meta.get("entry_point", "plugin:Plugin")
             module_part, _, attribute = entry_point.partition(":")
             if module_part.strip() not in ("plugin", "plugin.py"):
-                raise ValueError("entry_point doit référencer plugin:<attribut>")
+                raise ValueError("entry_point must reference plugin:<attribute>")
             attribute = attribute.strip()
             if not attribute.isidentifier():
-                raise ValueError("entry_point invalide : attribut Python attendu")
+                raise ValueError("entry_point invalid: Python attribute expected")
             target = getattr(module, attribute, None)
             if target is None:
-                raise ValueError(f"attribut « {attribute} » absent de plugin.py")
+                raise ValueError(f"attribute “{attribute}” missing from plugin.py")
             plugin = _instantiate(target, plugin_services)
     except Exception as exc:
         errors.append(
@@ -381,17 +381,17 @@ def _load_directory_entry(
     # non modifiable est une erreur, jamais un silence.
     assignment_errors: list[str] = []
     if "target" in meta and not _assign(plugin, "target", meta["target"]):
-        assignment_errors.append("attribut « target » non modifiable")
+        assignment_errors.append("attribute “target” not modifiable")
     if "uses" in meta and not _assign(plugin, "uses", meta["uses"]):
-        assignment_errors.append("attribut « uses » non modifiable")
+        assignment_errors.append("attribute “uses” not modifiable")
     if "max_results" in meta and not _assign(
         plugin, "max_results", meta["max_results"]
     ):
-        assignment_errors.append("attribut « max_results » non modifiable")
+        assignment_errors.append("attribute “max_results” not modifiable")
     if "max_results" in config and not _assign(
         plugin, "max_results", config["max_results"]
     ):
-        assignment_errors.append("attribut « max_results » non modifiable")
+        assignment_errors.append("attribute “max_results” not modifiable")
     _ensure_defaults(plugin)
     assignment_errors.extend(
         _apply_public_attributes(plugin, effective_manifest, meta, config)
@@ -400,7 +400,7 @@ def _load_directory_entry(
     plugin_errors = validate_plugin(plugin) + assignment_errors
     if getattr(plugin, "name", None) != name:
         plugin_errors.append(
-            f"nom du plugin {getattr(plugin, 'name', None)!r} différent du "
+            f"plugin name {getattr(plugin, 'name', None)!r} different from the "
             f"dossier {name!r}"
         )
     if plugin_errors:
@@ -448,37 +448,37 @@ def _apply_public_attributes(
     if profile_error:
         errors.append(profile_error)
     elif not _assign(plugin, "profiles", profiles):
-        errors.append("attribut « profiles » non modifiable")
+        errors.append("attribute “profiles” not modifiable")
 
     local = resolve("local", DEFAULT_PLUGIN_LOCAL)
     if not isinstance(local, bool):
-        errors.append("local doit être un booléen")
+        errors.append("local must be a boolean")
     elif not _assign(plugin, "local", local):
-        errors.append("attribut « local » non modifiable")
+        errors.append("attribute “local” not modifiable")
 
     weight = _number_in_range(resolve("weight", DEFAULT_PLUGIN_WEIGHT), 0, 10)
     if weight is None:
-        errors.append("weight doit être un nombre entre 0 et 10")
+        errors.append("weight must be a number between 0 and 10")
     elif not _assign(plugin, "weight", weight):
-        errors.append("attribut « weight » non modifiable")
+        errors.append("attribute “weight” not modifiable")
 
     timeout_s = resolve("timeout_s", None)
     if timeout_s is not None:
         number = _number_in_range(timeout_s, 0, None)
         if number is None:
-            errors.append("timeout_s doit être un nombre positif")
+            errors.append("timeout_s must be a positive number")
             timeout_s = None
         else:
             timeout_s = number
         if timeout_s is not None and not _assign(plugin, "timeout_s", timeout_s):
-            errors.append("attribut « timeout_s » non modifiable")
+            errors.append("attribute “timeout_s” not modifiable")
     elif not _assign(plugin, "timeout_s", None):
-        errors.append("attribut « timeout_s » non modifiable")
+        errors.append("attribute “timeout_s” not modifiable")
 
     if not _assign(plugin, "plugin_config", dict(config)):
-        errors.append("attribut « plugin_config » non modifiable")
+        errors.append("attribute “plugin_config” not modifiable")
     if not _assign(plugin, "manifest", _safe_manifest(manifest, meta)):
-        errors.append("attribut « manifest » non modifiable")
+        errors.append("attribute “manifest” not modifiable")
     return errors
 
 
@@ -575,7 +575,7 @@ def load_plugins(
     for entry in entries:
         try:
             if ":" in entry:
-                errors.append(f"{entry} : entrée invalide (nom de dossier attendu)")
+                errors.append(f"{entry} : invalid entry (folder name expected)")
                 continue
             # la racine demandée prime ; le plugin intégré sert de repli quand
             # le dossier n'y existe pas (surcharge locale par copie éclipsante)
@@ -589,13 +589,13 @@ def load_plugins(
                 target_root, entry, base_services, errors, include_disabled
             )
         except Exception as exc:  # dernier filet : aucun plugin ne casse l'appel
-            errors.append(f"{entry} : chargement impossible ({_exc_text(exc)})")
+            errors.append(f"{entry} : load failed ({_exc_text(exc)})")
             continue
         if plugin is None:
             continue
         name = getattr(plugin, "name", "")
         if name in seen:
-            errors.append(f"{entry} : plugin « {name} » déjà chargé")
+            errors.append(f"{entry} : plugin « {name}” already loaded")
             continue
         seen.add(name)
         plugins.append(plugin)
@@ -628,10 +628,10 @@ def validate_plugin_specs(
     errors: list[str] = []
     for entry in parse_plugin_specs(specs):
         if not _NAME_RE.match(entry):
-            errors.append(f"{entry} : nom invalide (^[a-z0-9_]+$ attendu)")
+            errors.append(f"{entry} : invalid name (expected ^[a-z0-9_]+$)")
             continue
         if entry in RESERVED_NAMES:
-            errors.append(f"{entry} : nom réservé par le pipeline")
+            errors.append(f"{entry} : name reserved by the pipeline")
             continue
         valid.append(entry)
     deduplicated: list[str] = []
@@ -660,9 +660,9 @@ def load_plugin(
     errors: list[str] = []
     entry = str(name or "").strip()
     if not entry:
-        return None, ["plugin : nom de dossier vide"]
+        return None, ["plugin: empty folder name"]
     if not _NAME_RE.match(entry):
-        return None, [f"plugin « {entry} » : nom invalide (^[a-z0-9_]+$ attendu)"]
+        return None, [f"plugin « {entry}”: invalid name (expected ^[a-z0-9_]+$)"]
     base_services = services if services is not None else PluginServices()
     root_path = plugins_root(root)
     try:
@@ -671,7 +671,7 @@ def load_plugin(
                 root_path = BUILTIN_PLUGINS_ROOT
             else:
                 errors.append(
-                    f"plugin « {entry} » : non trouvé sous la racine des plugins"
+                    f"plugin « {entry}”: not found under the plugins root"
                 )
                 return None, errors
         plugin = _load_directory_entry(
@@ -683,10 +683,10 @@ def load_plugin(
             explain_disabled=True,
         )
     except Exception as exc:  # dernier filet : la fonction ne lève jamais
-        errors.append(f"{entry} : chargement impossible ({_exc_text(exc)})")
+        errors.append(f"{entry} : load failed ({_exc_text(exc)})")
         return None, errors
     if plugin is None and not errors:
-        errors.append(f"plugin « {entry} » : non chargé (raison inconnue)")
+        errors.append(f"plugin « {entry}”: not loaded (unknown reason)")
     return plugin, errors
 
 
@@ -738,7 +738,7 @@ def _execute_plugin_once(
     # A process-wide semaphore, not a loop-local asyncio semaphore, bounds
     # plugin threads across MCP, direct UI calls and test UI calls.
     if not PLUGIN_CALL_GATE.acquire(timeout=timeout_s):
-        return None, "concurrence maximale de plugins atteinte"
+        return None, "maximum plugin concurrency reached"
 
     def _guarded_target() -> None:
         try:
@@ -757,11 +757,11 @@ def _execute_plugin_once(
     # Timeout abandons waiting; Python cannot terminate the underlying thread.
     worker.join(timeout_s + 0.5)
     if worker.is_alive():
-        return None, f"délai dépassé ({timeout_s:g} s)"
+        return None, f"timeout exceeded ({timeout_s:g} s)"
     error = outcome.get("error")
     if error is not None:
         if isinstance(error, asyncio.TimeoutError):
-            return None, f"délai dépassé ({timeout_s:g} s)"
+            return None, f"timeout exceeded ({timeout_s:g} s)"
         return None, _exc_text(error)
     return outcome.get("result"), ""
 
@@ -827,7 +827,7 @@ def run_plugin_once(
             # L'essai fournit le service ``fetch_url`` même hors orchestrateur :
             # un plugin « page / modèle d'URL » est donc testable depuis
             # l'interface. Les services fournis sont complétés, pas remplacés
-            # (``searxng``/``config`` de l'appelant sont conservés).
+            # (``searxng``/``config`` de lservices injected by the caller sont conservés).
             from ..fetch_service import complete_plugin_services
 
             plugin, load_errors = load_plugin(
@@ -841,7 +841,7 @@ def run_plugin_once(
                 # sont les erreurs de l'essai.
                 errors.extend(load_errors)
                 if not load_errors:
-                    errors.append(f"plugin « {name or ''} » : non chargé")
+                    errors.append(f"plugin « {name or ''}”: not loaded")
                 return result
             # Avertissements de configuration : le plugin tourne quand même, ils
             # ne font donc pas échouer l'essai.
@@ -865,7 +865,7 @@ def run_plugin_once(
         )
         raw, run_error = _execute_plugin_once(plugin, ctx, limit)
         if run_error:
-            errors.append(f"exécution : {run_error}")
+            errors.append(f"execution: {run_error}")
             return result
 
         if isinstance(raw, PluginOutput):
@@ -874,11 +874,11 @@ def run_plugin_once(
             try:
                 output = PluginOutput.model_validate(raw)
             except Exception as exc:
-                errors.append(f"sortie invalide : {_exc_text(exc)}")
+                errors.append(f"invalid output: {_exc_text(exc)}")
                 return result
         else:
             errors.append(
-                "sortie invalide : PluginOutput attendu " f"({type(raw).__name__} reçu)"
+                "invalid output: PluginOutput attendu " f"({type(raw).__name__} received)"
             )
             return result
 
@@ -899,13 +899,13 @@ def run_plugin_once(
             try:
                 serialized = json.dumps(data, ensure_ascii=False, default=str)
             except (TypeError, ValueError):
-                errors.append("sortie output : data non sérialisable en JSON")
+                errors.append("output: data not JSON-serializable")
                 data = None
             else:
                 if len(serialized) > MAX_TEST_DATA_CHARS:
                     errors.append(
-                        "sortie output : data dépasse "
-                        f"{MAX_TEST_DATA_CHARS} caractères de JSON"
+                        "output: data exceeds "
+                        f"{MAX_TEST_DATA_CHARS} characters of JSON"
                     )
                     data = None
         payload = {
@@ -917,7 +917,7 @@ def run_plugin_once(
         try:
             json.dumps(payload, ensure_ascii=False)
         except (TypeError, ValueError):
-            errors.append("sortie invalide : contenu non sérialisable en JSON")
+            errors.append("invalid output: content not JSON-serializable")
             return result
         result["output"] = payload
         result["counts"] = raw_counts
@@ -929,7 +929,7 @@ def run_plugin_once(
         result["truncated"] = any(raw_counts[key] != kept[key] for key in kept)
         return result
     except Exception as exc:  # dernier filet : aucune exception ne sort
-        errors.append(f"essai impossible ({_exc_text(exc)})")
+        errors.append(f"test run impossible ({_exc_text(exc)})")
         return result
     finally:
         result["duration_ms"] = round((time.monotonic() - started) * 1000.0, 1)
@@ -999,9 +999,9 @@ def test_plugin(
             {
                 "isolated": False,
                 "reason": (
-                    "plugin fourni en mémoire"
+                    "plugin provided in memory"
                     if plugin is not None
-                    else "services injectés par l'appelant"
+                    else "services injected by the caller"
                 ),
             },
         )

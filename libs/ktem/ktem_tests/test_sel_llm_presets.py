@@ -131,7 +131,7 @@ def test_incomplete_file_keeps_what_is_usable_and_reports_the_rest():
     text = " · ".join(problems)
     assert "'name' is required" in text
     assert "unknown size `enorme`" in text
-    assert "unknown key(s) inconnu" in text
+    assert "unknown key(s)" in text
     assert "duplicate name `ok`" in text
     assert "default preset `absent` not found" in text
 

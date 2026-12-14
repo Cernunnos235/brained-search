@@ -253,10 +253,10 @@ class ValidatePluginTests(TempRootTestCase):
 
         errors = " | ".join(sp.validate_plugin(Bad()))
         for fragment in (
-            "nom invalide",
-            "cible invalide",
-            "usage invalide",
-            "max_results hors bornes",
+            "invalid name",
+            "invalid target",
+            "invalid uses",
+            "max_results out of range",
             "coroutine",
         ):
             self.assertIn(fragment, errors)
@@ -269,8 +269,8 @@ class ValidatePluginTests(TempRootTestCase):
             max_results = sp.MAX_PLUGIN_RESULTS + 1
 
         errors = " | ".join(sp.validate_plugin(Reserved()))
-        self.assertIn("nom réservé", errors)
-        self.assertIn("max_results hors bornes", errors)
+        self.assertIn("reserved name", errors)
+        self.assertIn("max_results out of range", errors)
 
 
 class TruncateOutputTests(TempRootTestCase):
@@ -447,7 +447,7 @@ class LoadingTests(TempRootTestCase):
         with plugin_env(self.root, "alpha"):
             plugins, errors = sp.load_plugins()
         self.assertEqual(plugins, [])
-        self.assertIn("nom invalide", errors[0])
+        self.assertIn("invalid name", errors[0])
 
     def test_disabled_config_skips_plugin_silently(self):
         write_plugin(self.root, "alpha", config="enabled = false\n")
@@ -474,13 +474,13 @@ class LoadingTests(TempRootTestCase):
         with plugin_env(self.root, "searxng"):
             plugins, errors = sp.load_plugins()
         self.assertEqual(plugins, [])
-        self.assertIn("réservé", errors[0])
+        self.assertIn("reserved", errors[0])
 
     def test_traversal_in_name_is_refused(self):
         with plugin_env(self.root, "../evil"):
             plugins, errors = sp.load_plugins()
         self.assertEqual(plugins, [])
-        self.assertIn("nom invalide", errors[0])
+        self.assertIn("invalid name", errors[0])
 
     def test_manifest_must_match_folder_name(self):
         write_plugin(self.root, "alpha", manifest={"name": "beta"})
@@ -518,7 +518,7 @@ class ModuleEntryTests(TempRootTestCase):
         with plugin_env(self.root, "pipeline_test_mod:Plugin"):
             plugins, errors = sp.load_plugins()
         self.assertEqual(plugins, [])
-        self.assertTrue(any("entrée invalide" in error for error in errors))
+        self.assertTrue(any("invalid entry" in error for error in errors))
         valid, validation_errors = sp.validate_plugin_specs("pipeline_test_mod:Plugin")
         self.assertEqual(valid, [])
         self.assertTrue(validation_errors)
@@ -792,14 +792,14 @@ class ProfileMetadataTests(TempRootTestCase):
         with plugin_env(self.root, "alpha"):
             plugins, errors = sp.load_plugins()
         self.assertEqual(plugins, [])
-        self.assertTrue(any("profil inconnu" in error for error in errors), errors)
+        self.assertTrue(any("unknown profile" in error for error in errors), errors)
 
     def test_invalid_manifest_local_blocks_the_plugin(self):
         write_plugin(self.root, "alpha", manifest={"local": "yes"})
         with plugin_env(self.root, "alpha"):
             plugins, errors = sp.load_plugins()
         self.assertEqual(plugins, [])
-        self.assertTrue(any("local doit être un booléen" in e for e in errors), errors)
+        self.assertTrue(any("local must be a boolean" in e for e in errors), errors)
 
     def test_invalid_manifest_weight_and_timeout_block_the_plugin(self):
         write_plugin(self.root, "alpha", manifest={"weight": 42})
@@ -831,7 +831,7 @@ class ProfileMetadataTests(TempRootTestCase):
         with plugin_env(self.root, "alpha"):
             plugins, errors = sp.load_plugins()
         self.assertEqual(len(plugins), 1)
-        self.assertTrue(any("profil inconnu" in error for error in errors), errors)
+        self.assertTrue(any("unknown profile" in error for error in errors), errors)
         self.assertEqual(plugins[0].profiles, list(sp.PIPELINE_PROFILES))
         self.assertNotIn("profiles", plugins[0].plugin_config)
 

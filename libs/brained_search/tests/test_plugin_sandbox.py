@@ -135,7 +135,7 @@ def test_the_network_is_cut_unless_the_manifest_declares_it(root):
     report = _report(root, "net")
 
     assert report["sandbox"]["network"] == "blocked"
-    assert "réseau coupé" in report["output"]["data"]["outcome"]
+    assert "network cut off" in report["output"]["data"]["outcome"]
 
     # le manifeste déclare le réseau : la connexion est tentée (et échoue sur
     # le nom, pas sur le bac à sable)
@@ -147,7 +147,7 @@ def test_the_network_is_cut_unless_the_manifest_declares_it(root):
     declared = _report(root, "net")
 
     assert declared["sandbox"]["network"] == "declared"
-    assert "réseau coupé" not in declared["output"]["data"]["outcome"]
+    assert "network cut off" not in declared["output"]["data"]["outcome"]
 
 
 def test_a_plugin_that_blocks_is_stopped(root):
@@ -176,7 +176,7 @@ def test_a_plugin_that_blocks_is_stopped(root):
     elapsed = time.monotonic() - started
 
     assert report["ok"] is False
-    assert "délai dépassé" in report["errors"][0]
+    assert "timeout exceeded" in report["errors"][0]
     assert report["output"] is None, "le plugin n'a pas fini"
     assert elapsed < 15.0, "le test ne dure pas les 30 s du plugin"
 
@@ -202,8 +202,8 @@ def test_a_plugin_that_blocks_at_import_is_really_killed(root):
     elapsed = time.monotonic() - started
 
     assert report["ok"] is False
-    assert report["sandbox"]["killed"] is True, "le processus est tué, pas abandonné"
-    assert "tué" in report["errors"][0]
+    assert report["sandbox"]["killed"] is True, "le processus est killed, pas abandonné"
+    assert "killed" in report["errors"][0]
     assert elapsed < 15.0
 
 
@@ -241,12 +241,12 @@ def test_network_can_be_granted_for_one_test_without_editing_the_manifest(root):
     # par défaut : réseau coupé
     blocked = _report(root, "net")
     assert blocked["sandbox"]["network"] == "blocked"
-    assert "réseau coupé" in blocked["output"]["data"]["outcome"]
+    assert "network cut off" in blocked["output"]["data"]["outcome"]
 
     # autorisation ponctuelle : réseau ouvert pour ce test seulement
     granted = _report(root, "net", allow_network=True)
     assert granted["sandbox"]["network"] == "granted"
-    assert "réseau coupé" not in granted["output"]["data"]["outcome"]
+    assert "network cut off" not in granted["output"]["data"]["outcome"]
 
     # le manifeste n'a pas été modifié
     manifest_after = json.loads(sp.read_plugin_file(root, "net", "manifest.json"))
@@ -315,7 +315,7 @@ def test_a_plugin_cannot_spawn_a_process(root):
     report = _report(root, "shell")
 
     assert report["ok"] is False
-    assert "processus" in " ".join(report["errors"])
+    assert "process" in " ".join(report["errors"])
 
 
 def test_the_report_stays_bounded(root):
@@ -371,7 +371,7 @@ def test_the_in_process_path_says_so(root):
 
     assert report["ok"] is True, report["errors"]
     assert report["sandbox"]["isolated"] is False
-    assert "mémoire" in report["sandbox"]["reason"]
+    assert "in memory" in report["sandbox"]["reason"]
 
 
 def test_validation_warns_about_network_imports_without_declaration(root):

@@ -71,13 +71,13 @@ def test_badges_never_show_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-not-displayable")
     entry = load_providers()["openrouter"]
     badge = _badge(entry)
-    assert "configuré" in badge
+    assert "configured" in badge
     assert "sk-not-displayable" not in badge
     # le nom de la variable, lui, est affiché — dans une colonne en lecture seule
     assert entry["api_key_env"] == "OPENROUTER_API_KEY"
 
     entry = {**entry, "configured": False}
-    assert "pas de clé" in _badge(entry)
+    assert "no key" in _badge(entry)
     assert "sk-not-displayable" not in _badge(entry)
 
 
@@ -89,7 +89,7 @@ def test_models_grid_leaves_unknown_values_empty() -> None:
         ]
     )
     assert grid == [["m1", 128000, True], ["m2", None, None]]
-    assert MODEL_HEADERS[1].startswith("Contexte") and MODEL_HEADERS[2] == "Vision"
+    assert MODEL_HEADERS[1].startswith("Context") and MODEL_HEADERS[2] == "Vision"
 
 
 def test_saving_models_persists_context_and_vision(no_keys: Path) -> None:
