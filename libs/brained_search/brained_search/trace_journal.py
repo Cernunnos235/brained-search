@@ -71,6 +71,57 @@ def _errors(result: Any) -> list[dict[str, str]]:
     return out
 
 
+def _memory_meta(trace: Any) -> dict[str, Any]:
+    """Métadonnées de mémoire : **des compteurs, jamais des URL ni du texte**.
+
+    ``trace.memory`` garde ce que la mémoire a apporté (``urls_from_memory``
+    est une liste d'URL) et son écriture après réponse (``wrote.origin`` est
+    du texte). Rien de tout cela n'a sa place dans le journal : seuls les
+    compteurs, durées et statuts y entrent — une URL de souvenir est un
+    contenu, pas une métrique.
+    """
+    memory = dict(getattr(trace, "memory", None) or {}) if trace is not None else {}
+    raw_wrote = memory.get("wrote")
+    wrote: dict[str, Any] = raw_wrote if isinstance(raw_wrote, dict) else {}
+    return {
+        "enabled": bool(memory.get("enabled")),
+        "recall_ms": memory.get("recall_ms"),
+        "hits": memory.get("hits"),
+        "urls_from_memory": len(memory.get("urls_from_memory") or []),
+        "impasses_skipped": memory.get("impasses_skipped"),
+        "wrote": {
+            key: wrote.get(key)
+            for key in ("enabled", "submitted", "entries", "urls_ok", "urls_failed")
+            if key in wrote
+        },
+    }
+
+
+def _selection(trace: Any) -> dict[str, Any]:
+    """Route de la présélection, délai accordé, et mesures du modèle.
+
+    Recopiés depuis ``trace.selection`` (écrit par l'orchestrateur) : sans eux,
+    une recherche qui a rendu deux URL faute de modèle ressemble à une
+    recherche qui a jugé deux URL suffisantes. ``cached``, ``fallback_reason``,
+    ``model_count`` et ``overlap_with_rules`` disent *pourquoi* le modèle n'a
+    pas fourni la sélection et ce qu'il apportait — des compteurs et des codes,
+    jamais du contenu.
+    """
+    selection = (
+        dict(getattr(trace, "selection", None) or {}) if trace is not None else {}
+    )
+    overlap = selection.get("overlap_with_rules")
+    return {
+        "route": str(selection.get("route") or ""),
+        "used_fallback": bool(selection.get("used_fallback")),
+        "timeout_s": selection.get("timeout_s"),
+        "cached": bool(selection.get("cached")),
+        "fallback_reason": str(selection.get("fallback_reason") or ""),
+        "model_count": int(selection.get("model_count") or 0),
+        "overlap_with_rules": None if overlap is None else float(overlap),
+    }
+
+
 def build_record(
     result: Any,
     *,
@@ -90,6 +141,11 @@ def build_record(
     ``provider_calls`` vient de :func:`brained_search.usage.delta` : appels
     réellement envoyés par fournisseur, échecs et durée cumulée.
     """
+    # import tardif : ``config`` importe ce module, et ``models`` importe
+    # ``categories``, qui importe ``config`` — un import en tête fermerait le
+    # cycle avant que ``config`` n'existe.
+    from .models import rejection_reasons
+
     trace = getattr(result, "trace", None)
     request = getattr(result, "request", None) or {}
     settings_echo = request.get("settings") if isinstance(request, dict) else None
@@ -125,6 +181,7 @@ def build_record(
         "stages": dict(getattr(trace, "stages", None) or {})
         if trace is not None
         else {},
+        "memory": _memory_meta(trace),
         "providers": list(getattr(trace, "providers", None) or [])
         if trace is not None
         else [],
@@ -164,6 +221,13 @@ def build_record(
             )
             if key in tokens
         },
+        "selection": _selection(trace),
+        # ``urls_rejected`` ne dit que « combien » ; l'histogramme dit
+        # **pourquoi** une recherche a retenu deux pages sur dix-neuf, et c'est
+        # ce qui se compare d'une recherche à l'autre.
+        "rejected_reasons": rejection_reasons(
+            getattr(trace, "urls_rejected", None) or [] if trace is not None else []
+        ),
         "errors": _errors(result),
         "second_pass": second_pass,
         "first_pass": first_pass,
@@ -265,6 +329,19 @@ class TraceJournal:
             + (item.get("counts") or {}).get("urls_selected", 0)
             for item in records
         ]
+        # mémoire : les métriques safe, agrégées sur la fenêtre. Les anciennes
+        # lignes (avant le champ ``memory``) sont ignorées, pas comptées comme
+        # zéro — la mémoire désactivée et l'absence de données ne sont pas la
+        # même chose.
+        memory_recall_ms: list[float] = []
+        for item in records:
+            recall = (item.get("memory") or {}).get("recall_ms")
+            if recall is not None:
+                memory_recall_ms.append(float(recall))
+        memory_urls_total = sum(
+            int((item.get("memory") or {}).get("urls_from_memory") or 0)
+            for item in records
+        )
         failed = sum(
             (item.get("counts") or {}).get("pages_failed", 0) for item in records
         )
@@ -274,11 +351,18 @@ class TraceJournal:
         )
         profiles: dict[str, int] = {}
         calls: dict[str, int] = {}
+        routes: dict[str, int] = {}
+        reasons: dict[str, int] = {}
         for item in records:
             name = str(item.get("profile") or "?")
             profiles[name] = profiles.get(name, 0) + 1
             for provider, entry in (item.get("provider_calls") or {}).items():
                 calls[provider] = calls.get(provider, 0) + int(entry.get("calls") or 0)
+            route = str((item.get("selection") or {}).get("route") or "")
+            if route:
+                routes[route] = routes.get(route, 0) + 1
+            for reason, count in (item.get("rejected_reasons") or {}).items():
+                reasons[reason] = reasons.get(reason, 0) + int(count)
         return {
             "records": len(records),
             "window": limit,
@@ -294,7 +378,20 @@ class TraceJournal:
             ),
             "claims_verified_ratio": round(verified / claims, 3) if claims else None,
             "provider_calls": calls,
+            "selection_routes": routes,
+            "rejected_reasons": reasons,
             "second_passes": sum(1 for item in records if item.get("second_pass")),
+            "memory": {
+                "with_memory": sum(
+                    1 for item in records if (item.get("memory") or {}).get("enabled")
+                ),
+                "recall_ms_median": (
+                    round(_percentile(memory_recall_ms, 50), 2)
+                    if memory_recall_ms
+                    else None
+                ),
+                "urls_from_memory_total": memory_urls_total,
+            },
             "journal": str(self.path),
         }
 

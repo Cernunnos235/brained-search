@@ -14,6 +14,10 @@ dependencies = [
     # API 1.x (aiter_stream, headers en liste de tuples, timeouts en extensions
     # de la requête)
     "httpcore>=1.0,<2",
+    # scan vectoriel de la mémoire (cosinus sur les blobs float32) :
+    # en pur Python, la lecture des BLOB domine et le rappel dépasse son
+    # budget — numpy est explicite, la mémoire ne « rame » pas en silence
+    "numpy>=1.24",
 ]
 
 [project.optional-dependencies]

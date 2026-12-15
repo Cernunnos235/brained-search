@@ -125,6 +125,7 @@ def kwargs(**overrides):
         langsearch_timeout=10,
         anysearch_enabled=True,
         anysearch_api_key="",
+        parallel_enabled=True,
         quota_mode="light",
         decodo_enabled=True,
         decodo_api_key="",
@@ -351,6 +352,18 @@ def test_preset_reaches_the_request_and_the_model_settings(page):
     assert sel.generation_kwargs() == {"reasoning_effort": "high", "max_tokens": 4_000}
 
 
+def test_the_preset_temperature_reaches_the_request(page):
+    """Le preset ``lfm-3-1.7b`` demande 0 : la requête le porte tel quel.
+
+    ``0.0`` est une valeur, pas « non renseigné » : la présélection ne l'envoie
+    que si le preset la demande (``None`` sinon).
+    """
+    orchestrator = FakeOrchestrator(FakeLLM2())
+    run(page, orchestrator, llm2_preset="lfm-3-1.7b")
+
+    assert orchestrator.requests[0].options.llm2_temperature == 0.0
+
+
 def test_unknown_preset_falls_back_to_the_first_one(page):
     """Un nom de preset inconnu (fichier édité entre-temps) ne casse rien."""
     orchestrator = FakeOrchestrator(FakeLLM2())
@@ -404,3 +417,18 @@ def test_langsearch_text_mode_off_asks_for_snippets(page):
     )
 
     assert orchestrator.requests[0].options.langsearch_text_max_chars == 0
+
+
+def test_parallel_switch_reaches_the_request(page):
+    """L'interrupteur « Parallel » arrive dans la requête (4.md §4.43)."""
+    for enabled in (True, False):
+        orchestrator = FakeOrchestrator(FakeLLM2())
+        run(
+            page,
+            orchestrator,
+            keyword_raw="rag hybride",
+            auto_plan=False,
+            parallel_enabled=enabled,
+        )
+
+        assert orchestrator.requests[0].options.parallel_enabled is enabled

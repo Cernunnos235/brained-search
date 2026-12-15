@@ -215,7 +215,7 @@ class AllowlistPersistenceTests(PluginSettingsTestCase):
         state = bridge.plugin_dashboard_state()
 
         self.assertTrue(applied["errors"])
-        self.assertTrue(any("illisible" in error for error in state["errors"]))
+        self.assertTrue(any("unreadable" in error for error in state["errors"]))
 
 
 class DashboardStateTests(PluginSettingsTestCase):
@@ -230,7 +230,7 @@ class DashboardStateTests(PluginSettingsTestCase):
         self.assertTrue(state["root_exists"])
         self.assertEqual(state["allowlist"], ["demo"])
         self.assertTrue(state["persisted"])
-        self.assertEqual(state["sources"]["allowlist"], "fichier")
+        self.assertEqual(state["sources"]["allowlist"], "file")
         # la fusion décrit aussi les intégrés : la racine testée a son entrée
         own = [e for e in state["plugins"] if not e.get("builtin")]
         self.assertEqual(len(own), 1)
@@ -239,7 +239,7 @@ class DashboardStateTests(PluginSettingsTestCase):
         self.assertFalse(entry["enabled"])
         self.assertTrue(entry["allowed"])
         self.assertEqual(state["errors"], [])
-        self.assertIn("autre processus", state["mcp"])
+        self.assertIn("autre process", state["mcp"])
 
     def test_state_reuses_describe_plugins(self):
         described = [{"name": "demo", "enabled": True, "errors": []}]
@@ -264,9 +264,9 @@ class DashboardStateTests(PluginSettingsTestCase):
     def test_missing_root_is_reported_not_raised(self):
         state = bridge.plugin_dashboard_state()
         self.assertFalse(state["root_exists"])
-        # une racine absente décrit les seuls plugins intégrés au paquet
-        self.assertTrue(state["plugins"])
-        self.assertTrue(all(entry.get("builtin") for entry in state["plugins"]))
+        # plus aucun plugin intégré (4.md §4.43) : la racine absente est vide
+        self.assertEqual(state["plugins"], [])
+        self.assertEqual(state["errors"], [])
 
 
 class ApplySettingsTests(PluginSettingsTestCase):
@@ -311,7 +311,7 @@ class ApplySettingsTests(PluginSettingsTestCase):
         )
 
         self.assertEqual(len(result["errors"]), 3)
-        self.assertIn("erreurs", result["message"])
+        self.assertIn("errors", result["message"])
         self.assertIn("state", result)
 
     def test_empty_root_is_ignored(self):
@@ -353,8 +353,9 @@ class ApplySettingsTests(PluginSettingsTestCase):
         self.assertEqual(state["root"], str(other))
         own = [e for e in state["plugins"] if not e.get("builtin")]
         self.assertEqual([item["name"] for item in own], ["demo"])
-        # la prévisualisation conserve les intégrés (même sémantique de chargeur)
-        self.assertTrue(any(e.get("builtin") for e in state["plugins"]))
+        # plus aucun intégré au paquet (4.md §4.43) : la prévisualisation ne
+        # montre que la racine demandée
+        self.assertFalse(any(e.get("builtin") for e in state["plugins"]))
 
     def test_apply_tolerates_a_non_dict_payload(self):
         result = bridge.apply_plugin_settings(None)

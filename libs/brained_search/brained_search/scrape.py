@@ -170,6 +170,45 @@ def is_safe_url(url: str) -> bool:
     return True
 
 
+_GITHUB_BLOB_RE = re.compile(
+    r"^https?://(?:www\.)?github\.com/([^/?#]+)/([^/?#]+)/blob/([^/?#]+)/([^?#]+)"
+)
+
+
+def _github_blob_parts(url: str) -> Optional[tuple[str, str, str, str]]:
+    """(owner, dépôt, ref, chemin) d'une vue fichier GitHub, sinon ``None``."""
+    m = _GITHUB_BLOB_RE.match(url or "")
+    if not m:
+        return None
+    path = m.group(4).split("#", 1)[0]
+    if not path:
+        return None
+    return m.group(1), m.group(2), m.group(3), path
+
+
+def github_raw_url(url: str) -> Optional[str]:
+    """URL brute d'une vue fichier GitHub (``.../blob/...``), sinon ``None``.
+
+    GitHub ne sert cette page qu'en HTML (menus, boutons, fil d'ariane) ; le
+    texte du fichier est à ``raw.githubusercontent.com``. Le fragment ``#L10``
+    est écarté.
+    """
+    parts = _github_blob_parts(url)
+    if parts is None:
+        return None
+    owner, repo, ref, path = parts
+    return f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}"
+
+
+def github_file_title(url: str) -> str:
+    """Titre d'une vue fichier GitHub : ``<owner>/<repo>/<chemin>``, sinon ``""``."""
+    parts = _github_blob_parts(url)
+    if parts is None:
+        return ""
+    owner, repo, _ref, path = parts
+    return f"{owner}/{repo}/{path}"
+
+
 def _lookup_public_ips(
     host: str, *, timeout_s: Optional[float] = None
 ) -> tuple[str, ...]:
@@ -781,6 +820,26 @@ async def extract_page_content(
             )
         return title, text, date
 
+    # Vue fichier GitHub : lire le texte brut, pas la page HTML qui l'entoure.
+    # Tout échec (robots.txt, HTTP, délai, corps vide ou binaire) retombe sur la
+    # lecture normale ci-dessous : cette voie ne retire jamais une page.
+    raw_url = github_raw_url(url)
+    if raw_url:
+        try:
+            raw_text = await fetch_page(
+                raw_url,
+                timeout_s=timeout_s,
+                max_bytes=max_bytes,
+                user_agent=user_agent,
+                respect_robots=respect_robots,
+                robots=robots,
+            )
+        except Exception as e:
+            logger.info("lecture brute de %s en échec (%s)", raw_url, e)
+        else:
+            if raw_text.strip() and "\x00" not in raw_text:
+                return _remember(github_file_title(url), raw_text, None)
+
     try:
         html = await fetch_page(
             url,
@@ -915,7 +974,11 @@ async def scrape_urls(
     qui reste à l'échéance commune, et les pages déjà lues sont rendues même
     quand les autres sont coupées. Sans ce plafond, une seule page lente
     consommait le budget de la recherche entière et l'appelant perdait toutes
-    les pages (voir ``orchestrator._retrieve``).
+    les pages (voir ``orchestrator._retrieve``). Une page dont le budget est
+    épuisé **avant** son tour n'est pas lancée, et toutes les pages non lues
+    (jamais lancées ou coupées en vol) sont résumées par **une seule** erreur
+    ``{"url": "", "error": …}`` : huit erreurs identiques ne disaient rien de
+    plus et polluaient la trace.
     """
     robots = (
         _get_robots_cache(user_agent, robots_cache_ttl_s) if respect_robots else None
@@ -924,6 +987,10 @@ async def scrape_urls(
     sem = asyncio.Semaphore(max_concurrency)
     passages: list[dict] = []
     errors: list[dict] = []
+    # pages que le budget n'a pas laissé lire : jamais lancées (l'échéance était
+    # passée avant leur tour) ou coupées en vol. Une seule erreur les résume plus
+    # bas — huit lignes identiques n'apprenaient rien à l'appelant.
+    unread: list[str] = []
     loop = asyncio.get_running_loop()
     deadline = None if budget_s is None else loop.time() + max(0.1, float(budget_s))
     fetch_kwargs = dict(
@@ -947,10 +1014,10 @@ async def scrape_urls(
                 else:
                     left = deadline - loop.time()
                     if left <= 0:
-                        # page jamais commencée : le budget est déjà passé
-                        raise ValueError(
-                            f"budget de scraping dépassé ({budget_s:.0f} s)"
-                        )
+                        # page jamais commencée : le budget est déjà passé, la
+                        # lancer ne peut que produire une erreur de plus
+                        unread.append(url)
+                        return
                     title, text, date = await asyncio.wait_for(
                         extract_page_content(url, **fetch_kwargs), timeout=left
                     )
@@ -981,15 +1048,26 @@ async def scrape_urls(
             except asyncio.TimeoutError:
                 # ``asyncio`` ne donne aucun texte : l'erreur doit dire pourquoi
                 logger.info("scrape budget exhausted for %s", url)
-                errors.append(
-                    {
-                        "url": url,
-                        "error": f"budget de scraping dépassé ({budget_s:.0f} s)",
-                    }
-                )
+                unread.append(url)
             except Exception as e:
                 logger.info("scrape failed %s: %s", url, e)
                 errors.append({"url": url, "error": str(e)})
 
     await asyncio.gather(*(one(u) for u in urls))
+    if unread:
+        logger.info(
+            "scrape budget exhausted (%g s): %d/%d page(s) not read",
+            budget_s,
+            len(unread),
+            len(urls),
+        )
+        errors.append(
+            {
+                "url": "",
+                "error": (
+                    f"budget de scraping épuisé ({budget_s:.0f} s) : "
+                    f"{len(unread)} page(s) sur {len(urls)} non lues"
+                ),
+            }
+        )
     return passages, errors

@@ -78,7 +78,7 @@ def test_the_form_returns_to_the_profile_limits_and_build_values():
     # hors limites : la valeur de construction, pas l'état courant
     assert by_name["max_page_bytes"]["value"] == _DEFAULTS["max_page_bytes"]
     assert by_name["brief"]["value"] == ""
-    assert "défauts rechargés" in message.lower()
+    assert "defaults reloaded" in message.lower()
     assert "deep_brained_search" in message
 
 
@@ -98,7 +98,7 @@ def test_api_keys_and_the_selected_profile_are_left_alone():
         assert "value" not in by_name[name], name
     # les limites rechargées sont celles du profil resté sélectionné
     assert by_name["deadline"]["value"] == PROFILES["balanced"]["deadline_s"]
-    assert "clés d'api" in message.lower()
+    assert "api keys" in message.lower()
 
 
 def test_every_field_is_updated_once_in_save_order():

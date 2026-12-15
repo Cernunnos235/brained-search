@@ -119,6 +119,16 @@ def _env_float(name: str, default: float) -> float:
         return float(default)
 
 
+def _env_optional_float(name: str) -> Optional[float]:
+    """Flottant, ou ``None`` quand la variable est absente : un réglage
+    facultatif (température de présélection) ne prend pas de valeur inventée."""
+    try:
+        value = _env_str(name)
+        return float(value) if value else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _env_bool(name: str, default: bool) -> bool:
     value = _env_str(name)
     if not value:
@@ -144,13 +154,16 @@ def _env_list(name: str, default: Optional[list[str]] = None) -> list[str]:
 # plus que le budget de synthèse : la deadline était mangée avant qu'un modèle
 # ne réponde.
 #
-# Mesuré le 2026-12-02 sur un prompt de synthèse réaliste (20 passages,
-# 18,7 k caractères) : `baidu/ernie-5.5-flash-preview:free` répond en 30,6 s et
-# `mistralai/mistral-small-3.2-24b-instruct` en 10,2 s. Un plafond de 15 s
-# éliminait donc le modèle principal avant sa réponse (synthèse vide à chaque
-# appel) ; 45 s le laisse passer et borne toujours un modèle bloqué. Ce plafond
-# ne concerne que les modèles LENTS : sel_LLM (présélection) reste servie en
-# priorité par `llm2_timeout_s`, bien plus court.
+# Mesuré le 2026-12-11 sur le prompt de synthèse du dépôt (5 passages,
+# 3,1 k caractères) : `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`
+# rend un JSON valide en 10,7 s, `nvidia/nemotron-3-ultra-550b-a55b:free` en
+# 33,9 s — tandis que `nvidia/nemotron-3.5-super-vl:free`, essayé le même
+# jour, brûle son plafond de sortie en jetons de raisonnement et rend un
+# contenu vide : un plafond bas ne fait pas que couper, il vide la réponse.
+# Un plafond de 15 s éliminerait donc les plus lents avant leur réponse
+# (synthèse vide à chaque appel) ; 45 s les laisse passer et borne toujours un
+# modèle bloqué. Ce plafond ne concerne que les modèles LENTS : sel_LLM
+# (présélection) reste servie en priorité par `llm2_timeout_s`, bien plus court.
 DEFAULT_LLM_ATTEMPT_TIMEOUT_S = 45.0
 
 # ``locks`` liste les options que l'outil n'expose pas : l'onglet « Unified
@@ -163,7 +176,7 @@ DEFAULT_LLM_ATTEMPT_TIMEOUT_S = 45.0
 # l'interface et du chat comme le fait chaque outil.
 #
 # ``max_passages_per_url`` vaut 4 / 6 / 7 selon le profil (fast, balanced,
-# extended) ; délais globaux : 29, 87 et 159 s (le budget client du MCP pour
+# extended) ; délais globaux : 27, 87 et 159 s (le budget client du MCP pour
 # ``fast_search``, un budget plus large pour les deux outils qui synthétisent :
 # 75 et 135 s, relevés de 12 et 24 s pour laisser à sum_LLM le temps d'une
 # synthèse lente sans que le client coupe).
@@ -173,16 +186,32 @@ DEFAULT_LLM_ATTEMPT_TIMEOUT_S = 45.0
 # consommait toute la deadline : une instance SearXNG lente et deux reprises
 # mangeaient ainsi la deadline de ``fast_search``, la présélection puis le
 # scraping ne recevaient plus rien et la recherche rendait **zéro** passage,
-# à l'échéance, justement quand le client coupait. Les trois étapes de ``fast``
-# (recherche Web 9,5 s, présélection sel_LLM 5,5 s, scraping 13 s) tiennent en
-# 28 s, laissant 1 s de la deadline à la fusion et au reranking : la réponse
-# part avant les 30 s que coupent la plupart des chatbots, avec une seconde de
-# marge pour la sérialisation et le transport. Le scraping reçoit le plus gros
-# (13 s) parce qu'il porte la robustesse de la lecture : c'est lui qui relance
-# les pages de réserve quand une page est refusée (4.md §8.2) ; la présélection
-# est la seule étape qu'un repli par règles remplace sans perte, elle perd donc
-# 2 s quand la recherche Web n'en perd qu'une (son délai client de 8,5 s plus
-# 0,7 s de backoff tient dans 9,5 s).
+# à l'échéance, justement quand le client coupait. Les trois plafonds de
+# ``fast`` — recherche Web 8,5 s, présélection 6 s, lecture 12,5 s — font
+# exactement les 27 s de la deadline : la lecture reçoit le reste, elle n'a pas
+# de plafond à elle. Ce sont des **plafonds**, pas des réservations : chaque
+# étape prend ``min(plafond, temps restant)`` et rend son temps aux suivantes,
+# d'où une réponse bien avant les 30 s que coupent la plupart des chatbots,
+# avec une seconde de marge pour la sérialisation et le transport. Mesuré dans
+# l'application : la recherche rend en ~4 s (8,5 s quand une source est lente :
+# c'est son délai client, la reprise est coupée par le plafond), la
+# présélection est un seul appel court borné à 6 s, la lecture prend le reste.
+#
+# La répartition vient d'une raison de fond (4.md §4.45 et §4.46) : la
+# présélection est la **seule** étape dont le résultat est un choix — les
+# autres peuvent être coupées sans que la recherche change de nature, pas elle.
+# Le plafond de recherche vaut pour l'étape entière (un seul budget partagé
+# par les ensembles de mots-clés, voir ``orchestrator._stage_clock``) : appliqué
+# par ensemble, il laissait la recherche durer trois fois son quota et ne
+# laissait que 2,5 s à la présélection sur une échéance de 87 s. La lecture,
+# elle, n'est plafonnée que pour les profils qui synthétisent
+# (``scrape_left``) : pour ``fast`` elle prend le reste de la deadline, et ses
+# 12,5 s ne bornent que la vague spéculative lancée pendant la présélection
+# (40 % du quota, soit 5 s) et la vague des plugins ``scraper``. Ces 5 s
+# tiennent sous les 6 s de présélection : quand sel_LLM est coupé et que les
+# règles classent à sa place, le pari a déjà rendu ses pages — ce sont les
+# premières de la sélection, réutilisées telles quelles
+# (``orchestrator._scrape_web_hits``).
 #
 # ``stage_share`` fait le même travail en **parts de la deadline**
 # (``balanced`` et ``extended``), pour une raison mesurée : sans plafond,
@@ -190,25 +219,32 @@ DEFAULT_LLM_ATTEMPT_TIMEOUT_S = 45.0
 # recherche ``balanced`` a pris 56,8 s sur 75 s, la synthèse sum_LLM n'a reçu que
 # les 18 s restantes et a été coupée avant de répondre (22 passages, zéro
 # synthèse — 4.md §4.28/§4.29). Une part fixe garde le temps de sum_LLM quelle que
-# soit la deadline demandée par l'appelant : 16 % recherche + 10 % présélection
-# + 30 % scraping laissent **44 %** à la fusion et à la synthèse (38 s à 87 s,
-# 70 s à 159 s), pour une synthèse mesurée entre 10 et 31 s selon le modèle.
+# soit la deadline demandée par l'appelant : 16 % recherche + 12 % présélection
+# + 30 % scraping laissent **42 %** à la fusion et à la synthèse (31,5 s à 75 s,
+# 37 s à 87 s, 67 s à 159 s), pour une synthèse mesurée entre 10 et 31 s selon le
+# modèle. La présélection est passée de 10 à 12 % après mesure (4.md §4.45).
 PROFILES: dict[str, dict] = {
     "fast": {
         "results_per_query": 24,
         "max_urls": 8,
-        "reserve_urls": 4,
+        # deux pages de secours au lieu de quatre (4.md §4.47) : la présélection
+        # demande ``max_urls + reserve_urls`` URL, et les classer coûte le plus
+        # cher de la recherche. Une réserve de 2 couvre un refus isolé ;
+        # au-delà, `fast` préfère rendre huit pages plus tôt que remplacer la
+        # troisième — les profils `balanced` (4) et `extended` (6) gardent la
+        # leur.
+        "reserve_urls": 2,
         "rag_top_k": 15,
         "max_passages": 26,
         "max_tokens": 42_000,
-        "deadline_s": 29.0,
+        "deadline_s": 27.0,
         "max_passages_per_url": 4,
         "use_llm2": True,
         "query_variants": 0,
         "second_pass": False,
         "synthesize": False,
         "max_keyword_sets": 3,
-        "stage_caps": {"search": 9.5, "select": 5.5, "scrape": 13.0},
+        "stage_caps": {"search": 8.5, "select": 6.0, "scrape": 12.5},
         "locks": {"query_variants": 0, "second_pass": False},
     },
     "balanced": {
@@ -226,7 +262,7 @@ PROFILES: dict[str, dict] = {
         "synthesize": True,
         "max_keyword_sets": 3,
         "stage_caps": {},
-        "stage_share": {"search": 0.16, "select": 0.10, "scrape": 0.30},
+        "stage_share": {"search": 0.16, "select": 0.12, "scrape": 0.30},
         "locks": {"query_variants": 0},
     },
     "extended": {
@@ -244,7 +280,7 @@ PROFILES: dict[str, dict] = {
         "synthesize": True,
         "max_keyword_sets": 4,
         "stage_caps": {},
-        "stage_share": {"search": 0.16, "select": 0.10, "scrape": 0.30},
+        "stage_share": {"search": 0.16, "select": 0.12, "scrape": 0.30},
         "locks": {"second_pass": True},
     },
 }
@@ -396,6 +432,12 @@ DEFAULT_LANGSEARCH_URL = "https://api.langsearch.com/v1/web-search"
 # sans elle l'API ne rend que quelques requêtes anonymes par adresse IP avant
 # de répondre ``402``. Elle n'est jamais journalisée.
 DEFAULT_ANYSEARCH_URL = "https://api.anysearch.com/v1/search"
+
+# MCP public de Parallel : **aucune inscription, aucune clé, aucun quota**. Le
+# seul chemin autorisé est ``parallel_service`` (endpoint figé, outil
+# ``web_search`` seul) ; le fournisseur ``providers/parallel.py`` le ramène au
+# contrat commun des fournisseurs Web.
+DEFAULT_PARALLEL_URL = "https://mcp.parallel.ai/mcp"
 
 # API OpenAlex (https://docs.openalex.org) : l'index scientifique gratuit et
 # **sans clé** des catégories de :data:`brained_search.categories` qui citent
@@ -571,8 +613,9 @@ class BrainedSearchConfig:
     # encore (4 s) : SearXNG rend la main avec les résultats déjà obtenus par
     # ses moteurs, donc ce délai client ne coupe pas la collecte, il coupe une
     # instance bloquée. À 8,5 s, une tentative tient dans la part de recherche
-    # des trois profils (10,5 s pour `fast`, 12 s pour `balanced`) ; la reprise
-    # n'a plus que le mou restant, elle n'est donc plus rejouée en entier.
+    # des trois profils (8,5 s pour `fast`, soit tout juste son délai client,
+    # 12 s pour `balanced`) ; la reprise n'a plus que le mou restant, elle n'est
+    # donc plus rejouée en entier.
     searxng_timeout_s: float = field(
         default_factory=lambda: _env_float("SEARXNG_TIMEOUT_S", 8.5)
     )
@@ -676,6 +719,32 @@ class BrainedSearchConfig:
     #: Zone de l'index : ``cn`` ou ``intl``. Vide = déduite de l'ensemble
     #: (chinois → cn, sinon intl).
     anysearch_zone: str = field(default_factory=lambda: _env_str("ANYSEARCH_ZONE"))
+    # --- Parallel : troisième fournisseur Web, **sans clé ni quota** ---
+    # Le serveur MCP public de Parallel (``https://mcp.parallel.ai/mcp``) ne
+    # demande ni inscription ni clé, et ne facture rien : comme LangSearch et
+    # AnySearch, il n'y a donc **rien à arbitrer**, seulement un interrupteur.
+    # C'est un fournisseur comme les autres (``providers/parallel.py``) : un
+    # appel par ensemble de mots-clés, ses URL entrent dans le RRF et dans la
+    # présélection, et les pages retenues sont scrapées.
+    parallel_enabled: bool = field(
+        default_factory=lambda: _env_bool("PARALLEL_ENABLED", True)
+    )
+    # endpoint figé du MCP public (aucune clé à joindre)
+    parallel_url: str = field(
+        default_factory=lambda: _env_str("PARALLEL_URL", DEFAULT_PARALLEL_URL)
+    )
+    # même ordre de grandeur que SearXNG et LangSearch : l'appel part en
+    # parallèle, un délai plus long ne servirait qu'à retarder la fusion. Une
+    # session MCP (poignée de main + appel) tient dans ce budget, et le service
+    # le plafonne à 30 s.
+    parallel_timeout_s: float = field(
+        default_factory=lambda: _env_float("PARALLEL_TIMEOUT_S", 12.0)
+    )
+    #: Résultats demandés par requête ; 0 = ceux de la requête
+    #: (``results_per_query``). Le service plafonne à 50.
+    parallel_max_results: int = field(
+        default_factory=lambda: _env_int("PARALLEL_MAX_RESULTS", 0)
+    )
     # --- OpenAlex : l'index scientifique, gratuit et sans clé (§4.35) ---
     # Il sert les catégories dont la liste de sources cite ``openalex``
     # (``academic``, ``ai``, ``astronomy``, ``chemistry``, ``economy``,
@@ -780,7 +849,14 @@ class BrainedSearchConfig:
     crossref_max_retries: int = field(
         default_factory=lambda: _env_int("CROSSREF_MAX_RETRIES", 1)
     )
-    dblp_enabled: bool = field(default_factory=lambda: _env_bool("DBLP_ENABLED", True))
+    # Désactivé par défaut : DBLP est passé derrière le contrôle anti-robot
+    # Anubis (réponse ``202`` et une page HTML au lieu du JSON), donc depuis une
+    # adresse ordinaire l'appel échoue **à chaque recherche** — un échec nommé
+    # dans les erreurs partielles pour rien. ``BRAINED_DBLP_ENABLED=true`` le
+    # remet dans la recherche depuis une adresse qui passe ce contrôle.
+    dblp_enabled: bool = field(
+        default_factory=lambda: _env_bool("DBLP_ENABLED", False)
+    )
     dblp_url: str = field(
         default_factory=lambda: _env_str("DBLP_URL", DEFAULT_DBLP_URL)
     )
@@ -1094,9 +1170,14 @@ class BrainedSearchConfig:
     # Réglages d'appel de sel_LLM, choisis dans l'onglet par un **preset**
     # (``saves/sel_LLM/presets.json``) : instructions ajoutées devant le prompt
     # de présélection, niveau de raisonnement demandé au fournisseur, plafond
-    # de tokens d'entrée (prompt ramené à cette taille) et de sortie. Un
-    # serveur MCP n'a pas de formulaire : ces valeurs sont ses défauts, vides
-    # et sans plafond par défaut — le comportement d'avant les presets.
+    # de tokens d'entrée (prompt ramené à cette taille) et de sortie. Les
+    # surfaces sans formulaire prennent le preset **par défaut** de ce fichier :
+    # le pont ktem l'injecte (``brained_search_bridge.sel_llm_preset_settings``),
+    # donc GUI, MCP hébergé et agents du chat partagent un seul réglage. Restent
+    # les variables d'environnement, pour le seul serveur **autonome**
+    # (``python -m brained_search.mcp_server``), qui ne lit pas un fichier de
+    # ktem : vides et sans plafond par défaut, soit le comportement d'avant les
+    # presets.
     llm2_system_prompt: str = field(
         default_factory=lambda: _env_str("LLM2_SYSTEM_PROMPT", "")
     )
@@ -1106,6 +1187,15 @@ class BrainedSearchConfig:
     )
     llm2_max_output_tokens: int = field(
         default_factory=lambda: _env_int("LLM2_MAX_OUTPUT_TOKENS", 0)
+    )
+    # Température de l'appel de **présélection** seulement (le plan de recherche
+    # et les variantes de requêtes ne la reçoivent pas, voir
+    # ``llm2.SelLLMSettings``) : ``None`` n'envoie rien, ``0.0`` demande une
+    # réponse déterministe. Le preset du fichier la porte
+    # (``sel_llm_preset_settings``) ; la variable d'environnement ne sert qu'au
+    # serveur MCP autonome.
+    llm2_temperature: Optional[float] = field(
+        default_factory=lambda: _env_optional_float("LLM2_TEMPERATURE")
     )
     # plafond d'une tentative d'une cascade sum_LLM/sel_LLM, et pas d'allongement de
     # l'enveloppe par repli (voir ``cascade.LLMCascade`` et
@@ -1156,9 +1246,18 @@ class BrainedSearchConfig:
         default_factory=lambda: _env_int("MAX_PAGE_BYTES", 2_000_000)
     )
     passage_chars: int = field(default_factory=lambda: _env_int("PASSAGE_CHARS", 1200))
+    # Huit pages lues en parallèle (sept jusqu'à la 43ᵉ passe) : le profil
+    # ``fast`` lit ``max_urls`` pages de front plus la vague de réserve, et le
+    # délai d'étape est la ressource rare — une page de plus en vol coûte une
+    # requête HTTP, pas un tour de boucle.
     scrape_concurrency: int = field(
-        default_factory=lambda: _env_int("SCRAPE_CONCURRENCY", 7)
+        default_factory=lambda: _env_int("SCRAPE_CONCURRENCY", 8)
     )
+    # Plafond d'URL **retenues** par domaine, pour qu'un site ne monopolise pas
+    # la lecture. Il se compte par document sur les hôtes qui hébergent des
+    # documents distincts (``github.com/<propriétaire>``, ``arxiv.org``) — voir
+    # ``llm2.quota_group`` : sans cela, deux URL d'un même dépôt écartaient tout
+    # le reste de la liste.
     max_urls_per_domain: int = field(
         default_factory=lambda: _env_int("MAX_URLS_PER_DOMAIN", 2)
     )
@@ -1197,6 +1296,85 @@ class BrainedSearchConfig:
     #: Empreinte non secrète de la configuration effective (calculée par
     #: l'application). Un run comparé à un autre doit porter la même empreinte.
     config_fingerprint: str = field(default_factory=lambda: "")
+    # --- Mémoire de recherche & mémoire personnelle (Mémoire/12.md) ---
+    #: Mémoire **de recherche** : garder ce que le pipeline a déjà payé
+    #: (sélection, scraping, synthèse) pour ne pas le repayer. Cœur de la
+    #: valeur ajoutée : active par défaut, et son rappel est interne — une
+    #: chatbox qui n'appelle que ``brained_search`` en bénéficie sans rien
+    #: savoir (étape 4).
+    web_memory_enabled: bool = field(
+        default_factory=lambda: _env_bool("WEB_MEMORY_ENABLED", True)
+    )
+    #: Mémoire **personnelle** (faits explicites « retiens que… ») : inactive
+    #: par défaut — un client MCP externe pourrait appeler ``memory_save_fact``
+    #: sans demande de l'utilisateur ; l'option est le consent gate, et la
+    #: base ``personal_memory.db`` n'est même pas ouverte quand elle vaut
+    #: false (12.md, correction 5).
+    personal_memory_enabled: bool = field(
+        default_factory=lambda: _env_bool("PERSONAL_MEMORY_ENABLED", False)
+    )
+    #: Dossier racine des deux bases (un sous-dossier par utilisateur).
+    #: Vide = mémoire désactivée : aucun fichier n'est créé à l'aveugle.
+    #: L'app ktem le fixe à ``ktem_app_data/memory`` ; un serveur autonome
+    #: le règle par ``BRAINED_MEMORY_DIR``.
+    memory_dir: str = field(default_factory=lambda: _env_str("MEMORY_DIR", ""))
+    #: Utilisateur du magasin (l'app ktem injecte l'utilisateur connecté ;
+    #: un serveur autonome laisse ``default``).
+    memory_user_id: str = field(default_factory=lambda: _env_str("MEMORY_USER", "default"))
+    #: Embedder de la mémoire : ``list[str] -> list[list[float]]``, **le même
+    #: modèle que celui de l'utilisateur** (celui du RAG), jamais un second —
+    #: sinon les scores ne sont pas comparables et le coût double (Synthèse
+    #: §4, décision finale). ``None`` = recherche 100 % lexicale (FTS5).
+    memory_embedder: Optional[Callable[[list[str]], list[list[float]]]] = None
+    #: Nom informatif de l'embedder, figé dans la table ``meta`` de la base.
+    memory_embed_model: str = field(
+        default_factory=lambda: _env_str("MEMORY_EMBED_MODEL", "")
+    )
+    #: Plafond disque par magasin (~1 Go) : au-delà, éviction des fenêtres
+    #: expirées puis des entrées les moins utilisées.
+    memory_max_db_bytes: int = field(
+        default_factory=lambda: _env_int("MEMORY_MAX_DB_BYTES", 1_000_000_000)
+    )
+    #: File d'écriture : 256 entrées, drop si pleine — une recherche ne doit
+    #: jamais attendre sa mémoire (étape 3).
+    memory_queue_size: int = field(
+        default_factory=lambda: _env_int("MEMORY_QUEUE_SIZE", 256)
+    )
+    #: Rappel : nombre de souvenirs injectés par recherche et budget (ms) —
+    #: fail-open : un rappel en échec ou trop lent ne doit jamais casser une
+    #: recherche.
+    memory_recall_k: int = field(default_factory=lambda: _env_int("MEMORY_RECALL_K", 5))
+    memory_recall_budget_ms: int = field(
+        default_factory=lambda: _env_int("MEMORY_RECALL_BUDGET_MS", 200)
+    )
+    #: Le brief est tronqué à cette longueur pour le rappel : c'est une clé de
+    #: recherche, pas un contexte.
+    memory_recall_brief_chars: int = field(
+        default_factory=lambda: _env_int("MEMORY_RECALL_BRIEF_CHARS", 600)
+    )
+    #: Chemin brut (``fast_search``) : top-N passages retenus écrits en
+    #: mémoire, `cited_count = 0` — sans cela, un utilisateur qui n'utilise
+    #: que ``fast_search`` ne remplit jamais sa mémoire (12.md, correction 2).
+    memory_raw_top_n: int = field(default_factory=lambda: _env_int("MEMORY_RAW_TOP_N", 5))
+    #: Poids de la branche mémoire dans la fusion : délibérément inférieur à
+    #: une source fraîche — la mémoire ne peut ni être noyée ni dominer.
+    memory_fusion_weight: float = field(
+        default_factory=lambda: _env_float("MEMORY_FUSION_WEIGHT", 0.7)
+    )
+    #: Impasses de scraping : une URL n'est plus candidate après ce nombre
+    #: d'échecs **répétés** dans la fenêtre (un seul échec reste une panne
+    #: passagère).
+    memory_url_fail_skip_count: int = field(
+        default_factory=lambda: _env_int("MEMORY_URL_FAIL_SKIP_COUNT", 2)
+    )
+    memory_url_fail_window_s: float = field(
+        default_factory=lambda: _env_float("MEMORY_URL_FAIL_WINDOW_S", 7 * 86400)
+    )
+    #: Purge physique des fenêtres expirées : au plus une passe par jour et
+    #: par magasin, dans le worker (jamais dans le chemin d'une recherche).
+    memory_purge_interval_s: float = field(
+        default_factory=lambda: _env_float("MEMORY_PURGE_INTERVAL_S", 86400)
+    )
     extra: dict = field(default_factory=dict)
 
     def profile_settings(self, profile: str) -> dict:

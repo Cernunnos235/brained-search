@@ -5,6 +5,8 @@ from ktem.app import BasePage
 from ktem.components import reasonings
 from ktem.db.models import Settings, User, engine
 from ktem.mcp.manager import MCP_TOOL_PREFIX, mcp_manager
+from ktem.pages.providers_settings import build_providers_section
+from ktem.pages.search_api_settings import build_search_api_settings_section
 from sqlmodel import Session, select
 from theflow.settings import settings as flowsettings
 
@@ -136,6 +138,9 @@ class SettingsPage(BasePage):
         self.app_tab()
         self.index_tab()
         self.reasoning_tab()
+        self.providers_tab()
+        self.search_api_tab()
+        self.memory_tab()
 
     def on_subscribe_public_events(self):
         """
@@ -321,6 +326,39 @@ class SettingsPage(BasePage):
                             self._llms.append(obj)
                         if si.special_type == "embedding":
                             self._embeddings.append(obj)
+
+    def providers_tab(self):
+        """Fournisseurs d'inférence : catalogue, état des clés, test de connexion.
+
+        C'est un réglage d'application comme les autres (il vaut pour le chat
+        et pour la recherche unifiée) : il vit donc ici, et non dans la colonne
+        de la page de recherche.
+        """
+        with gr.Tab("Provider settings"):
+            build_providers_section()
+
+    def search_api_tab(self):
+        """Clés des API de recherche (LangSearch, Decodo, Bright Data, …).
+
+        Les champs étaient saisis au milieu des options de requête de l'onglet
+        « Unified search ». La page de recherche les récupère sous ses propres
+        noms dans ``on_register_events`` (voir ``build_search_api_settings_section``).
+        """
+        with gr.Tab("Search API settings"):
+            self.search_api_keys = build_search_api_settings_section()
+
+    def memory_tab(self):
+        """Les deux mémoires : interrupteurs, état, revue des faits, oubli.
+
+        La mémoire de recherche est un réglage d'application (elle vaut pour
+        l'onglet, les agents et le serveur MCP de la même instance) ; la
+        mémoire personnelle est un consentement utilisateur. Les deux vivent
+        ici, à côté des autres réglages, pas dans la colonne de recherche.
+        """
+        from ktem.pages.memory_settings import build_memory_settings_section
+
+        with gr.Tab("Memory settings"):
+            self.memory_components = build_memory_settings_section(self._app)
 
     def reasoning_tab(self):
         with gr.Tab("Reasoning settings", visible=self._render_reasoning_tab):

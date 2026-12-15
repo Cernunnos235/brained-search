@@ -8,7 +8,7 @@ from .crossref import CrossrefProvider
 from .dblp import DblpProvider
 from .decodo import DecodoProvider
 from .gdelt import GdeltProvider
-from .github import GitHubProvider
+from .github import GitHubCodeProvider, GitHubProvider
 from .hackernews import HackerNewsProvider
 from .hal import HalProvider
 from .keenable import KeenableProvider
@@ -37,6 +37,7 @@ __all__ = [
     "DblpProvider",
     "StackExchangeProvider",
     "GitHubProvider",
+    "GitHubCodeProvider",
     "HackerNewsProvider",
     "GdeltProvider",
     "UnpaywallResolver",

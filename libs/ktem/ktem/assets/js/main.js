@@ -6,10 +6,30 @@ function run() {
   main_parent.parentNode.style = "gap: 0";
   main_parent.parentNode.parentNode.style = "padding: 0";
 
-  const version_node = document.createElement("p");
-  version_node.innerHTML = "version: KH_APP_VERSION";
-  version_node.style = "position: fixed; top: 10px; right: 10px;";
-  main_parent.appendChild(version_node);
+  // brand block at the left of the top bar ("BRAINED / RESEARCH SYSTEM")
+  const nav_bar = main_parent.childNodes[0];
+  if (!nav_bar.querySelector(".brand")) {
+    const brand = document.createElement("div");
+    brand.className = "brand";
+    brand.innerHTML =
+      '<span class="brand-name">BRAINED</span>' +
+      '<span class="brand-sub">RESEARCH SYSTEM</span>';
+    nav_bar.insertBefore(brand, nav_bar.firstChild);
+  }
+
+  // system status at the right of the top bar
+  if (!nav_bar.querySelector(".header-version")) {
+    const version_node = document.createElement("p");
+    version_node.className = "header-version";
+    version_node.innerHTML = "v" + "KH_APP_VERSION";
+    nav_bar.appendChild(version_node);
+  }
+
+  // theme toggle at the far right of the top bar (visible on every tab)
+  const dark_button = document.getElementById("toggle-dark-button");
+  if (dark_button) {
+    nav_bar.appendChild(dark_button);
+  }
 
   // add favicon
   const favicon = document.createElement("link");
@@ -43,7 +63,7 @@ function run() {
     setting_tab_nav_bar.appendChild(setting_close_button);
   }
 
-  let default_conv_column_min_width = "min(300px, 100%)";
+  let default_conv_column_min_width = "min(260px, 100%)";
   conv_column.style.minWidth = default_conv_column_min_width;
 
   globalThis.toggleChatColumn = () => {
@@ -283,4 +303,73 @@ function run() {
     chatInput.dispatchEvent(new Event("input", { bubbles: true }));
     chatInput.focus();
   };
+
+  // Thème clair / sombre mémorisé dans le navigateur.
+  //
+  // Le bouton existe déjà (`elem_id="toggle-dark-button"`, page Chat) et son
+  // `js=` côté Python bascule la classe `dark` du `body` sans retenir le choix :
+  // au rechargement, l'utilisateur retombait en clair. On reprend donc la
+  // bascule ici, en un seul endroit, et on l'enregistre. Interception en phase
+  // de capture : elle passe avant le gestionnaire Gradio du bouton, donc une
+  // seule bascule et aucun aller-retour serveur.
+  const THEME_KEY = "brained-theme";
+
+  const applyTheme = (theme) => {
+    const dark = theme === "dark";
+    document.body.classList.toggle("dark", dark);
+    const button = document.getElementById("toggle-dark-button");
+    if (button) {
+      button.setAttribute("aria-pressed", dark ? "true" : "false");
+      button.title = dark ? "Switch to light mode" : "Switch to dark mode";
+    }
+  };
+
+  globalThis.toggleBrainedTheme = () => {
+    const theme = document.body.classList.contains("dark") ? "light" : "dark";
+    applyTheme(theme);
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch (e) {
+      // stockage refusé (navigation privée) : le choix ne survivra pas, l'écran
+      // reste juste
+    }
+    return theme;
+  };
+
+  const savedTheme = (() => {
+    try {
+      return localStorage.getItem(THEME_KEY);
+    } catch (e) {
+      return null;
+    }
+  })();
+  // Sans choix enregistré, on suit le système : c'est le seul défaut qui ne
+  // surprend personne dans les deux cas.
+  const systemDark =
+    window.matchMedia &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches;
+  applyTheme(savedTheme || (systemDark ? "dark" : "light"));
+
+  // Gradio peut réexécuter ce fichier (reconnexion, re-rendu) : sans ce verrou,
+  // le même clic serait traité deux fois et le thème reviendrait au départ.
+  if (!globalThis.brainedThemeMounted) {
+    globalThis.brainedThemeMounted = true;
+    document.addEventListener(
+      "click",
+      (event) => {
+        const target = event.target;
+        if (
+          !target ||
+          typeof target.closest != "function" ||
+          !target.closest("#toggle-dark-button")
+        ) {
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        globalThis.toggleBrainedTheme();
+      },
+      true
+    );
+  }
 }

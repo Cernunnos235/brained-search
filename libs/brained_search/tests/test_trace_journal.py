@@ -175,3 +175,99 @@ def test_a_corrupted_line_is_ignored(tmp_path):
 
     records = TraceJournal(path).records()
     assert records == [{"profile": "balanced"}]
+
+
+def test_build_record_records_only_safe_memory_metrics(tmp_path):
+    """La mémoire n'entre au journal que par compteurs : jamais d'URL ni de texte."""
+    from brained_search.trace_journal import build_record
+
+    class _Result:
+        search_id = "abc"
+        request = {}
+        trace = type("_Trace", (), {})()
+        trace.memory = {
+            "enabled": True,
+            "recall_ms": 42.0,
+            "hits": 3,
+            "urls_from_memory": [
+                "https://web.example/souvenir-a",
+                "https://web.example/souvenir-b",
+            ],
+            "impasses_skipped": 1,
+            "wrote": {
+                "enabled": True,
+                "submitted": True,
+                "entries": 2,
+                "urls_ok": 2,
+                "urls_failed": 0,
+                "origin": "https://web.example/origin-secrete",
+            },
+        }
+
+    record = build_record(_Result(), profile="balanced")
+
+    memory = record["memory"]
+    assert memory["enabled"] is True
+    assert memory["recall_ms"] == 42.0
+    assert memory["hits"] == 3
+    # la liste d'URL devient un compteur, et le texte d'origine disparaît
+    assert memory["urls_from_memory"] == 2
+    assert memory["impasses_skipped"] == 1
+    assert memory["wrote"] == {
+        "enabled": True,
+        "submitted": True,
+        "entries": 2,
+        "urls_ok": 2,
+        "urls_failed": 0,
+    }
+    serialized = json.dumps(record)
+    assert "web.example/souvenir" not in serialized
+    assert "origin-secrete" not in serialized
+
+
+def test_summary_aggregates_memory_with_legacy_records(tmp_path):
+    """Le résumé agglomère la mémoire et ignore les anciennes lignes sans champ."""
+    path = tmp_path / "traces.jsonl"
+    journal = TraceJournal(path)
+    journal.append(
+        {
+            "search_id": "a",
+            "profile": "balanced",
+            "memory": {"enabled": True, "recall_ms": 10.0, "urls_from_memory": 2},
+        }
+    )
+    journal.append(
+        {
+            "search_id": "b",
+            "profile": "balanced",
+            "memory": {"enabled": True, "recall_ms": 20.0, "urls_from_memory": 1},
+        }
+    )
+    journal.append(
+        {
+            "search_id": "c",
+            "profile": "balanced",
+            "memory": {"enabled": True, "recall_ms": 30.0, "urls_from_memory": 0},
+        }
+    )
+    # ligne « héritée » sans champ memory : ignorée, pas comptée comme zéro
+    journal.append({"search_id": "d", "profile": "balanced"})
+
+    summary = journal.summary()
+
+    assert summary["memory"]["with_memory"] == 3
+    assert summary["memory"]["recall_ms_median"] == 20.0
+    assert summary["memory"]["urls_from_memory_total"] == 3
+
+
+def test_summary_without_any_memory_records(tmp_path):
+    """Pas de données mémoire : médiane à None, jamais un zéro fabriqué."""
+    path = tmp_path / "traces.jsonl"
+    journal = TraceJournal(path)
+    journal.append({"search_id": "legacy", "profile": "balanced"})
+
+    summary = journal.summary()
+
+    assert summary["memory"]["with_memory"] == 0
+    assert summary["memory"]["recall_ms_median"] is None
+    assert summary["memory"]["urls_from_memory_total"] == 0

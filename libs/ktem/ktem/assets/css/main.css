@@ -1,3 +1,5 @@
+@import url("https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap");
+
 :root {
   --main-area-height: calc(100vh - 110px);
 }
@@ -137,7 +139,9 @@ td {
 }
 
 mark {
-  background-color: #10b981;
+  /* accent du thème, pas un vert en dur : le surlignage suit clair/sombre */
+  background-color: var(--color-accent-soft);
+  color: var(--body-text-color);
 }
 
 /* clpse */
@@ -346,7 +350,7 @@ pdfjs-viewer-element {
   /* 1 */
   height: 1em;
   width: 2em;
-  background: #8f8f8f;
+  background: var(--border-color-primary);
   border-radius: 1em;
   position: relative;
   top: 2px;
@@ -368,11 +372,11 @@ pdfjs-viewer-element {
   -webkit-transform: translate3d(100%, 0, 0);
   -moz-transform: translate3d(100%, 0, 0);
   transform: translate3d(100%, 0, 0);
-  background: #12df9a;
+  background: var(--background-fill-primary);
 }
 
 .switch:has(> input:checked) {
-  background: #0c895f;
+  background: var(--color-accent);
 }
 
 /* Bot animation */
@@ -396,7 +400,7 @@ details.evidence {
 }
 
 .message a.citation {
-  color: #10b981;
+  color: var(--link-text-color);
   text-decoration: none;
 }
 
@@ -436,7 +440,7 @@ tbody:not(.row_odd) {
 svg.markmap {
   width: 100%;
   height: 100%;
-  font-family: Quicksand, sans-serif;
+  font-family: var(--font);
   font-size: 15px;
 }
 
@@ -470,5 +474,494 @@ div.markmap {
   align-self: center;
   font-size: 18px;
   line-height: 46px;
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
+}
+
+/* Couleurs des deux boutons : sobres, sans rouge ni accent vif. ▶ prend l'encre
+   du texte (surface pleine, glyphe inversé) ; ⏹ reste un contour, pour que
+   « arrêter » ne soit pas plus voyant que « lancer ». Les deux passent par les
+   variables du thème, donc le contraste tient dans les deux modes. */
+#chat-start-btn {
+  background: var(--body-text-color) !important;
+  border: 1px solid var(--body-text-color) !important;
+  color: var(--body-background-fill) !important;
+}
+
+#chat-start-btn:hover {
+  background: var(--body-text-color-subdued) !important;
+  border-color: var(--body-text-color-subdued) !important;
+}
+
+#chat-stop-btn {
+  background: transparent !important;
+  border: 1px solid var(--border-color-primary) !important;
+  color: var(--body-text-color-subdued) !important;
+}
+
+#chat-stop-btn:hover {
+  background: var(--background-fill-secondary) !important;
+  border-color: var(--body-text-color-subdued) !important;
+  color: var(--body-text-color) !important;
+}
+
+/* ---------------------------------------------------------------------------
+   Rendu sobre et géométrique : des repères nets, pas de néon.
+
+   Aucune couleur littérale n'entre ici. Le basculement clair/sombre se fait par
+   la classe `dark` du `body` (main.js) : une valeur en dur casserait l'un des
+   deux modes. Les accents viennent donc du thème (`assets/theme.py`).
+--------------------------------------------------------------------------- */
+body {
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+/* libellés de blocs et de sous-onglets : gras et espacés, pour structurer
+   l'écran sans agrandir la police (la densité des réglages doit rester) */
+.block-label,
+.block-label span,
+.tab-nav button {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* focus clavier : le thème pose une bordure de focus de la couleur du fond des
+   champs, donc invisible ; un liseré d'accent le rend perceptible partout */
+.gradio-container input:focus-visible,
+.gradio-container textarea:focus-visible,
+.gradio-container select:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+/* tableaux (résultats de recherche, listes de réglages) : en-têtes du même
+   poids que les libellés de blocs */
+.gradio-container table thead th {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* ---------------------------------------------------------------------------
+   Boutons, onglets et surfaces : géométrie nette, contraste tenu.
+
+   Même règle que le bloc précédent — uniquement des variables du thème, donc un
+   seul jeu de règles pour le clair et le sombre. Les `elem_id` (boutons de chat,
+   barre d'en-tête, « Save & Close ») gardent leurs règles dédiées plus haut :
+   rien ici ne les cible.
+--------------------------------------------------------------------------- */
+.gradio-container button {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  transition: background-color 0.15s ease, border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+/* l'onglet actif est souligné d'un filet d'accent au lieu d'être encadré : la
+   ligne de base des libellés reste alignée, l'œil suit un seul repère */
+.tab-nav button.selected {
+  box-shadow: inset 0 -2px 0 var(--color-accent);
+}
+
+/* traces, JSON et extraits techniques : la monospace du thème, partout */
+pre,
+code,
+kbd,
+samp {
+  font-family: var(--font-mono);
+}
+
+/* accordéons (sources, réglages repliés) : titre net, même poids que les
+   libellés de blocs */
+details > summary {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+/* tableaux : en-tête sur le fond secondaire et filet bas, pour séparer
+   l'en-tête des données dans les deux modes */
+.gradio-container table thead th {
+  background: var(--background-fill-secondary);
+  border-bottom: 1px solid var(--border-color-primary);
+}
+
+/* barres de défilement : angle vif, comme le reste des surfaces */
+::-webkit-scrollbar-thumb {
+  border-radius: var(--radius-sm);
+}
+
+/* ---------------------------------------------------------------------------
+   Brained — "scientific research console" skin (GUI redesign).
+
+   Palette variables switch with the `dark` class on <body> (main.js theme
+   toggle), so both light and dark modes keep working; no rule below forces a
+   hardcoded color outside :root / body.dark. The cyan accent is reserved for
+   active elements, citations, focus rings and the primary action. Primary
+   buttons are flat (no green-blue gradient). Selectors target our own
+   elem_id / elem_classes wherever possible; Gradio 4.39 classes (.tab-nav,
+   .message-row, .block) are used only where they already were.
+--------------------------------------------------------------------------- */
+:root {
+  --brained-bg: #f6f8fb;
+  --brained-panel: #ffffff;
+  --brained-panel-hover: #eef2f7;
+  --brained-border: #c7d3e0;
+  --brained-text: #16202e;
+  --brained-muted: #64788c;
+  --brained-accent: #1ba6bd;
+  --brained-on-accent: #ffffff;
+  --brained-accent-soft: rgba(27, 166, 189, 0.1);
+  --brained-accent-ring: rgba(27, 166, 189, 0.16);
+  --brained-success: #10b981;
+  --brained-error: #ef4444;
+  --brained-font-display: "Space Grotesk", "Inter", ui-sans-serif, system-ui,
+    sans-serif;
+}
+
+body.dark {
+  --brained-bg: #070b12;
+  --brained-panel: #0d1420;
+  --brained-panel-hover: #111c2b;
+  --brained-border: #1d2a3b;
+  --brained-text: #e6edf5;
+  --brained-muted: #8fa3b8;
+  --brained-accent: #49d6e8;
+  --brained-on-accent: #061015;
+  --brained-accent-soft: rgba(73, 214, 232, 0.08);
+  --brained-accent-ring: rgba(73, 214, 232, 0.1);
+  --brained-success: #35d399;
+  --brained-error: #f87171;
+  /* faint top glow, the only decorative effect */
+  background-image: radial-gradient(
+    circle at 50% -20%,
+    #102637 0%,
+    transparent 38%
+  );
+}
+
+body {
+  background-color: var(--brained-bg);
+  color: var(--brained-text);
+}
+
+/* wordmark + large headings */
+h1,
+h2 {
+  font-family: var(--brained-font-display);
+}
+
+/* --- compact top bar: brand left, nav center, status/theme right ----------- */
+.header-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex !important;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 16px !important;
+  padding: 8px 16px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-wrap: nowrap;
+  border: none;
+  border-bottom: 1px solid var(--brained-border) !important;
+  border-radius: 0 !important;
+}
+
+body.dark .header-bar {
+  background: rgba(7, 11, 18, 0.9) !important;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+body:not(.dark) .header-bar {
+  background: rgba(246, 248, 251, 0.9) !important;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+/* brand injected by main.js as first child of the tab nav */
+.header-bar .brand {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+  margin-right: 28px;
+  user-select: none;
+  flex: 0 0 auto;
+}
+
+.header-bar .brand .brand-name {
+  font-family: var(--brained-font-display);
+  font-weight: 700;
+  font-size: 17px;
+  letter-spacing: 0.14em;
+  color: var(--brained-text);
+}
+
+.header-bar .brand .brand-sub {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.24em;
+  color: var(--brained-muted);
+}
+
+.header-bar button {
+  border: none !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+  color: var(--brained-muted) !important;
+  padding: 6px 12px;
+  transition: background 150ms ease, color 150ms ease;
+}
+
+.header-bar button:hover {
+  background: var(--brained-panel-hover) !important;
+  color: var(--brained-text) !important;
+}
+
+/* active tab: slightly lighter background + thin cyan indicator */
+.header-bar button.selected {
+  background: var(--brained-panel-hover) !important;
+  color: var(--brained-accent) !important;
+  box-shadow: inset 0 -2px 0 var(--brained-accent);
+  font-weight: 650;
+}
+
+/* right side of the bar: system status + theme toggle (moved here by main.js) */
+.header-bar .header-version {
+  margin: 0 10px 0 auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--brained-muted);
+  white-space: nowrap;
+}
+
+.header-bar #toggle-dark-button {
+  position: static !important;
+  margin: 0 0 0 4px;
+  flex: 0 0 auto;
+}
+
+/* --- surfaces: panels with a hairline border ------------------------------ */
+.gradio-container .block,
+.gradio-container .form {
+  background: var(--brained-panel);
+  border: 1px solid var(--brained-border) !important;
+  border-radius: 10px;
+}
+
+.gradio-container .block:hover {
+  border-color: var(--brained-muted);
+}
+
+/* --- inputs: rounded, accent focus ring ----------------------------------- */
+.gradio-container textarea,
+.gradio-container input[type="text"],
+.gradio-container select {
+  border: 1px solid var(--brained-border) !important;
+  border-radius: 10px !important;
+  background: var(--brained-panel) !important;
+  color: var(--brained-text) !important;
+}
+
+.gradio-container textarea:focus,
+.gradio-container input[type="text"]:focus,
+.gradio-container select:focus {
+  border-color: var(--brained-accent) !important;
+  box-shadow: 0 0 0 3px var(--brained-accent-ring) !important;
+}
+
+/* --- flat cyan primary button (no gradient) -------------------------------- */
+button.primary,
+.gradio-button.primary {
+  background: var(--brained-accent) !important;
+  color: var(--brained-on-accent) !important;
+  border: none !important;
+  border-radius: 9px !important;
+  font-weight: 650 !important;
+}
+
+button.primary:hover,
+.gradio-button.primary:hover {
+  filter: brightness(1.08);
+}
+
+/* --- search page: hero, big input, source chips, results grid -------------- */
+#search-hero {
+  margin-bottom: 4px;
+}
+
+#search-hero h1 {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin: 0 0 4px;
+}
+
+#search-hero p {
+  color: var(--brained-muted);
+  font-size: 15px;
+  margin: 0;
+}
+
+/* the query box: 60-64px tall, prominent */
+#search-brief textarea {
+  min-height: 64px;
+  font-size: 15px;
+}
+
+/* "Documents + Web" as a discrete segmented control */
+#search-sources {
+  border: none !important;
+  background: transparent !important;
+}
+
+#search-sources .wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  background: transparent;
+  border: none;
+}
+
+#search-sources .wrap label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--brained-border);
+  border-radius: 999px;
+  padding: 3px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--brained-muted);
+  background: var(--brained-panel);
+  cursor: pointer;
+  transition: border-color 150ms ease, color 150ms ease,
+    background 150ms ease;
+}
+
+#search-sources .wrap label:hover {
+  border-color: var(--brained-muted);
+  color: var(--brained-text);
+}
+
+#search-sources .wrap label:has(input:checked) {
+  border-color: var(--brained-accent);
+  color: var(--brained-accent);
+  background: var(--brained-accent-soft);
+}
+
+/* results: wide center column for the answer, ~380px right column of proofs */
+.search-results-row {
+  align-items: flex-start;
+}
+
+#search-answer-col {
+  min-width: 0;
+}
+
+#search-evidence-panel {
+  flex: 0 0 380px !important;
+  max-width: 380px;
+  min-width: 0;
+  border-left: 1px solid var(--brained-border);
+  padding-left: 16px;
+}
+
+@media (max-width: 1100px) {
+  #search-evidence-panel {
+    flex: 1 1 100% !important;
+    max-width: none;
+    border-left: none;
+    padding-left: 0;
+  }
+}
+
+/* --- chat layout: 260px conversations, ~850px reading, retractable right --- */
+#conv-settings-panel {
+  flex: 0 0 260px !important;
+  max-width: 260px;
+  min-width: 0;
+}
+
+#chat-area {
+  max-width: 880px;
+  width: 100%;
+  margin: 0 auto;
+  min-width: 0;
+}
+
+#chat-info-panel {
+  flex: 0 0 340px !important;
+  max-width: 340px;
+  min-width: 0;
+}
+
+/* input cartouche: one rounded card holding the textarea + send/stop buttons */
+#chat-input-row {
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--brained-border);
+  border-radius: 12px;
+  background: var(--brained-panel);
+  padding: 6px 8px;
+}
+
+#chat-input-row:focus-within {
+  border-color: var(--brained-accent);
+  box-shadow: 0 0 0 3px var(--brained-accent-ring);
+}
+
+#chat-input-row #chat-input,
+#chat-input-row #chat-input textarea {
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+/* messages: user right-aligned but no big blue bubble; assistant full width */
+#main-chat-bot .message.user {
+  background: var(--brained-panel-hover);
+  border: 1px solid var(--brained-border);
+  color: var(--brained-text);
+  border-radius: 12px;
+  max-width: 82%;
+}
+
+#main-chat-bot .message.bot {
+  background: transparent;
+  border: none;
+  max-width: 100%;
+}
+
+/* citations: cyan, monospace, clearly visible */
+.message a.citation {
+  color: var(--brained-accent) !important;
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  text-decoration: none;
+}
+
+/* metadata / technical states in monospace */
+.stat,
+.block-label span,
+.tab-nav button {
+  letter-spacing: 0.02em;
+}
+
+/* respect reduced-motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

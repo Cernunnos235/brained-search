@@ -10,7 +10,10 @@ l'application, avec quatre limites vérifiables :
 - **réseau coupé** : les connexions sortantes et la résolution de noms sont
   refusées, sauf si le manifeste du plugin déclare ``network: true`` (les
   gabarits ``fetch`` et les plugins créés depuis une URL le déclarent : ils
-  lisent des pages par ``services.fetch_url``) ;
+  lisent des pages par ``services.fetch_url``), ou si l'appelant demande une
+  autorisation **ponctuelle** (``allow_network``, accord humain à usage
+  unique : le réseau est alors ouvert **pour ce test seulement**, sans
+  toucher au ``manifest.json``) ;
 - **aucun processus enfant** : ``os.system``, ``os.popen``, ``os.exec*`` et
   ``subprocess.Popen`` sont refusés ;
 - **délai réel** : le processus est tué au-delà du délai ; l'attente
@@ -141,6 +144,7 @@ def run_isolated(
     languages: Optional[Iterable[str]] = None,
     timeout_s: float | None = 5.0,
     include_disabled: bool = True,
+    allow_network: bool = False,
 ) -> dict[str, Any]:
     """Exécute un plugin une fois dans un sous-processus isolé.
 
@@ -153,12 +157,25 @@ def run_isolated(
     ``timeout_s`` est le délai **du plugin** ; le processus est tué
     :data:`KILL_MARGIN_S` secondes après. Un plugin qui bloque en C ou ignore
     son délai est donc réellement arrêté.
+
+    ``allow_network`` autorise le réseau **pour ce test seulement** (accord
+    humain à usage unique) quand le manifeste ne le déclare pas : la permission
+    réseau effective vaut ``_manifest_declares_network(...) or allow_network``.
+    Le ``manifest.json`` n'est jamais modifié, la création de sous-processus
+    reste interdite et l'environnement reste vidé — ``allow_network`` n'ouvre
+    que les connexions sortantes du processus enfant.
     """
     from .plugin_policy import clamp_timeout
 
     started = time.monotonic()
     limit = clamp_timeout(timeout_s, 5.0, 60.0)
-    network = _manifest_declares_network(root, name)
+    declared = _manifest_declares_network(root, name)
+    network = bool(declared or allow_network)
+    granted = bool(allow_network) and not declared
+    # La raison effective, rendue telle quelle dans le bloc ``sandbox`` :
+    # ``declared`` (manifeste), ``granted`` (autorisation ponctuelle humaine)
+    # ou ``blocked``. Les deux valeurs historiques sont préservées.
+    network_reason = "declared" if declared else ("granted" if granted else "blocked")
     request = {
         "name": str(name or ""),
         "root": str(root) if root is not None else None,
@@ -191,11 +208,11 @@ def run_isolated(
     except OSError as exc:
         return _error_report(
             name,
-            f"bac à sable indisponible : {type(exc).__name__}: {exc}",
+            f"sandbox unavailable: {type(exc).__name__}: {exc}",
             duration_ms=round((time.monotonic() - started) * 1000.0, 1),
             sandbox={
                 "isolated": False,
-                "network": "declared" if network else "blocked",
+                "network": network_reason,
                 "killed": False,
                 "exit_code": None,
             },
@@ -213,7 +230,7 @@ def run_isolated(
     elapsed = round((time.monotonic() - started) * 1000.0, 1)
     sandbox = {
         "isolated": True,
-        "network": "declared" if network else "blocked",
+        "network": network_reason,
         "environment": "epure",
         "killed": killed,
         "exit_code": process.returncode,
@@ -222,7 +239,7 @@ def run_isolated(
     if killed:
         return _error_report(
             name,
-            f"délai dépassé ({limit:g} s) : le processus du plugin a été tué",
+            f"timeout exceeded ({limit:g} s): the plugin process was killed",
             duration_ms=elapsed,
             sandbox=sandbox,
         )
@@ -233,7 +250,7 @@ def run_isolated(
         detail = " ".join(str(stderr or "").split())[:MAX_STDERR_CHARS]
         return _error_report(
             name,
-            f"rapport du bac à sable illisible (code {process.returncode})"
+            f"sandbox report unreadable (code {process.returncode})"
             + (f" : {detail}" if detail else ""),
             duration_ms=elapsed,
             sandbox=sandbox,
@@ -241,7 +258,7 @@ def run_isolated(
     if not isinstance(report, dict):
         return _error_report(
             name,
-            "rapport du bac à sable invalide (objet JSON attendu)",
+            "invalid sandbox report (JSON object expected)",
             duration_ms=elapsed,
             sandbox=sandbox,
         )
@@ -282,15 +299,14 @@ def seal(network: bool = False) -> dict[str, Any]:
     blocked: list[str] = []
     if not network:
         message = (
-            "réseau coupé : le manifeste du plugin ne déclare pas "
-            "`network: true` (test isolé)"
+            "network cut off: the plugin manifest does not declare `network: true` (isolated test)"
         )
         socket.socket.connect = _refuse(message)  # type: ignore[method-assign]
         socket.socket.connect_ex = _refuse(message)  # type: ignore[method-assign]
         socket.create_connection = _refuse(message)  # type: ignore[assignment]
         socket.getaddrinfo = _refuse(message)  # type: ignore[assignment]
         blocked.append("network")
-    process_message = "exécution de processus interdite pendant un test de plugin"
+    process_message = "process execution forbidden during a plugin test"
     os.system = _refuse(process_message)  # type: ignore[assignment]
     os.popen = _refuse(process_message)  # type: ignore[assignment]
     for attr in ("execv", "execve", "execvp", "execvpe", "spawnv", "spawnve"):

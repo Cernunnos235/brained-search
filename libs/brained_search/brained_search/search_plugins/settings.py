@@ -151,11 +151,11 @@ def load_settings(app_data_dir: str | Path | None = None) -> dict[str, Any]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception as exc:
         settings["errors"].append(
-            f"{SETTINGS_FILE_NAME} illisible ({type(exc).__name__})"
+            f"{SETTINGS_FILE_NAME} unreadable ({type(exc).__name__})"
         )
         return settings
     if not isinstance(data, dict):
-        settings["errors"].append(f"{SETTINGS_FILE_NAME} : objet JSON attendu")
+        settings["errors"].append(f"{SETTINGS_FILE_NAME} : JSON object expected")
         return settings
     if "plugins" in data:
         raw = data.get("plugins")
@@ -165,7 +165,7 @@ def load_settings(app_data_dir: str | Path | None = None) -> dict[str, Any]:
             candidates = parse_plugin_specs([str(item) for item in raw])
         else:
             settings["errors"].append(
-                f"{SETTINGS_FILE_NAME} : « plugins » doit être une liste"
+                f"{SETTINGS_FILE_NAME} : “plugins” must be a list"
             )
             candidates = []
         valid, errors = validate_plugin_specs(candidates)
@@ -175,7 +175,7 @@ def load_settings(app_data_dir: str | Path | None = None) -> dict[str, Any]:
     if directory not in (None, ""):
         text = str(directory).strip()
         if "\x00" in text:
-            settings["errors"].append(f"{SETTINGS_FILE_NAME} : « directory » invalide")
+            settings["errors"].append(f"{SETTINGS_FILE_NAME} : invalid “directory”")
         else:
             settings["directory"] = text
     return settings
@@ -240,21 +240,21 @@ def set_environment_value(name: str, value: str) -> None:
     l'allowlist ou la racine) : la décision doit prendre effet immédiatement,
     même si une variable de déploiement était présente — elle est alors
     remplacée, et :func:`environment_source` déclarera la valeur « fichier »
-    puisque le fichier et l'environnement disent la même chose.
+    puisque le fichier et l'environment disent la même chose.
     """
     os.environ[name] = str(value)
     _APPLIED_ENV[name] = str(value)
 
 
 def environment_source(name: str) -> str:
-    """Source de la valeur effective : ``fichier``, ``environnement``, ``absent``."""
+    """Source de la valeur effective : ``fichier``, ``environment``, ``absent``."""
     if not _env_present(name):
         return "absent"
     if name not in os.environ and _legacy_name(name) in os.environ:
-        return "environnement"
+        return "environment"
     if _APPLIED_ENV.get(name) == os.environ.get(name):
-        return "fichier"
-    return "environnement"
+        return "file"
+    return "environment"
 
 
 def apply_settings_to_environment(

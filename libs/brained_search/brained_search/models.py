@@ -199,6 +199,14 @@ class SearchOptions(BaseModel):
         "l'environnement). Gratuite, 1 000 recherches par jour ; créée sur "
         "https://www.anysearch.com/console/api-keys",
     )
+    parallel_enabled: Optional[bool] = Field(
+        None,
+        description="Interroge Parallel, l'index Web sans clé ni quota (MCP "
+        "public `web_search`), en un appel par recherche : avec synthèse ses "
+        "extraits sont des passages de sum_LLM (hors sel_LLM et hors scraping), "
+        "sans synthèse ils sortent dans `parallel_results`. None = réglage de "
+        "l'environnement, BRAINED_PARALLEL_ENABLED.",
+    )
     anysearch_tag: Optional[str] = Field(
         None,
         description="Domaine AnySearch imposé pour cette recherche, sous la "
@@ -434,6 +442,16 @@ class SearchOptions(BaseModel):
             "chaque appel (0 : valeur du modèle)"
         ),
     )
+    llm2_temperature: Optional[float] = Field(
+        None,
+        ge=0,
+        le=2,
+        description=(
+            "Température de l'appel de **présélection** de sel_LLM seulement, "
+            "envoyée telles quelles au fournisseur ; None : aucun réglage "
+            "envoyé, 0 : réponse déterministe"
+        ),
+    )
     use_cache: bool = Field(
         True, description="Réutilise les caches de recherche et de pages"
     )
@@ -646,8 +664,15 @@ class Passage(BaseModel):
     page_label: Optional[str] = None
     score: float = 0.0
     rerank_score: float = 0.0
-    verified: bool = Field(
-        False, description="au moins une affirmation vérifiée s'appuie sur ce passage"
+    verified: Optional[bool] = Field(
+        None,
+        description=(
+            "``true`` : au moins une affirmation **vérifiée** s'appuie sur ce "
+            "passage ; ``false`` : le contrôle a eu lieu et n'a retenu aucune "
+            "affirmation vérifiée pour lui ; ``null`` : aucun contrôle n'a été "
+            "demandé (recherche sans synthèse — ``fast_search``, "
+            "``research_raw``), donc rien n'est affirmé sur ce passage"
+        ),
     )
     metadata: dict = Field(default_factory=dict)
 
@@ -679,7 +704,24 @@ class Trace(BaseModel):
         default_factory=list,
         description="URL de réserve scrapées pour remplacer des pages en échec",
     )
-    urls_rejected: list[dict] = Field(default_factory=list)
+    urls_rejected: list[dict] = Field(
+        default_factory=list,
+        description=(
+            "URL écartées par la présélection, une entrée par URL "
+            "(``{'url': …, 'reason': …}``) ; :func:`rejection_reasons` les "
+            "regroupe par raison"
+        ),
+    )
+    selection: dict = Field(
+        default_factory=dict,
+        description=(
+            "route de la présélection — ``route`` : ``llm`` (sel_LLM a rempli "
+            "le quota), ``llm+rules`` (complétée par les règles) ou ``rules`` "
+            "(aucun modèle interrogé) ; ``used_fallback`` ; ``timeout_s`` : "
+            "délai effectivement accordé à sel_LLM. Vide = présélection non "
+            "exécutée (RAG seul, second tour)"
+        ),
+    )
     pages_failed: list[dict] = Field(default_factory=list)
     engines_failed: list[dict] = Field(
         default_factory=list,
@@ -694,6 +736,33 @@ class Trace(BaseModel):
     stages: dict = Field(
         default_factory=dict, description="durée par étape en secondes"
     )
+    memory: dict = Field(
+        default_factory=dict,
+        description=(
+            "ce que la mémoire de recherche a apporté et coûté : rappel "
+            "(``hits``, ``recall_ms``), court-circuit de scraping "
+            "(``urls_from_memory``), impasses évitées (``impasses_skipped``) "
+            "et écriture après réponse (``wrote``). Vide = mémoire désactivée "
+            "ou silencieuse (fail-open)"
+        ),
+    )
+
+
+def rejection_reasons(rejected: list[dict]) -> dict[str, int]:
+    """Histogramme des raisons de rejet d'une présélection (raison → nombre).
+
+    ``Trace.urls_rejected`` garde une entrée **par URL** : lisible à l'écran
+    pour trois rejets, illisible quand dix-huit URL tombent sur le même quota
+    de domaine. Le regroupement par raison est ce qu'on lit réellement — dans
+    la trace, dans le journal et dans l'onglet — et c'est lui qui dit *pourquoi*
+    une recherche a retenu deux pages sur dix-neuf.
+    """
+    counts: dict[str, int] = {}
+    for item in rejected or []:
+        reason = " ".join(str((item or {}).get("reason") or "").split())
+        key = reason or "sans raison"
+        counts[key] = counts.get(key, 0) + 1
+    return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
 
 
 class SearchResult(BaseModel):
@@ -719,6 +788,17 @@ class SearchResult(BaseModel):
             "**sans citation vérifiée**. ``answer`` et ``claims`` ne les "
             "incorporent jamais ; c'est à l'appelant de les présenter comme "
             "telles"
+        ),
+    )
+    parallel_results: dict = Field(
+        default_factory=dict,
+        description=(
+            "extraits du fournisseur Parallel pour une recherche **sans "
+            "synthèse** (profil ``fast``, sortie « extraits ») : "
+            "``{title, summary, items}``, rendus **à côté** de la réponse, "
+            "jamais mêlés aux passages ni filtrés par le plafond. Vide dès "
+            "qu'une synthèse suit : les extraits sont alors des passages "
+            "``web`` versés au corpus de sum_LLM (4.md §4.43)"
         ),
     )
     trace: Trace = Field(default_factory=Trace)

@@ -448,7 +448,7 @@ class _IntegrationFixture(_PluginFixture, unittest.IsolatedAsyncioTestCase):
             if error.stage == "plugin:demo_timeout"
         ]
         self.assertTrue(errors)
-        self.assertIn("délai", errors[0].error)
+        self.assertIn("timeout exceeded", errors[0].error)
         self.assertTrue(result.search_id)
 
     async def test_llm2_plugin_hits_reach_the_scraper(self):

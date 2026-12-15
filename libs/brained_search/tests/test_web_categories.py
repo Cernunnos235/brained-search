@@ -44,9 +44,21 @@ class CategoryContractTests(unittest.TestCase):
             {
                 "general": ("brave", "duckduckgo", "google", "startpage"),
                 "news": ("brave.news", "duckduckgo news", "google news", "gdelt"),
-                "it": ("github", "stackoverflow", "dblp", "wikipedia"),
+                "it": (
+                    "github",
+                    "github_code",
+                    "stackoverflow",
+                    "dblp",
+                    "wikipedia",
+                ),
                 "legal": ("openalex", "crossref", "hal", "google scholar", "wikipedia"),
-                "cybersecurity": ("github", "stackoverflow", "arxiv", "openalex"),
+                "cybersecurity": (
+                    "github",
+                    "github_code",
+                    "stackoverflow",
+                    "arxiv",
+                    "openalex",
+                ),
                 "medical": ("europepmc", "pubmed"),
                 "academic": (
                     "openalex",
@@ -62,6 +74,7 @@ class CategoryContractTests(unittest.TestCase):
                 "coding": (
                     "stackoverflow",
                     "github",
+                    "github_code",
                     "hackernews",
                     "arxiv",
                     "dblp",
@@ -153,9 +166,12 @@ class CategoryContractTests(unittest.TestCase):
             extra = [name for name in API_ENGINES if name in sources]
             first = [item["provider"] for item in registry.dispatch(query, 0)]
             second = [item["provider"] for item in registry.dispatch(query, 1)]
+            # la recherche de code (10 requêtes par minute) ne sert que le
+            # premier ensemble
+            later = [name for name in extra if name != "github_code"]
             # AnySearch (quota gratuit illimité) sert **tous** les ensembles
             self.assertEqual(first, ["searxng", "decodo", "anysearch"] + extra)
-            self.assertEqual(second, ["searxng", "langsearch", "anysearch"] + extra)
+            self.assertEqual(second, ["searxng", "langsearch", "anysearch"] + later)
 
     def test_ui_engine_aliases_become_canonical_searxng_names(self):
         self.assertEqual(

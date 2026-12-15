@@ -96,8 +96,10 @@ services:
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       OPENROUTER_API_BASE: ${OPENROUTER_API_BASE:-https://openrouter.ai/api/v1}
       # avec OPENROUTER_API_KEY, Nemotron (OpenRouter) devient embedding et
-      # reranker par défaut ; le seul LLM OpenRouter exposé est ernie-5.5-flash
-      OPENROUTER_FLASH_MODEL: ${OPENROUTER_FLASH_MODEL:-baidu/ernie-5.5-flash-preview:free}
+      # reranker par défaut ; le seul LLM OpenRouter exposé est le petit
+      # nemotron « omni » (le catalogue d'OpenRouter retire des modèles : voir
+      # OPENROUTER_FLASH_MODEL dans flowsettings.py)
+      OPENROUTER_FLASH_MODEL: ${OPENROUTER_FLASH_MODEL:-nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free}
       OPENROUTER_EMBEDDINGS_MODEL: ${OPENROUTER_EMBEDDINGS_MODEL:-nvidia/nemotron-3.5-embed-1b:free}
       OPENROUTER_RERANK_MODEL: ${OPENROUTER_RERANK_MODEL:-nvidia/nemotron-3.5-rerank-8b:free}
       GRADIO_SERVER_NAME: 0.0.0.0

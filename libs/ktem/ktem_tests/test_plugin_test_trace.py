@@ -144,7 +144,7 @@ def test_a_failed_test_is_recorded_as_failed(plugins_root):
     assert report["ok"] is False
     record = plugin_api.plugin_test_record("demo")
     assert record["ok"] is False
-    assert record["errors"], "l'erreur lisible est conservée pour l'interface"
+    assert record["errors"], "l'error lisible est conservée pour l'interface"
     assert plugin_api.plugin_test_state(plugins_root, "demo") == "failed"
 
 

@@ -190,6 +190,8 @@ METRICS: dict[str, str] = {
     "claims_verified_ratio": "higher",
     "llm1_input_tokens_est": "lower",
     "provider_calls": "lower",
+    "memory_recall_ms": "lower",
+    "urls_from_memory": "higher",
 }
 
 #: Écart minimal qui a un sens pour chaque métrique (au-delà : bruit).
@@ -201,6 +203,8 @@ MIN_DELTA: dict[str, float] = {
     "claims_verified_ratio": 0.05,
     "llm1_input_tokens_est": 1000.0,
     "provider_calls": 1.0,
+    "memory_recall_ms": 50.0,
+    "urls_from_memory": 1.0,
 }
 
 
@@ -349,6 +353,10 @@ def _metrics(record: dict[str, Any]) -> dict[str, Any]:
         int(entry.get("calls") or 0)
         for entry in (record.get("provider_calls") or {}).values()
     )
+    memory = record.get("memory") or {}
+    # mémoire absente (ancien journal) ou désactivée : des zéros, pour ne pas
+    # fausser la médiane ; ``recall_ms``/``urls_from_memory`` n'existent que
+    # quand la mémoire a tourné (``enabled`` posé par l'orchestrateur)
     return {
         "duration_s": float(record.get("duration_s") or 0.0),
         "pages_failed": float(counts.get("pages_failed") or 0),
@@ -364,6 +372,8 @@ def _metrics(record: dict[str, Any]) -> dict[str, Any]:
             for name, entry in (record.get("provider_calls") or {}).items()
         },
         "partial_errors": len(record.get("errors") or []),
+        "memory_recall_ms": float(memory.get("recall_ms") or 0.0),
+        "urls_from_memory": float(memory.get("urls_from_memory") or 0),
     }
 
 
@@ -376,6 +386,7 @@ def run(
     max_seconds: float = DEFAULT_MAX_SECONDS,
     max_provider_calls: int | None = DEFAULT_MAX_PROVIDER_CALLS,
     start_index: int = 0,
+    reverse_order: bool = False,
     clock: Callable[[], float] = time.monotonic,
     config_fingerprint: str = "",
 ) -> dict[str, Any]:
@@ -393,9 +404,16 @@ def run(
     le plafond est atteint. C'est le seul coût mesurable localement (des appels,
     pas des crédits) ; le plafond évite qu'un banc parti de travers consomme un
     quota sans que personne ne l'ait décidé.
+
+    ``reverse_order=True`` joue les **mêmes** cas sélectionnés, dans l'ordre
+    inverse (dernier cas d'abord) : utiles pour répartir l'usure des quotas
+    quand le banc est long. Le drapeau est consigné dans la sortie.
     """
     reps = max(1, int(repetitions))
-    total = len(cases) * reps
+    selected = list(cases)
+    if reverse_order:
+        selected.reverse()
+    total = len(selected) * reps
     ceiling = None if max_provider_calls is None else max(1, int(max_provider_calls))
     started = clock()
     results: list[dict[str, Any]] = []
@@ -412,7 +430,7 @@ def run(
             stopped_reason = "provider_calls"
             break
         case_index, repetition = divmod(index, reps)
-        case = cases[case_index]
+        case = selected[case_index]
         request = _request(case, profile)
         # compteurs de fournisseurs autour de **ce** cas : le coût (appels) est
         # attribuable au cas, pas au processus
@@ -461,6 +479,7 @@ def run(
         "cases": [case["id"] for case in cases],
         "profile": profile,
         "repetitions": reps,
+        "reverse_order": bool(reverse_order),
     }
 
 
@@ -570,6 +589,34 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
                 f"{len(cases_before)} contre {len(cases_after)}"
             ],
         }
+    comparison = _compare_cases(before, after, cases_before)
+    per_category = _compare_by_category(before, after, cases_before)
+    overall = comparison["verdict"]
+    gains = comparison["gains"]
+    regressions = comparison["regressions"]
+    return {
+        "comparable": True,
+        "cases": len(cases_before),
+        "verdict": overall,
+        "gains": gains,
+        "regressions": regressions,
+        "metrics": comparison["metrics"],
+        "per_category": per_category,
+        "hint": (
+            "« non concluant » est un résultat : relance avec plus de répétitions "
+            "avant de trancher."
+            if overall == "non concluant"
+            else "Vérifie les métriques non concluantes avant de généraliser."
+        ),
+    }
+
+
+def _compare_cases(
+    before: dict[str, Any],
+    after: dict[str, Any],
+    case_ids: list[str],
+) -> dict[str, Any]:
+    """Verdict des métriques sur un ensemble de cas (global ou par catégorie)."""
     metrics: dict[str, Any] = {}
     overall = "non concluant"
     regressions: list[str] = []
@@ -577,7 +624,7 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     for name, direction in METRICS.items():
         left = _per_case_metric(before, name)
         right = _per_case_metric(after, name)
-        shared = sorted(set(left) & set(right))
+        shared = sorted(set(case_ids) & set(left) & set(right))
         if not shared:
             metrics[name] = {"verdict": "non concluant", "reason": "aucune donnée"}
             continue
@@ -605,19 +652,52 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     elif gains:
         overall = "gain"
     return {
-        "comparable": True,
-        "cases": len(cases_before),
         "verdict": overall,
         "gains": gains,
         "regressions": regressions,
         "metrics": metrics,
-        "hint": (
-            "« non concluant » est un résultat : relance avec plus de répétitions "
-            "avant de trancher."
-            if overall == "non concluant"
-            else "Vérifie les métriques non concluantes avant de généraliser."
-        ),
     }
+
+
+def _compare_by_category(
+    before: dict[str, Any],
+    after: dict[str, Any],
+    case_ids: list[str],
+) -> dict[str, Any]:
+    """Verdict par catégorie : une catégorie à < 2 cas reste « non concluant »."""
+    # la catégorie de chaque cas (du banc « before » ; les deux portent les
+    # mêmes cas, la catégorie est donc la même des deux côtés)
+    by_case: dict[str, str] = {}
+    for row in before.get("results") or []:
+        if str(row.get("case")) in by_case:
+            continue
+        category = str(row.get("category") or "sans catégorie")
+        by_case[str(row.get("case"))] = category
+    categories: dict[str, list[str]] = {}
+    for case in case_ids:
+        categories.setdefault(by_case.get(case, "sans catégorie"), []).append(case)
+    out: dict[str, Any] = {}
+    for category in sorted(categories):
+        ids = categories[category]
+        if len(ids) < 2:
+            out[category] = {
+                "cases": len(ids),
+                "verdict": "non concluant",
+                "gains": [],
+                "regressions": [],
+                "metrics": {},
+                "reason": "moins de 2 cas",
+            }
+            continue
+        comparison = _compare_cases(before, after, ids)
+        out[category] = {
+            "cases": len(ids),
+            "metrics": comparison["metrics"],
+            "gains": comparison["gains"],
+            "regressions": comparison["regressions"],
+            "verdict": comparison["verdict"],
+        }
+    return out
 
 
 __all__ = [

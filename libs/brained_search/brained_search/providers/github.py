@@ -22,6 +22,21 @@ qualificatifs, et un dépôt poussé récemment est le signal utile.
 Le nom ``github`` est aussi celui du moteur SearXNG des catégories ``it``,
 ``cybersecurity`` et ``coding`` : l'API le **remplace**, et le moteur la relaie
 quand elle échoue.
+
+**Recherche de code** (``github_code``) : la seconde recherche de GitHub rend
+les **fichiers** des dépôts (``name``, ``path``, ``html_url``, ``repository``),
+là où celle des dépôts ne rend que le dépôt. Trois différences de contrat :
+
+- elle **exige un jeton** (``401 Requires authentication`` sans lui), donc son
+  fournisseur n'est construit que si ``GITHUB_TOKEN`` est configuré ;
+- elle est limitée à **10 requêtes par minute** : le routage ne l'interroge que
+  pour le **premier** ensemble de mots-clés (``categories.dispatch``) ;
+- l'en-tête ``application/vnd.github.text-match+json`` ajoute ``text_matches``,
+  dont le ``fragment`` devient l'extrait du résultat.
+
+Aucun moteur SearXNG ne porte le nom ``github_code`` : le fournisseur est servi
+seul, et un dépassement de quota (``403``) est une erreur **nommée**, rapportée
+par le chemin d'erreur partielle de l'orchestrateur.
 """
 
 from __future__ import annotations
@@ -38,6 +53,20 @@ DEFAULT_PER_PAGE = 10
 
 #: Version d'API demandée (GitHub refuse une version inconnue).
 API_VERSION = "2022-11-28"
+
+#: En-tête qui fait rendre ``text_matches`` (le fragment du passage trouvé).
+TEXT_MATCH_ACCEPT = "application/vnd.github.text-match+json"
+
+
+def code_url(base_url: str) -> str:
+    """URL de la recherche de **code** : le même ``/search`` que les dépôts.
+
+    ``GITHUB_URL`` désigne la recherche de dépôts
+    (``https://api.github.com/search/repositories``) ; seul le dernier segment
+    change, l'hôte et le jeton restent les mêmes.
+    """
+    base = str(base_url or DEFAULT_GITHUB_URL).rstrip("/")
+    return base.rsplit("/", 1)[0] + "/code"
 
 
 def parse_hits(payload: dict, query: str) -> list[SearchHit]:
@@ -71,6 +100,46 @@ def parse_hits(payload: dict, query: str) -> list[SearchHit]:
                 snippet=clip(" — ".join(facts)) or name,
                 engine="github",
                 published=published[:10] or None,
+                query=query,
+            )
+        )
+    return hits
+
+
+def parse_code_hits(payload: dict, query: str) -> list[SearchHit]:
+    """Fichiers d'une réponse ``/search/code`` (``items``), normalisés.
+
+    Le titre nomme ``<propriétaire>/<dépôt>: <chemin>`` et l'extrait le
+    ``fragment`` du premier ``text_matches`` ; sans lui, le chemin et le dépôt
+    suffisent à présélectionner le fichier. La date est absente : un résultat de
+    code n'en porte pas.
+    """
+    items = (payload or {}).get("items") or []
+    hits: list[SearchHit] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        url = normalize_url(str(item.get("html_url") or ""))
+        if not url or url in seen or not is_usable_url(url):
+            continue
+        seen.add(url)
+        path = str(item.get("path") or "").strip()
+        repository = item.get("repository") or {}
+        repo = str(repository.get("full_name") or repository.get("name") or "").strip()
+        fragment = ""
+        for match in item.get("text_matches") or []:
+            if isinstance(match, dict) and str(match.get("fragment") or "").strip():
+                fragment = str(match["fragment"])
+                break
+        title = f"{repo}: {path}" if repo else path
+        facts = f"{path} — {repo}" if path and repo else path
+        hits.append(
+            SearchHit(
+                title=title or url,
+                url=url,
+                snippet=clip(fragment) or facts or title,
+                engine="github_code",
                 query=query,
             )
         )
@@ -122,3 +191,43 @@ class GitHubProvider(ApiProvider):
 
     def parse_hits(self, payload, query: str) -> list[SearchHit]:
         return parse_hits(payload, query)
+
+
+class GitHubCodeProvider(GitHubProvider):
+    """Interroge la recherche de **code** de GitHub (fichiers des dépôts).
+
+    Même hôte, même jeton et mêmes en-têtes que :class:`GitHubProvider` ; seuls
+    changent l'URL (``/search/code``), l'en-tête ``Accept`` (qui fait rendre
+    ``text_matches``), les paramètres (pas de qualificatif de fraîcheur : la
+    recherche de code n'a pas de date de publication) et la réponse.
+    """
+
+    name = "github_code"
+    cache_prefix = "brained_github_code"
+
+    def __init__(self, base_url: str = "", token: str = "", **kwargs):
+        # ``base_url`` est celle des dépôts (``GITHUB_URL``) : le chemin de la
+        # recherche de code s'en déduit, aucun réglage de plus.
+        super().__init__(base_url=code_url(base_url), token=token, **kwargs)
+
+    def headers(self) -> dict:
+        headers = super().headers()
+        headers["Accept"] = TEXT_MATCH_ACCEPT
+        return headers
+
+    def build_params(
+        self,
+        query: str,
+        *,
+        max_results: int = DEFAULT_PER_PAGE,
+        freshness: Optional[str] = None,
+        language: Optional[str] = None,
+    ) -> dict:
+        """Paramètres de la recherche : les mots de l'ensemble, les fichiers."""
+        return {
+            "q": " ".join(str(query or "").split()),
+            "per_page": self.results_count(max_results),
+        }
+
+    def parse_hits(self, payload, query: str) -> list[SearchHit]:
+        return parse_code_hits(payload, query)

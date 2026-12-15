@@ -38,6 +38,7 @@ import os
 import shutil
 import tempfile
 import time
+from typing import Any
 
 import gradio as gr
 from brained_search import SearchRequest
@@ -56,6 +57,7 @@ from brained_search.models import (
     LLMFallback,
     SearchOptions,
     limit_languages,
+    rejection_reasons,
 )
 from brained_search.planner import ResearchPlan, plan_research
 from brained_search.providers.searxng import STANDARD_CATEGORIES
@@ -68,6 +70,7 @@ from ktem.brained_search_bridge import (
     save_profile_settings,
 )
 from ktem.llms.manager import llms
+from ktem.pages.search_api_settings import SEARCH_API_KEY_NAMES
 from ktem.saves import (
     MASK,
     SaveError,
@@ -89,7 +92,7 @@ from ktem.sel_llm_presets import (
     settings_of,
 )
 from ktem.utils import plugins as plugins_api
-from ktem.utils.plugin_results import plugin_results_html
+from ktem.utils.plugin_results import external_results_html, plugin_results_html
 from theflow.settings import settings as flowsettings
 
 logger = logging.getLogger(__name__)
@@ -209,6 +212,7 @@ SAVE_FIELD_COMPONENTS = (
     "langsearch_timeout",
     "anysearch_enabled",
     "anysearch_api_key",
+    "parallel_enabled",
     "quota_mode",
     "decodo_enabled",
     "decodo_api_key",
@@ -254,13 +258,13 @@ PROFILE_LIMIT_FIELDS = (
     "output",
 )
 
-#: Champs de clé d'API : « Recharger les défauts » les laisse tels quels (un
+#: Champs de clé d'API : « Reload defaults » les laisse tels quels (un
 #: secret n'a pas de défaut, et vider le champ retirerait une clé saisie).
 SECRET_FIELDS = tuple(
     name for name in SAVE_FIELD_COMPONENTS if name.endswith("_api_key")
 )
 
-#: Champs que « Recharger les défauts » ne touche pas : les secrets ci-dessus et
+#: Champs que « Reload defaults » ne touche pas : les secrets ci-dessus et
 #: le profil sélectionné, qui commande justement les limites rechargées.
 KEPT_FIELDS = SECRET_FIELDS + ("profile",)
 
@@ -465,6 +469,28 @@ def _anysearch_caption() -> str:
     )
 
 
+def _rejected_rows(rejected) -> list[list[str]]:
+    """Rejets **regroupés par raison** : une ligne par raison, pas par URL.
+
+    Une recherche qui écartait dix-huit URL sur le même quota de domaine
+    produisait dix-huit lignes identiques, illisibles ; le regroupement dit la
+    même chose en une ligne, avec le compte et trois exemples. C'est aussi ce
+    que lit le journal (``rejected_reasons``). Fonction de module, pour que les
+    pages factices des tests n'aient pas à porter la méthode.
+    """
+    grouped: dict[str, list[str]] = {}
+    for item in rejected or []:
+        reason = " ".join(str(item.get("reason") or "").split()) or "no reason"
+        grouped.setdefault(reason, []).append(str(item.get("url") or ""))
+    rows: list[list[str]] = []
+    for reason, urls in sorted(grouped.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        examples = ", ".join(urls[:3])
+        if len(urls) > 3:
+            examples += f" … (+{len(urls) - 3})"
+        rows.append([reason, str(len(urls)), examples])
+    return rows
+
+
 class BrainedSearchPage(BasePage):
     """Onglet de recherche unifiée RAG + Web."""
 
@@ -482,7 +508,11 @@ class BrainedSearchPage(BasePage):
         # préremplissage du profil par défaut reflètent les valeurs sauvegardées.
         apply_saved_profiles()
         gr.Markdown(
-            "# Unified search (RAG + Web)\n"
+            "# Web & RAG search\n"
+            "Many search engines and your documents.",
+            elem_id="search-hero",
+        )
+        gr.Markdown(
             "Crosses your indexed documents with **web (search engines)**: "
             "SearXNG, whose engine and language are chosen per keyword set and "
             "per category (`routage-langues.md`), LangSearch in parallel once an "
@@ -490,8 +520,8 @@ class BrainedSearchPage(BasePage):
             "ReefAPI, Baidu). The retained passages are sent to sum_LLM, which "
             "only states information backed by a verified source."
         )
-        with gr.Row():
-            with gr.Column(scale=1):
+        with gr.Row(elem_classes=["search-results-row"]):
+            with gr.Column(scale=1, elem_id="search-settings-col"):
                 self.brief = gr.Textbox(
                     label="Brief (required)",
                     placeholder=(
@@ -499,7 +529,17 @@ class BrainedSearchPage(BasePage):
                         "recency, reliability, level of detail, preferred "
                         "sources, exclusions..."
                     ),
-                    lines=5,
+                    lines=3,
+                    elem_id="search-brief",
+                )
+                self.sources = gr.CheckboxGroup(
+                    label="Sources (Documents + Web)",
+                    choices=[
+                        ("Internal documents (RAG)", "rag"),
+                        ("web (search engines)", "web"),
+                    ],
+                    value=["rag", "web"],
+                    elem_id="search-sources",
                 )
                 self.keyword_sets = gr.Textbox(
                     label="Keyword sets (one per line, comma-separated terms)",
@@ -534,14 +574,6 @@ class BrainedSearchPage(BasePage):
                         size="sm",
                         scale=1,
                     )
-                self.sources = gr.CheckboxGroup(
-                    label="Sources",
-                    choices=[
-                        ("Internal documents (RAG)", "rag"),
-                        ("web (search engines)", "web"),
-                    ],
-                    value=["rag", "web"],
-                )
                 self.profile = gr.Radio(
                     label="Search tool (pre-fills the settings below)",
                     choices=PROFILE_CHOICES,
@@ -795,12 +827,7 @@ class BrainedSearchPage(BasePage):
                             label="Jina Reader fallback",
                             info="The URL is sent to a third party (Jina).",
                         )
-                        self.jina_api_key = gr.Textbox(
-                            label="Jina Reader key (optional)",
-                            value="",
-                            type="password",
-                            info="Empty = JINA_API_KEY from the environment.",
-                        )
+                        gr.Markdown("Key: **Settings → Search API settings**.")
                 with gr.Accordion("SearXNG engines", open=False):
                     self.engines = gr.Textbox(
                         label="Engines to query (comma-separated, empty = those "
@@ -893,12 +920,7 @@ class BrainedSearchPage(BasePage):
                         label="Query LangSearch in parallel with SearXNG",
                         info="Uncheck to fall back to SearXNG alone.",
                     )
-                    self.langsearch_api_key = gr.Textbox(
-                        label="LangSearch API key",
-                        value="",
-                        type="password",
-                        info="Empty = LANGSEARCH_API_KEY from the environment.",
-                    )
+                    gr.Markdown("Key: **Settings → Search API settings**.")
                     with gr.Row():
                         self.langsearch_count = gr.Slider(
                             1,
@@ -960,15 +982,34 @@ class BrainedSearchPage(BasePage):
                         "unlimited, like LangSearch: no arbitrage, one more "
                         "index in parallel.",
                     )
-                    self.anysearch_api_key = gr.Textbox(
-                        label="AnySearch API key",
-                        value="",
-                        type="password",
-                        info="Empty = BRAINED_ANYSEARCH_API_KEY from the "
-                        "environment. Free key: "
-                        "https://www.anysearch.com/console/api-keys. Without a "
-                        "key the call is skipped (the API only allows a few "
-                        "anonymous requests per day).",
+                    gr.Markdown("Key: **Settings → Search API settings**.")
+                with gr.Accordion("Parallel (no key, no quota)", open=False):
+                    parallel_defaults = BrainedSearchConfig()
+                    gr.Markdown(
+                        "**Parallel** (`https://mcp.parallel.ai/mcp`) is a "
+                        "third Web index, like LangSearch and AnySearch: "
+                        "**no sign-up, no key, no quota**, so nothing to "
+                        "arbitrate and nothing to configure — only this "
+                        "switch. One MCP `web_search` call per search (the "
+                        "brief and every keyword set together, cached).\n\n"
+                        "Its **extracts** go where they always went:\n"
+                        "- with a synthesis (`balanced`, `extended`): straight "
+                        "into sum_LLM's passages — **never** preselected by "
+                        "sel_LLM, never scraped (the page is already read);\n"
+                        "- without one (`fast`, extract output): into a "
+                        "separate block below the answer, outside the passage "
+                        "cap and out of `answer`.\n\n"
+                        "No language, recency or domain filter: `web_search` "
+                        "takes none — those stay with SearXNG and LangSearch. "
+                        "A refused call (429), a timeout or a malformed "
+                        "answer leaves a partial error in the trace: the "
+                        "search continues with its other sources."
+                    )
+                    self.parallel_enabled = gr.Checkbox(
+                        value=bool(parallel_defaults.parallel_enabled),
+                        label="Query Parallel for this search",
+                        info="No key, no quota: one MCP call per search. "
+                        "Uncheck to leave Parallel out of the search.",
                     )
                 self.quota_mode = gr.Radio(
                     label="How much do you search? (providers with a quota)",
@@ -1013,13 +1054,7 @@ class BrainedSearchPage(BasePage):
                         "ReefAPI) only.",
                     )
                     with gr.Row():
-                        self.decodo_api_key = gr.Textbox(
-                            label="Decodo API key",
-                            value="",
-                            type="password",
-                            info="Empty = DECODO_API_KEY (or DECODO) from the "
-                            "environment.",
-                        )
+                        gr.Markdown("Key: **Settings → Search API settings**.")
                         self.decodo_timeout = gr.Slider(
                             2,
                             60,
@@ -1052,13 +1087,7 @@ class BrainedSearchPage(BasePage):
                         info="Uncheck to leave the slot to Decodo and " "ReefAPI only.",
                     )
                     with gr.Row():
-                        self.keenable_api_key = gr.Textbox(
-                            label="Keenable API key (optional)",
-                            value="",
-                            type="password",
-                            info="Empty = KEENABLE_API_KEY from the "
-                            "environment, or the free keyless path.",
-                        )
+                        gr.Markdown("Key: **Settings → Search API settings**.")
                         self.keenable_timeout = gr.Slider(
                             2,
                             60,
@@ -1093,13 +1122,7 @@ class BrainedSearchPage(BasePage):
                         info="Uncheck to spend nothing on the Chinese set.",
                     )
                     with gr.Row():
-                        self.brightdata_api_key = gr.Textbox(
-                            label="Bright Data API key",
-                            value="",
-                            type="password",
-                            info="Empty = BRAINED_BRIGHTDATA_API_KEY from the "
-                            "environment.",
-                        )
+                        gr.Markdown("Key: **Settings → Search API settings**.")
                         self.brightdata_zone = gr.Textbox(
                             label="Bright Data SERP zone",
                             value="",
@@ -1135,13 +1158,7 @@ class BrainedSearchPage(BasePage):
                         info="Uncheck to disable the ReefAPI call.",
                     )
                     with gr.Row():
-                        self.reefapi_api_key = gr.Textbox(
-                            label="ReefAPI key",
-                            value="",
-                            type="password",
-                            info="Empty = BRAINED_REEFAPI_API_KEY from the "
-                            "environment.",
-                        )
+                        gr.Markdown("Key: **Settings → Search API settings**.")
                         self.reefapi_engine = gr.Dropdown(
                             label="ReefAPI engine",
                             choices=["bing", "brave"],
@@ -1196,56 +1213,42 @@ class BrainedSearchPage(BasePage):
                 # reconstruction de la page (ou se règle dans Resources).
                 with gr.Accordion("Plugins", open=False):
                     gr.Markdown(
-                        "Plugins de pipeline déclarés dans le dossier des "
-                        "plugins. La liste d'autorisation est **ordonnée** : "
-                        "les plugins s'exécutent dans cet ordre, et seuls ceux "
-                        "qui y figurent (vide = la variable "
-                        "`BRAINED_PIPELINE_PLUGINS` de l'environnement). Les "
-                        "valeurs par plugin ci-dessous remplacent ses propres "
-                        "réglages ; une valeur vide conserve la valeur actuelle."
+                        "Pipeline plugins declared in the plugin folder. The allowlist is **ordered**: plugins run in this order, and only those listed (empty = the `BRAINED_PIPELINE_PLUGINS` environment variable). The per-plugin values below override its own settings; an empty value keeps the current one."
                     )
                     plugin_state = plugins_api.safe_dashboard_state()
                     self.plugins_root = gr.Textbox(
-                        label="Dossier des plugins",
+                        label="Plugin folder",
                         value=plugin_state["root"],
                         info=(
-                            "Chemin absolu, ou relatif au répertoire de travail "
-                            "(`BRAINED_PIPELINE_PLUGINS_DIR`)."
+                            "Absolute path, or relative to the working directory (`BRAINED_PIPELINE_PLUGINS_DIR`)."
                         ),
                     )
                     self.plugins_allowlist = gr.Textbox(
                         label=(
-                            "Liste d'autorisation des plugins (ordonnée, "
-                            "séparée par des virgules)"
+                            "Plugin allowlist (ordered, comma-separated)"
                         ),
                         value=", ".join(plugin_state["allowlist"]),
-                        placeholder="brave_news, mon_plugin",
+                        placeholder="brave_news, my_plugin",
                         info=(
-                            "Vide = aucun plugin sélectionné. Le bouton "
-                            "« Activer » de Resources → Plugins ajoute le "
-                            "plugin à cette liste persistée."
+                            "Empty = no plugin selected. The “Enable” button in Resources → Plugins adds the plugin to this persisted list."
                         ),
                     )
                     self.plugins_page_url = gr.Textbox(
                         label=(
-                            "URL de la page de téléchargement des plugins "
-                            "(facultative)"
+                            "Plugin download page URL (optional)"
                         ),
                         value=plugins_api.download_page_url(),
                         placeholder="https://exemple.org/plugins",
                         info=(
-                            "Enregistrée avec ces réglages ; « Apply » la "
-                            "persiste aussi pour Resources → Plugins. Seul un "
-                            "lien cliquable est affiché, jamais le contenu "
-                            "distant."
+                            "Saved with these settings; “Apply” also persists it for Resources → Plugins. Only a clickable link is displayed, never the remote content."
                         ),
                     )
                     self.plugin_setting_fields: dict[str, dict] = {}
                     if not plugin_state["plugins"]:
                         gr.Markdown(
-                            f"Aucun plugin dans `{plugin_state['root']}`. Créez-en "
-                            "un dans Resources → Plugins ; il apparaîtra ici "
-                            "après reconstruction de la page."
+                            f"No plugin in `{plugin_state['root']}`. Create one "
+                            "in Resources → Plugins; it will show up here "
+                            "once the page is rebuilt."
                         )
                     for plugin in plugin_state["plugins"]:
                         plugin_name = str(plugin.get("name", ""))
@@ -1260,19 +1263,19 @@ class BrainedSearchPage(BasePage):
                                     maximum=50,
                                 )
                                 fields["timeout_s"] = gr.Number(
-                                    label="timeout_s (vide = aucune)",
+                                    label="timeout_s (empty = none)",
                                     value=plugin.get("timeout_s"),
                                     minimum=0,
                                 )
                                 fields["weight"] = gr.Number(
-                                    label="weight (0 à 10)",
+                                    label="weight (0 to 10)",
                                     value=plugin.get("weight"),
                                     minimum=0,
                                     maximum=10,
                                 )
                             with gr.Row():
                                 fields["profiles"] = gr.Textbox(
-                                    label="profils (séparés par des virgules)",
+                                    label="profiles (comma-separated)",
                                     value=", ".join(
                                         plugin.get("profiles")
                                         or plugins_api.PIPELINE_PROFILES
@@ -1282,49 +1285,28 @@ class BrainedSearchPage(BasePage):
                                     label="local", value=bool(plugin.get("local"))
                                 )
                             fields["free_keys"] = gr.Textbox(
-                                label="Clés libres (une `clé = valeur` par ligne)",
+                                label="Free keys (one `key = value` per line)",
                                 lines=2,
                                 info=(
-                                    "Transmises au plugin via "
-                                    "`PluginServices.config` ; les secrets sont "
-                                    "masqués à l'enregistrement du fichier de "
-                                    "réglages."
+                                    "Passed to the plugin via `PluginServices.config`; secrets are masked when the settings file is saved."
                                 ),
                             )
                         self.plugin_setting_fields[plugin_name] = fields
                     self.btn_plugins_apply = gr.Button(
-                        "Appliquer les réglages des plugins",
+                        "Apply plugin settings",
                         variant="primary",
                         size="sm",
                     )
                     gr.Markdown(
-                        "*La section « Save & load the settings » ci-dessous "
-                        "enregistre et restaure aussi ce bloc (dossier, liste "
-                        "ordonnée, surcharges par plugin et URL de la page) ; "
-                        "le chemin par défaut est `saves/unified_search.json`.*"
+                        "*The “Save & load the settings” section below also saves and restores this block (folder, ordered list, per-plugin overrides and page URL); the default path is `saves/unified_search.json`.*"
                     )
                     gr.Markdown(
-                        "*« Apply » rend la liste d'autorisation et les "
-                        "surcharges effectives pour le pipeline, puis "
-                        "reconstruit le serveur MCP hébergé pour que "
-                        "`tools/list` reflète les outils des plugins. Le "
-                        "serveur MCP **autonome** (autre processus) lit le "
-                        "même fichier `pipeline_plugins.json`, mais seulement "
-                        "à son démarrage : redémarrez-le. Les résultats des "
-                        "plugins restent dans leur bloc, jamais mélangés à la "
-                        "réponse.*"
+                        "*“Apply” makes the allowlist and overrides effective for the pipeline, then rebuilds the hosted MCP server so `tools/list` reflects the plugin tools. The **standalone** MCP server (separate process) reads the same `pipeline_plugins.json` file, but only at startup: restart it. Plugin results stay in their own block, never mixed into the answer.*"
                     )
                     self.plugins_status = gr.Markdown()
-                with gr.Accordion("Interroger un plugin directement", open=False):
+                with gr.Accordion("Query a plugin directly", open=False):
                     gr.Markdown(
-                        "Exécute un plugin pour une requête précise, sans "
-                        "lancer une recherche unifiée. Le résultat s'affiche "
-                        "dans son propre bloc, à côté de la réponse. Cela ne "
-                        "change ni l'activation ni la liste d'autorisation ; "
-                        "un plugin actif et autorisé continue aussi à produire "
-                        "son bloc pendant une recherche normale. Seuls les "
-                        "plugins de cible `output` s'exécutent directement ; "
-                        "les autres renvoient une erreur explicite."
+                        "Runs a plugin for a specific query, without launching a unified search. The result appears in its own block, next to the answer. This changes neither the enabled state nor the allowlist; an enabled, allowed plugin also keeps producing its block during a normal search. Only `output`-target plugins run directly; the others return an explicit error."
                     )
                     direct_names = plugins_api.plugin_names(plugin_state)
                     self.direct_plugin = gr.Dropdown(
@@ -1334,15 +1316,15 @@ class BrainedSearchPage(BasePage):
                         interactive=True,
                     )
                     self.direct_plugin_query = gr.Textbox(
-                        label="Requête",
-                        placeholder="mots à rechercher ou question",
+                        label="Query",
+                        placeholder="keywords to search for, or a question",
                     )
                     with gr.Row():
                         self.btn_direct_plugin = gr.Button(
-                            "Interroger le plugin", size="sm", variant="primary"
+                            "Query plugin", size="sm", variant="primary"
                         )
                         self.btn_direct_plugins_refresh = gr.Button(
-                            "Rafraîchir la liste", size="sm"
+                            "Refresh list", size="sm"
                         )
                     self.direct_plugin_status = gr.Markdown("")
                 with gr.Accordion("Export", open=False):
@@ -1358,64 +1340,52 @@ class BrainedSearchPage(BasePage):
                 # quand les réglages plaisent.
                 with gr.Accordion("Save & load the settings", open=False):
                     gr.Markdown(
-                        "*Presets* : « Sauvegarder » écrit les réglages courants "
-                        "dans `saves/unified_search/<nom>.json` — côté serveur, "
-                        "là où l'application les relit. **Précédent / Suivant** "
-                        "parcourent les presets enregistrés (du plus récent au "
-                        "plus ancien) et remplissent le formulaire ; ils "
-                        "s'arrêtent aux bornes, sans boucler. « Exporter » "
-                        "télécharge un fichier au chemin ci-dessous."
+                        "*Presets*: “Save” writes the current settings to `saves/unified_search/<name>.json` — server-side, where the app reads them back. **Previous / Next** walk the saved presets (newest first) and fill the form; they stop at the ends, no looping. “Export” downloads a file to the path below."
                     )
                     with gr.Row():
                         self.settings_name = gr.Textbox(
-                            label="Nom du preset (vide = horodatage)",
-                            placeholder="recherche_juridique",
+                            label="Preset name (empty = timestamp)",
+                            placeholder="legal_search",
                             scale=2,
                         )
                         self.chk_settings_overwrite = gr.Checkbox(
-                            label="Écraser le preset du même nom",
+                            label="Overwrite preset with the same name",
                             value=False,
                             container=False,
                         )
                         self.btn_settings_save = gr.Button(
-                            "Sauvegarder", size="sm", variant="primary"
+                            "Save", size="sm", variant="primary"
                         )
                     with gr.Row():
                         self.btn_settings_prev = gr.Button(
-                            "◀ Précédent", size="sm", scale=0
+                            "◀ Previous", size="sm", scale=0
                         )
                         self.settings_index = gr.Textbox(
-                            label="Preset courant",
+                            label="Current preset",
                             value="",
                             interactive=False,
                             scale=2,
                         )
                         self.btn_settings_next = gr.Button(
-                            "Suivant ▶", size="sm", scale=0
+                            "Next ▶", size="sm", scale=0
                         )
                     with gr.Row():
                         self.settings_presets = gr.Dropdown(
-                            label="Presets enregistrés",
+                            label="Saved presets",
                             choices=self._preset_names(),
                             value=None,
                             interactive=True,
                             scale=2,
                         )
                         self.btn_settings_refresh = gr.Button(
-                            "Rafraîchir", size="sm", scale=0
+                            "Refresh", size="sm", scale=0
                         )
                     with gr.Row():
                         self.btn_settings_defaults = gr.Button(
-                            "Recharger les défauts", size="sm"
+                            "Reload defaults", size="sm"
                         )
                     gr.Markdown(
-                        "*« Recharger les défauts » remet le formulaire dans son "
-                        "état de premier chargement : les limites reprennent "
-                        "celles du profil sélectionné (`config.PROFILES`, donc "
-                        "les délais de 87 s / 159 s) et les autres champs leur "
-                        "valeur d'origine. Le profil sélectionné et les clés "
-                        "d'API déjà saisies sont conservés — un secret n'a pas "
-                        "de défaut, et c'est le profil qui donne les limites.*"
+                        "*“Reload defaults” resets the form to its first-load state: the limits take those of the selected profile (`config.PROFILES`, i.e. the 87 s / 159 s timeouts) and the other fields get their original values. The selected profile and entered API keys are kept — a secret has no default; the profile provides the limits.*"
                     )
                     self.preset_index = gr.State(value=-1)
                     self.settings_status = gr.Markdown()
@@ -1431,7 +1401,7 @@ class BrainedSearchPage(BasePage):
                     )
                     with gr.Row():
                         self.btn_settings_export_file = gr.Button(
-                            "Exporter à ce chemin", size="sm"
+                            "Export to this path", size="sm"
                         )
                         # clic = sélecteur de fichiers du système : le
                         # fichier choisi est chargé, n'importe où sur le
@@ -1458,7 +1428,7 @@ class BrainedSearchPage(BasePage):
                         "keeps the previous one.*"
                     )
                     # le fichier écrit apparaît ici et le téléchargement
-                    # démarre au clic sur « Exporter à ce chemin » (le
+                    # démarre au clic sur « Export to this path » (le
                     # navigateur ouvre sa boîte « Enregistrer sous » s'il est
                     # réglé pour demander) ; le chemin serveur ci-dessus reste
                     # la destination, et le fichier reste cliquable pour un
@@ -1470,18 +1440,21 @@ class BrainedSearchPage(BasePage):
                     )
                 self.run_btn = gr.Button("Run search", variant="primary")
                 self.status = gr.Markdown("")
-            with gr.Column(scale=2):
+            with gr.Column(scale=3, elem_id="search-answer-col"):
                 self.answer = gr.Markdown(label="Answer")
                 # Signal de l'utilisateur : le seul juge de la pertinence. Le
                 # ``search_id`` de la dernière recherche est porté par un
                 # ``State`` pour que l'avis soit rattachable sans le recopier.
                 self.last_search_id = gr.State("")
                 with gr.Row():
-                    self.btn_feedback_good = gr.Button("👍 Utile", size="sm")
-                    self.btn_feedback_bad = gr.Button("👎 Pas utile", size="sm")
+                    self.btn_feedback_good = gr.Button("👍 Useful", size="sm")
+                    self.btn_feedback_bad = gr.Button("👎 Not useful", size="sm")
+                    self.btn_add_to_benchmark = gr.Button(
+                        "➕ Add to benchmark", variant="secondary", size="sm"
+                    )
                     self.feedback_comment = gr.Textbox(
-                        label="Commentaire (facultatif)",
-                        placeholder="ce qui manquait, ce qui était hors sujet…",
+                        label="Comment (optional)",
+                        placeholder="what was missing, what was off-topic…",
                         scale=3,
                         container=False,
                     )
@@ -1489,10 +1462,11 @@ class BrainedSearchPage(BasePage):
                 # résultats des plugins de cible « output » : à part de la
                 # synthèse, un bloc replié par plugin
                 self.plugin_results = gr.HTML("", elem_id="plugin-results")
-                with gr.Accordion("Résultat du plugin direct", open=True):
+                with gr.Accordion("Direct plugin result", open=True):
                     self.direct_plugin_results = gr.JSON(
-                        label="Résultat du plugin direct", value=None
+                        label="Direct plugin result", value=None
                     )
+            with gr.Column(elem_id="search-evidence-panel"):
                 with gr.Accordion("Claims and sources", open=True):
                     self.claims = gr.Dataframe(
                         headers=[
@@ -1521,10 +1495,10 @@ class BrainedSearchPage(BasePage):
                         label="Retained passages",
                         interactive=False,
                     )
-                with gr.Accordion("Rejected URLs (reason)", open=False):
+                with gr.Accordion("Rejected URLs (grouped by reason)", open=False):
                     self.rejected = gr.Dataframe(
-                        headers=["url", "reason"],
-                        label="Rejected URLs",
+                        headers=["reason", "count", "examples"],
+                        label="Rejected URLs, grouped by reason",
                         interactive=False,
                     )
                 with gr.Accordion("Contradictions", open=False):
@@ -1537,12 +1511,10 @@ class BrainedSearchPage(BasePage):
                     self.trace = gr.JSON(label="Trace")
 
         # Valeurs de construction du formulaire : « Recharger les défauts » les
-        # restaure (``_reload_settings_defaults``). Relevées ici, une fois tous
-        # les composants créés, parce que la page ne les garde nulle part
-        # ailleurs et qu'un composant ne rend que sa valeur courante.
-        self._form_default_values = {
-            name: getattr(self, name).value for name in SAVE_FIELD_COMPONENTS
-        }
+        # restaure (``_reload_settings_defaults``). Relevées dans
+        # ``on_register_events``, une fois tous les composants connus — les
+        # clés d'API sont construites dans Settings → « Search API settings »,
+        # donc après cette page (voir ``_attach_search_api_keys``).
         self._plugin_default_values = {
             component: component.value
             for component in self._plugin_setting_components()
@@ -1786,7 +1758,7 @@ class BrainedSearchPage(BasePage):
     def _preset_indicator(self, index, names) -> str:
         """Indicateur « 3/7 – nom » du preset courant, borné à la liste."""
         if not names:
-            return "0/0 — aucun preset"
+            return "0/0 — no preset"
         position = index if isinstance(index, int) and 0 <= index < len(names) else 0
         return f"{position + 1}/{len(names)} – {names[position]}"
 
@@ -1800,7 +1772,7 @@ class BrainedSearchPage(BasePage):
         empty = [gr.update()] * self._form_update_count()
         if not names:
             return (
-                "Aucun preset enregistré : « Sauvegarder » écrit le premier.",
+                "No preset saved yet: “Save” writes the first one.",
                 self._preset_indicator(-1, names),
                 -1,
                 *empty,
@@ -1819,7 +1791,7 @@ class BrainedSearchPage(BasePage):
                 *empty,
             )
         return (
-            f"{status}Preset `{name}` chargé ({loaded} réglage(s)).",
+            f"{status}Preset `{name}` loaded ({loaded} setting(s)).",
             self._preset_indicator(position, names),
             position,
             *updates,
@@ -1840,11 +1812,11 @@ class BrainedSearchPage(BasePage):
                 overwrite=bool(overwrite),
             )
         except SaveExistsError:
-            gr.Warning(f"Le preset `{str(name or '').strip()}` existe déjà.")
+            gr.Warning(f"Preset `{str(name or '').strip()}` already exists.")
             return (
-                f"⚠️ Un preset `{str(name or '').strip()}` existe déjà : cochez "
-                "« Écraser le preset du même nom » pour le remplacer, ou changez "
-                "de nom.",
+                f"⚠️ Preset `{str(name or '').strip()}` already exists: tick "
+                "“Overwrite preset with the same name” to replace it, or change "
+                "the name.",
                 gr.update(),
                 gr.update(),
             )
@@ -1854,8 +1826,8 @@ class BrainedSearchPage(BasePage):
         names = self._preset_names()
         position = names.index(path.stem) if path.stem in names else 0
         return (
-            f"✅ Preset `{path.stem}` enregistré dans `{path}` "
-            "(relu par Précédent / Suivant).",
+            f"✅ Preset `{path.stem}` saved in `{path}` "
+            "(read back with Previous / Next).",
             gr.update(choices=names, value=path.stem),
             self._preset_indicator(position, names),
         )
@@ -1868,18 +1840,18 @@ class BrainedSearchPage(BasePage):
             return self._preset_view(-1)
         if not isinstance(index, int) or index < 0:
             # rien de sélectionné : la première pression charge le plus récent
-            return self._preset_view(0, status="Aucun preset sélectionné : ")
+            return self._preset_view(0, status="No preset selected: ")
         target = index + step
         if target < 0:
             return (
-                "Début de la liste : il n'y a pas de preset précédent.",
+                "Start of the list: there is no previous preset.",
                 self._preset_indicator(index, names),
                 index,
                 *empty,
             )
         if target >= len(names):
             return (
-                "Fin de la liste : il n'y a pas de preset suivant.",
+                "End of the list: there is no next preset.",
                 self._preset_indicator(len(names) - 1, names),
                 len(names) - 1,
                 *empty,
@@ -1905,7 +1877,7 @@ class BrainedSearchPage(BasePage):
         if not names:
             return (
                 gr.update(choices=[], value=None),
-                "0/0 — aucun preset",
+                "0/0 — no preset",
                 -1,
             )
         position = index if isinstance(index, int) and 0 <= index < len(names) else 0
@@ -2046,10 +2018,9 @@ class BrainedSearchPage(BasePage):
         ]
         restored = sum(1 for update in updates + plugin_updates if "value" in update)
         return (
-            f"Défauts rechargés ({restored} réglage(s)) : limites du profil "
-            f"`{self.profile.value}` (délais 29 / 87 / 159 s) et valeurs "
-            "d'origine des autres champs. Les clés d'API saisies sont "
-            "conservées.",
+            f"Defaults reloaded ({restored} setting(s)): limits of profile "
+            f"`{self.profile.value}` (timeouts 29 / 87 / 159 s) and original "
+            "values of the other fields. Entered API keys are kept.",
             *updates,
             *plugin_updates,
         )
@@ -2156,13 +2127,11 @@ class BrainedSearchPage(BasePage):
             return f"❌ {exc}"
         except Exception as exc:  # noqa: BLE001 - message affiché dans l'UI
             return (
-                "❌ Réglages des plugins non appliqués : "
-                f"{type(exc).__name__}: {exc}"
+                "❌ Plugin settings not applied: " f"{type(exc).__name__}: {exc}"
             )
 
         message = (
-            "✅ Réglages des plugins appliqués : la liste ordonnée et le "
-            "dossier des plugins sont utilisés par les recherches."
+            "✅ Plugin settings applied: the ordered list and the plugin folder are used by searches."
         )
         errors: list[str] = []
         if isinstance(result, dict):
@@ -2179,27 +2148,24 @@ class BrainedSearchPage(BasePage):
         try:
             plugins_api.save_download_page_url(payload["page_url"])
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"URL de la page de téléchargement : {exc}")
+            errors.append(f"Download page URL: {exc}")
         if errors:
             message += "\n\n⚠️ " + "; ".join(errors)
         restart = getattr(self, "_restart_hosted_mcp", None)
         if restart is not None:
             message += "\n\n" + restart()
         message += (
-            "\n\n*Le serveur MCP autonome (autre processus) lit le même "
-            "fichier `pipeline_plugins.json` à son démarrage : redémarrez-le "
-            "pour charger ces réglages. Les résultats des plugins restent dans "
-            "leur bloc, jamais mélangés à la réponse.*"
+            "\n\n*The standalone MCP server (separate process) reads the same `pipeline_plugins.json` file at startup: restart it to load these settings. Plugin results stay in their own block, never mixed into the answer.*"
         )
         return message
 
     def _run_direct_plugin(self, name, query):
         """Exécute un plugin pour une requête directe, dans un bloc JSON sûr."""
         if not name:
-            return {"ok": False, "error": "Sélectionnez d'abord un plugin."}
+            return {"ok": False, "error": "Select a plugin first."}
         query = str(query or "").strip()
         if not query:
-            return {"ok": False, "error": "Saisissez une requête."}
+            return {"ok": False, "error": "Enter a query."}
         state = plugins_api.safe_dashboard_state()
         root = str(state.get("root") or plugins_api.plugins_root())
         services = self._plugin_services()
@@ -2224,15 +2190,13 @@ class BrainedSearchPage(BasePage):
             "query": query,
             "result": result,
             "mcp": (
-                "L'appel direct est indépendant du serveur MCP hébergé : il "
-                "utilise les services du pipeline et ne nécessite aucun "
-                "redémarrage MCP."
+                "The direct call is independent of the hosted MCP server: it uses the pipeline services and requires no MCP restart."
             ),
         }
         try:
             return json.loads(json.dumps(payload, ensure_ascii=False, default=str))
         except Exception:
-            return {"ok": False, "error": "Résultat non sérialisable."}
+            return {"ok": False, "error": "Result is not serializable."}
 
     def _refresh_direct_plugins(self):
         """Réaligne la liste des plugins proposés à l'appel direct."""
@@ -2277,7 +2241,38 @@ class BrainedSearchPage(BasePage):
             ),
         )
 
+    def _attach_search_api_keys(self) -> None:
+        """Rattache les champs de clé construits dans Settings à cette page.
+
+        Les sept clés se saisissent dans Settings → « Search API settings » ; la
+        page de recherche continue de les traiter comme ses propres attributs
+        (``self.langsearch_api_key``, …), donc le lancement, l'enregistrement
+        des réglages et « Recharger les défauts » n'ont pas changé.
+        """
+        settings_page = getattr(self, "_app", None)
+        settings_page = getattr(settings_page, "settings_page", None)
+        fields = getattr(settings_page, "search_api_keys", None) or {}
+        missing = [name for name in SEARCH_API_KEY_NAMES if fields.get(name) is None]
+        if missing:
+            raise RuntimeError(
+                "key fields missing from Settings → “Search API settings”: "
+                + ", ".join(missing)
+            )
+        for name in SEARCH_API_KEY_NAMES:
+            setattr(self, name, fields[name])
+
     def on_register_events(self):
+        # Les clés des API de recherche vivent dans Settings → « Search API
+        # settings » : rattachées ici, avant le moindre événement, pour que tout
+        # le reste (lancement, réglages enregistrés, rechargement des défauts)
+        # continue de lire self.<champ>.
+        self._attach_search_api_keys()
+        # Valeurs de construction du formulaire (« Recharger les défauts » les
+        # restaure) : relevées maintenant, une fois les champs de clé rattachés
+        # et tous les composants connus.
+        self._form_default_values = {
+            name: getattr(self, name).value for name in SAVE_FIELD_COMPONENTS
+        }
         profile_limit_outputs = [getattr(self, name) for name in PROFILE_LIMIT_FIELDS]
         self.profile.change(
             self._profile_limits,
@@ -2395,6 +2390,7 @@ class BrainedSearchPage(BasePage):
                 self.langsearch_timeout,
                 self.anysearch_enabled,
                 self.anysearch_api_key,
+                self.parallel_enabled,
                 self.quota_mode,
                 self.decodo_enabled,
                 self.decodo_api_key,
@@ -2440,13 +2436,19 @@ class BrainedSearchPage(BasePage):
         )
         self.btn_feedback_good.click(
             self._feedback_good,
-            inputs=[self.last_search_id, self.feedback_comment],
+            inputs=[self.last_search_id, self.feedback_comment, self.profile],
             outputs=[self.feedback_status],
             show_progress="hidden",
         )
         self.btn_feedback_bad.click(
             self._feedback_bad,
-            inputs=[self.last_search_id, self.feedback_comment],
+            inputs=[self.last_search_id, self.feedback_comment, self.profile],
+            outputs=[self.feedback_status],
+            show_progress="hidden",
+        )
+        self.btn_add_to_benchmark.click(
+            self._add_to_benchmark,
+            inputs=[self.last_search_id, self.brief, self.profile, self.sources],
             outputs=[self.feedback_status],
             show_progress="hidden",
         )
@@ -2606,7 +2608,7 @@ class BrainedSearchPage(BasePage):
 
     @staticmethod
     def _details_markdown(result) -> str:
-        """Requêtes exécutées et étapes, en clair plutôt qu'en JSON brut."""
+        """Querys exécutées et étapes, en clair plutôt qu'en JSON brut."""
         lines = ["**Queries executed**", ""]
         lines += [f"- `{q}`" for q in result.trace.queries] or ["- _none_"]
         if result.trace.providers:
@@ -2615,6 +2617,52 @@ class BrainedSearchPage(BasePage):
                 "**Web providers** (queried in parallel): "
                 + ", ".join(result.trace.providers),
             ]
+        memory = getattr(result.trace, "memory", None) or {}
+        if memory:
+            lines += ["", "**Memory**", ""]
+            lines.append(
+                f"- recall: {memory.get('hits', 0)} hit(s) in "
+                f"{memory.get('recall_ms', 0)} ms"
+            )
+            if memory.get("urls_from_memory"):
+                lines.append(
+                    "- pages served from memory (not re-fetched): "
+                    + ", ".join(memory["urls_from_memory"])
+                )
+            if memory.get("impasses_skipped"):
+                lines.append(
+                    f"- {memory['impasses_skipped']} known-dead URL(s) skipped"
+                )
+            wrote = memory.get("wrote") or {}
+            if wrote.get("entries"):
+                lines.append(
+                    f"- stored: {wrote['entries']} entries, "
+                    f"{wrote.get('urls_ok', 0)} URL(s) read, "
+                    f"{wrote.get('urls_failed', 0)} dead end(s)"
+                )
+        selection = getattr(result.trace, "selection", None) or {}
+        if selection:
+            # la route de la présélection : sans elle, une recherche qui a
+            # rendu deux URL faute de modèle ressemble à une recherche qui a
+            # jugé deux URL suffisantes
+            route = str(selection.get("route") or "")
+            detail = {
+                "llm": "sel_LLM filled the quota",
+                "llm+rules": "sel_LLM answered, completed by the rules",
+                "rules": "rules only, sel_LLM not called",
+            }.get(route, route or "unknown")
+            budget = selection.get("timeout_s")
+            lines += ["", f"**URL preselection**: {detail}"]
+            if budget is not None:
+                lines.append(f"- sel_LLM budget: {budget} s (effective)")
+            reasons = rejection_reasons(result.trace.urls_rejected)
+            if reasons:
+                lines.append(
+                    "- rejected: "
+                    + ", ".join(
+                        f"{count}×{reason}" for reason, count in reasons.items()
+                    )
+                )
         lines += ["", "**Stages**", ""]
         lines += [
             f"- {stage} : {duration}s"
@@ -2804,35 +2852,77 @@ class BrainedSearchPage(BasePage):
             return (gr.update(), gr.update(), gr.update(), gr.update(), "")
         return (*self._plan_outputs(plan), f"**Plan (sel_LLM)** — {plan.summary()}")
 
-    def _record_feedback(self, verdict, search_id, comment="") -> str:
+    def _record_feedback(self, verdict, search_id, comment="", profile="") -> str:
         """Enregistre l'avis 👍/👎 de l'utilisateur sur la dernière recherche.
 
         C'est un geste **humain** : l'agent d'optimisation lit ces avis mais ne
         peut pas les écrire (sinon il s'attribuerait un 👍). L'avis est rattaché
-        au ``search_id``, donc à la ligne de journal correspondante.
+        au ``search_id``, donc à la ligne de journal correspondante. Le profil
+        effectif de la recherche (``self.profile``) est transmis normalisé (un
+        nom d'outil ``brained_search`` devient ``balanced``) : il permet de
+        croiser la pertinence avec le réglage qui l'a servie.
         """
         target = str(search_id or "").strip()
         if not target:
             return (
-                "Lancez d'abord une recherche : l'avis se rattache à son identifiant."
+                "Run a search first: feedback attaches to its ID."
             )
         try:
             entry = optimizer_kit.record_search_feedback(
-                target, verdict, comment=comment
+                target,
+                verdict,
+                comment=comment,
+                profile=resolve_profile(str(profile or "")),
             )
         except Exception as exc:  # noqa: BLE001 - l'interface affiche, elle ne lève pas
-            return f"❌ Avis non enregistré : {type(exc).__name__}: {exc}"
-        label = "👍 utile" if entry.get("verdict") == "good" else "👎 pas utile"
+            return f"❌ Feedback not saved: {type(exc).__name__}: {exc}"
+        label = "👍 useful" if entry.get("verdict") == "good" else "👎 not useful"
         return (
-            f"Avis enregistré pour `{target}` : **{label}**. "
-            "Il est lu par l'agent d'optimisation, jamais écrit par lui."
+            f"Feedback saved for `{target}` : **{label}**. "
+            "Il est lu par l'agent d**. It is read by the optimization agent, never written by it."
         )
 
-    def _feedback_good(self, search_id, comment) -> str:
-        return self._record_feedback("good", search_id, comment)
+    def _feedback_good(self, search_id, comment, profile="") -> str:
+        return self._record_feedback("good", search_id, comment, profile)
 
-    def _feedback_bad(self, search_id, comment) -> str:
-        return self._record_feedback("bad", search_id, comment)
+    def _feedback_bad(self, search_id, comment, profile="") -> str:
+        return self._record_feedback("bad", search_id, comment, profile)
+
+    def _add_to_benchmark(self, search_id, brief, profile="", sources=None) -> str:
+        """Ajoute la dernière recherche au banc d'essai (« ➕ Add to benchmark »).
+
+        Le brief réellement posé rejoint les cas de référence : une question
+        qui vaut la peine d'être notée vaut la peine d'être mesurée. Le profil
+        et les sources sont normalisés comme ``benchmark._clean_case`` les
+        attend ; un brief inutilisable rend un message, sans jamais casser
+        l'interface.
+        """
+        target = str(search_id or "").strip()
+        if not target:
+            return "Run a search first: that is what gets benchmarked."
+        text = " ".join(str(brief or "").split())
+        if len(text) < 10:
+            return (
+                "The brief is too short (at least 10 characters): it cannot be benchmarked as is."
+            )
+        sources_raw = ",".join(str(item).strip() for item in (sources or [])).lower()
+        sources_raw = ",".join(part for part in sources_raw.split(",") if part)
+        case: dict[str, Any] = {
+            "brief": text,
+            "category": "utilisateur",
+            "profile": resolve_profile(str(profile or "")),
+        }
+        if sources_raw in ("rag", "web", "rag,web"):
+            case["sources"] = sources_raw
+        try:
+            outcome = optimizer_kit.add_benchmark_case(case)
+        except Exception as exc:  # noqa: BLE001 - l'interface affiche, elle ne lève pas
+            return f"❌ Failed to add to benchmark: {type(exc).__name__}: {exc}"
+        case_id = (outcome.get("case") or {}).get("id") or "?"
+        return (
+            f"➖ **{case_id}** added to the benchmark. It will join the next "
+            "run (`run_benchmark`)."
+        )
 
     async def _run(
         self,
@@ -2890,6 +2980,7 @@ class BrainedSearchPage(BasePage):
         langsearch_timeout,
         anysearch_enabled,
         anysearch_api_key,
+        parallel_enabled,
         quota_mode,
         decodo_enabled,
         decodo_api_key,
@@ -3113,6 +3204,7 @@ class BrainedSearchPage(BasePage):
                 llm2_reasoning=sel_preset.normalized_reasoning or None,
                 llm2_max_input_tokens=sel_preset.max_input_tokens,
                 llm2_max_output_tokens=sel_preset.max_output_tokens,
+                llm2_temperature=sel_preset.temperature,
                 results_per_query=int(results_per_query),
                 query_variants=int(query_variants),
                 rag_top_k=int(rag_top_k),
@@ -3144,6 +3236,7 @@ class BrainedSearchPage(BasePage):
                 ),
                 anysearch_enabled=bool(anysearch_enabled),
                 anysearch_api_key=(anysearch_api_key or "").strip() or None,
+                parallel_enabled=bool(parallel_enabled),
                 quota_mode=quota_mode,
                 decodo_enabled=bool(decodo_enabled),
                 decodo_api_key=(decodo_api_key or "").strip() or None,
@@ -3213,7 +3306,11 @@ class BrainedSearchPage(BasePage):
         passage_rows = [
             [
                 p.id,
-                "RAG" if p.kind == "rag" else "Web",
+                (
+                    "RAG"
+                    if p.kind == "rag"
+                    else ("Web (memory)" if (p.metadata or {}).get("memory") else "Web")
+                ),
                 p.source,
                 p.page_label or "",
                 p.date or "",
@@ -3222,10 +3319,7 @@ class BrainedSearchPage(BasePage):
             ]
             for p in result.passages
         ]
-        rejected_rows = [
-            [item.get("url", ""), item.get("reason", "")]
-            for item in result.trace.urls_rejected
-        ]
+        rejected_rows = _rejected_rows(result.trace.urls_rejected)
         stages = ", ".join(f"{k}={v}s" for k, v in sorted(result.trace.stages.items()))
         status = (
             f"✅ Finished in {result.trace.duration_s}s"
@@ -3261,6 +3355,14 @@ class BrainedSearchPage(BasePage):
             # un bug de rendu ne doit jamais faire perdre la réponse
             logger.warning("plugin results could not be rendered", exc_info=True)
             plugin_block = ""
+        # extraits du fournisseur Parallel (recherche sans synthèse) : même
+        # bloc, à part de la réponse et des passages (4.md §4.43)
+        try:
+            plugin_block += external_results_html(
+                "Parallel", getattr(result, "parallel_results", {}) or {}
+            )
+        except Exception:
+            logger.warning("parallel results could not be rendered", exc_info=True)
         return (
             status,
             result.answer or "(no answer)",

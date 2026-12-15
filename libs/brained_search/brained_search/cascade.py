@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import functools
 import inspect
 import logging
 from dataclasses import dataclass, field
@@ -69,16 +70,23 @@ def is_async_callable(fn) -> bool:
     return inspect.iscoroutinefunction(getattr(fn, "__call__", None))
 
 
-async def _invoke(fn: Callable[[str], object], prompt: str) -> str:
+async def _invoke(
+    fn: Callable[..., object], prompt: str, overrides: Optional[dict] = None
+) -> str:
     """Appelle une étape : coroutine attendue, appelable synchrone dans le pool.
 
     Une étape rend une ``str`` par contrat (le pont ktem y ajoute l'extraction
-    de ``llm(prompt).text``).
+    de ``llm(prompt).text``). ``overrides`` sont les réglages de génération de
+    l'appel ; une étape les reçoit en arguments nommés (``**overrides``) et
+    décide quoi en faire (le pont ktem les passe au modèle, le serveur
+    autonome les fusionne dans son corps JSON).
     """
+    params = overrides or {}
     if is_async_callable(fn):
-        return await fn(prompt)
+        return await fn(prompt, **params)
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(LLM_POOL, fn, prompt)
+    call = functools.partial(fn, prompt, **params)
+    return await loop.run_in_executor(LLM_POOL, call)
 
 
 @dataclass
@@ -87,14 +95,26 @@ class LLMCascade:
 
     ``steps`` porte des couples ``(libellé, appelable)`` ; le libellé sert aux
     journaux et à la trace (« modèle or-nvidia/nemotron-3.5-super-vl:free en échec … »).
+
+    ``generation`` porte les réglages du preset (``reasoning_effort``,
+    ``max_tokens``…) : ils partent avec **chaque** tentative, donc aussi vers un
+    repli — sans quoi le repli répondrait avec d'autres paramètres que le modèle
+    demandé. Un appel peut les remplacer ponctuellement (``**overrides``).
     """
 
-    steps: list[tuple[str, Callable[[str], object]]] = field(default_factory=list)
+    steps: list[tuple[str, Callable[..., object]]] = field(default_factory=list)
     attempt_timeout_s: float = field(
         default_factory=lambda: _env_float(
             "LLM_ATTEMPT_TIMEOUT_S", DEFAULT_LLM_ATTEMPT_TIMEOUT_S
         )
     )
+    generation: dict = field(default_factory=dict)
+    #: Température réservée à l'appel de **présélection** (champ ``temperature``
+    #: du preset, voir ``llm2.SelLLMSettings``). Elle ne part pas avec
+    #: ``generation`` : le plan de recherche et les variantes de requêtes ne la
+    #: reçoivent pas. ``llm2.select_urls`` la relit ici et la passe en override
+    #: de son seul appel.
+    selection_temperature: Optional[float] = None
 
     @property
     def attempts(self) -> int:
@@ -106,20 +126,41 @@ class LLMCascade:
         return [label for label, _ in self.steps]
 
     async def __call__(
-        self, prompt: str, attempt_timeout_s: Optional[float] = None
+        self,
+        prompt: str,
+        attempt_timeout_s: Optional[float] = None,
+        max_attempts: Optional[int] = None,
+        **overrides,
     ) -> str:
         """Essaie chaque modèle dans l'ordre ; lève la dernière erreur.
 
         ``attempt_timeout_s`` remplace le plafond par défaut pour cet appel :
         le plan de recherche, par exemple, laisse son budget entier à chaque
         modèle au lieu de le découper en tentatives de 15 s.
+
+        ``max_attempts`` borne le nombre de modèles essayés pour cet appel : la
+        présélection passe ``1`` (un 429, un délai ou une réponse vide ne
+        déclenche pas un second modèle, les règles finissent la sélection).
+
+        ``overrides`` remplacent ponctuellement les réglages de génération
+        (``{**self.generation, **overrides}``) : la présélection demande 60
+        jetons et une température nulle sans toucher aux autres appels du même
+        modèle (plan de recherche, variantes de requêtes).
         """
         budget = float(attempt_timeout_s or self.attempt_timeout_s)
+        params = {**self.generation, **overrides}
+        steps = (
+            self.steps[: max(1, int(max_attempts))]
+            if max_attempts is not None
+            else self.steps
+        )
         last: Optional[BaseException] = None
         timed_out = False
-        for label, fn in self.steps:
+        for label, fn in steps:
             try:
-                return await asyncio.wait_for(_invoke(fn, prompt), timeout=budget)
+                return await asyncio.wait_for(
+                    _invoke(fn, prompt, params), timeout=budget
+                )
             except asyncio.TimeoutError as e:
                 last, timed_out = e, True
                 logger.warning(

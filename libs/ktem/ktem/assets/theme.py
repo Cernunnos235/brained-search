@@ -3,38 +3,65 @@ from typing import Iterable
 from gradio.themes import Soft
 from gradio.themes.utils import colors, fonts, sizes
 
-gray = colors.Color(
-    name="dark",
-    c50="#f9fafb",
-    c100="#edeef0",
-    c200="#e1e2e6",
-    c300="#d5d6dd",
-    c400="#cacbd5",
-    c500="#acadb7",
-    c600="#313138",
-    c700="#25252b",
-    c800="#19191e",
-    c900="#0d0d11",
-    c950="#010104",
+# Palette « console de recherche scientifique » (voir main.css pour les
+# variables --brained-* équivalentes) :
+#   fond #070B12, panneaux #0D1420, survol #111C2B, bordures #1D2A3B,
+#   texte #E6EDF5, texte secondaire #8FA3B8, accent cyan #49D6E8,
+#   validation #35D399, erreur #F87171.
+err_txt = "#f05656"
+
+err_dark = "rgba(248, 113, 113, 1)"  # #F87171
+err_dark_muted = "rgba(248, 113, 113, 0.75)"
+
+err = "rgba(248, 113, 113, 1)"  # #F87171
+err_muted = "rgba(239, 68, 68, 1)"
+
+# Neutres bleu-gris bâtis sur la palette sombre : le mode sombre se distingue
+# par la lumière (c950 = fond, c900 = panneau, c800 = bordure), pas par la
+# teinte. Les tons hauts restent francs pour des filets lisibles en clair.
+neutral = colors.Color(
+    name="abyss",
+    c50="#f6f8fb",
+    c100="#e6edf5",
+    c200="#c7d3e0",
+    c300="#8fa3b8",
+    c400="#64788c",
+    c500="#4b5d70",
+    c600="#3a4a5a",
+    c700="#2c3a49",
+    c800="#1d2a3b",
+    c900="#0d1420",
+    c950="#070b12",
 )
 
-err_txt = "#f05656"
-gradient = "linear-gradient(90deg, *primary_400 20%, *secondary_500 80%)"
-gradient_muted = "linear-gradient(90deg, *primary_500 20%, *secondary_600 80%)"
+# Accent unique cyan, centré sur #49D6E8 (c400) : un seul ton, pas de dégradé.
+accent = "*primary_400"
+accent_strong = "*primary_600"
+accent_strong_hover = "*primary_700"
+accent_soft = "*primary_100"
 
-err_dark = "rgba(228, 98, 98, 1)"
-err_dark_muted = "rgba(228, 98, 98, 0.75)"
-
-err = "rgba(255, 93, 93, 1)"
-err_muted = "rgba(237, 80, 80, 1)"
+cyan = colors.Color(
+    name="cyan",
+    c50="#f0fbfe",
+    c100="#d9f5fb",
+    c200="#b5ecf6",
+    c300="#84e0ef",
+    c400="#49d6e8",
+    c500="#2cc3d9",
+    c600="#1ba6bd",
+    c700="#1a849a",
+    c800="#1b6b7d",
+    c900="#1c5967",
+    c950="#123a44",
+)
 
 
 common = dict(
     # element colours
-    color_accent="*primary_400",
-    # shadows
-    shadow_drop="0 0px 5px 1px rgb(0 0 0 / 0.05)",
-    shadow_drop_lg="0 0 10px 3px rgba(0 0 0 / 0.06)",
+    color_accent=accent,
+    # shadows : nettes, courtes, jamais lumineuses
+    shadow_drop="0 1px 2px rgb(7 11 18 / 0.35)",
+    shadow_drop_lg="0 2px 6px rgb(7 11 18 / 0.45)",
     # layout atoms
     block_label_margin="*spacing_xl",
     block_label_padding="*spacing_xl",
@@ -43,54 +70,53 @@ common = dict(
     section_header_text_size="*text_lg",
     # buttons
     button_shadow="none",
-    button_shadow_active="*shadow_drop",
+    button_shadow_active="none",
     button_shadow_hover="none",
-    # button_large_radius="*radius_xxl",
-    # button_small_radius="*radius_xxl",
     # -----
 )
 dark_mode = dict(
     # body attributes
     body_text_color_subdued_dark="*neutral_300",
     # element colours
-    background_fill_secondary_dark="*neutral_950",
+    background_fill_secondary_dark="*neutral_900",
     border_color_accent_dark="rgba(255,255,255,0)",
-    border_color_primary_dark="*neutral_600",
-    color_accent_soft_dark="*secondary_400",
+    border_color_primary_dark="*neutral_800",
+    color_accent_soft_dark="*primary_950",
     # text
-    link_text_color_dark="*secondary_200",
-    link_text_color_active_dark="*secondary_300",
-    link_text_color_visited_dark="*secondary_400",
+    link_text_color_dark="*primary_300",
+    link_text_color_active_dark="*primary_200",
+    link_text_color_visited_dark="*primary_400",
     # layout atoms
-    block_label_background_fill_dark="*neutral_800",
+    block_label_background_fill_dark="*neutral_900",
     block_label_border_width_dark="0px",
-    block_label_text_color_dark="*primary_200",
+    block_label_text_color_dark="*neutral_200",
     block_shadow_dark="none",
-    block_title_text_color_dark="*primary_200",
+    block_title_text_color_dark="*neutral_200",
     panel_border_width_dark="0px",
     # component atoms
     checkbox_background_color_selected_dark="*primary_400",
-    checkbox_border_color_focus_dark="*primary_400",
-    checkbox_border_color_selected_dark="*primary_500",
+    checkbox_border_color_focus_dark="*primary_300",
+    checkbox_border_color_selected_dark="*primary_400",
     checkbox_label_background_fill_selected_dark="*primary_200",
-    checkbox_label_text_color_selected_dark="*neutral_700",
+    checkbox_label_text_color_selected_dark="*neutral_950",
     error_border_color_dark=err_dark,
     error_text_color_dark="*neutral_100",
     error_icon_color_dark=err_dark,
-    input_background_fill_dark="*neutral_600",
-    input_border_color_dark="*input_background_fill",
-    input_border_color_focus_dark="*input_background_fill",
-    input_placeholder_color_dark="*neutral_500",
-    loader_color_dark="*primary_200",
-    slider_color_dark="*primary_300",
-    stat_background_fill_dark="*secondary_100",
+    input_background_fill_dark="*neutral_900",
+    input_border_color_dark="*neutral_700",
+    input_border_color_focus_dark="*primary_400",
+    input_placeholder_color_dark="*neutral_400",
+    loader_color_dark="*primary_300",
+    slider_color_dark="*primary_400",
+    stat_background_fill_dark="*secondary_900",
     table_border_color_dark="*neutral_800",
     table_even_background_fill_dark="*neutral_900",
     table_odd_background_fill_dark="*neutral_800",
-    table_row_focus_dark="*neutral_600",
+    table_row_focus_dark="*neutral_700",
     # buttons
-    button_primary_background_fill_dark=gradient,
-    button_primary_background_fill_hover_dark=gradient_muted,
+    button_primary_background_fill_dark="*primary_400",
+    button_primary_background_fill_hover_dark="*primary_300",
+    button_primary_text_color_dark="#061015",
     button_secondary_background_fill_hover_dark="*neutral_700",
     button_cancel_background_fill_dark=err_dark,
     button_cancel_background_fill_hover_dark=err_dark_muted,
@@ -100,43 +126,45 @@ light_mode = dict(
     background_fill_secondary="*neutral_50",
     # body attributes
     body_background_fill="*background_fill_primary",
-    body_text_color_subdued="*neutral_600",
+    body_text_color_subdued="*neutral_500",
     border_color_accent="rgba(255,255,255,0)",
-    border_color_primary="*neutral_300",
-    color_accent_soft="*secondary_100",
+    border_color_primary="*neutral_200",
+    color_accent_soft=accent_soft,
     # text
-    link_text_color="*secondary_400",
-    link_text_color_visited="*secondary_700",
+    link_text_color="*primary_700",
+    link_text_color_visited="*primary_600",
     # layout atoms
     block_label_border_width="0px",
     block_label_background_fill="white",
-    block_label_text_color="*primary_600",
+    block_label_text_color="*neutral_500",
     block_shadow="none",
-    block_title_text_color="*primary_600",
+    block_title_text_color="*neutral_600",
     panel_border_width="0px",
     # component atoms
-    checkbox_background_color_selected="*primary_400",
-    checkbox_border_color_focus="*primary_400",
-    checkbox_border_color_selected="*primary_400",
+    checkbox_background_color_selected="*primary_600",
+    checkbox_border_color_focus="*primary_500",
+    checkbox_border_color_selected="*primary_600",
     checkbox_label_border_color="*primary_200",
     error_background_fill="*background_fill_primary",
     error_border_color=err_muted,
     error_text_color="*neutral_800",
-    input_background_fill="*neutral_200",
-    input_border_color="*input_background_fill",
-    input_border_color_focus="*input_background_fill",
-    input_placeholder_color="*neutral_500",
-    loader_color="*primary_300",
-    slider_color="*primary_400",
-    stat_background_fill="*secondary_300",
-    table_even_background_fill="*neutral_100",
-    table_odd_background_fill="*neutral_300",
+    input_background_fill="white",
+    input_border_color="*neutral_300",
+    input_border_color_focus="*primary_600",
+    input_placeholder_color="*neutral_400",
+    loader_color="*primary_500",
+    slider_color="*primary_600",
+    stat_background_fill="*secondary_100",
+    table_border_color="*neutral_200",
+    table_even_background_fill="white",
+    table_odd_background_fill="*neutral_100",
     table_row_focus="*secondary_200",
     # buttons
-    button_primary_background_fill=gradient_muted,
-    button_primary_background_fill_hover=gradient,
-    button_secondary_background_fill="*neutral_300",
-    button_secondary_background_fill_hover="*neutral_100",
+    button_primary_background_fill=accent_strong,
+    button_primary_background_fill_hover=accent_strong_hover,
+    button_primary_text_color="*neutral_50",
+    button_secondary_background_fill="*neutral_200",
+    button_secondary_background_fill_hover="*neutral_300",
     button_cancel_background_fill=err_muted,
     button_cancel_background_fill_hover=err,
     button_cancel_text_color="*neutral_50",
@@ -147,32 +175,44 @@ class Kotaemon(Soft):
     """
     Official theme of Kotaemon.
     Public version: https://huggingface.co/spaces/lone17/kotaemon
+
+    Visual direction: dark "scientific research console" — Inter for the UI,
+    Space Grotesk for the wordmark and large headings (loaded via @import in
+    assets/css/main.css), IBM Plex Mono for metadata and technical states.
     """
 
     def __init__(
         self,
         *,
-        primary_hue: colors.Color | str = colors.emerald,
-        secondary_hue: colors.Color | str = colors.blue,
-        neutral_hue: colors.Color | str = gray,
+        primary_hue: colors.Color | str = cyan,
+        secondary_hue: colors.Color | str = neutral,
+        neutral_hue: colors.Color | str = neutral,
         spacing_size: sizes.Size | str = sizes.spacing_md,
-        radius_size: sizes.Size | str = sizes.radius_md,
+        radius_size: sizes.Size | str = sizes.radius_sm,
         text_size: sizes.Size | str = sizes.text_md,
-        font: fonts.Font
-        | str
-        | Iterable[fonts.Font | str] = (
-            fonts.GoogleFont("Quicksand"),
+        font: fonts.Font | str | Iterable[fonts.Font | str] = (
+            fonts.GoogleFont("Inter", weights=(400, 500, 600, 700)),
             "ui-sans-serif",
+            "system-ui",
+            "-apple-system",
+            "Segoe UI",
             "sans-serif",
         ),
-        font_mono: fonts.Font
-        | str
-        | Iterable[fonts.Font | str] = (
-            fonts.GoogleFont("IBM Plex Mono"),
+        font_mono: fonts.Font | str | Iterable[fonts.Font | str] = (
+            fonts.GoogleFont("IBM Plex Mono", weights=(400, 500, 600)),
             "ui-monospace",
+            "SFMono-Regular",
+            "Menlo",
+            "Consolas",
             "monospace",
         ),
     ):
+        # ``fonts.GoogleFont`` ne produit qu'un ``@import`` vers Google Fonts :
+        # sur une installation isolée (Docker sans accès Internet) le
+        # téléchargement échoue sans erreur et ce sont les familles système
+        # listées ensuite qui s'appliquent. Elles sont donc obligatoires, et
+        # tout ajout de police locale doit passer par un ``@font-face`` dans
+        # ``assets/css/main.css`` (chemin autorisé par ``ALLOWED_PATHS``).
         super().__init__(
             primary_hue=primary_hue,
             secondary_hue=secondary_hue,

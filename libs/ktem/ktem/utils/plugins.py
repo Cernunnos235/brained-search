@@ -7,7 +7,7 @@ persistés (allowlist, racine, état du tableau de bord) dans
 ``ktem.brained_search_bridge``.
 
 Ce module est un **pont**, pas un résolveur : les fonctions du socle sont
-importées ici, une fois, sous leur nom public. Un décalage de version se voit
+importées ici, une fois, sous leur name public. Un décalage de version se voit
 donc au démarrage — un message explicite dit quelle fonction manque — au lieu
 de produire une cascade de formes d'appel décidées à l'exécution.
 
@@ -21,9 +21,9 @@ Noms convenus :
 ``read_plugin_file``     lire un fichier de travail (texte)
 ``write_plugin_file``    écrire un fichier de travail (texte)
 ``test_plugin``          exécuter le plugin une fois, **sans l'activer**
-``create_snapshot``      figer les fichiers de travail dans ``versions/vNNNN``
-``activate_version``     charger un snapshot, ou les fichiers de travail
-``create_plugin``        créer le squelette d'un plugin (gabarit par cible)
+``create_snapshot``      figer les working files dans ``versions/vNNNN``
+``activate_version``     charger un snapshot, ou les working files
+``create_plugin``        créer le squelette d'un plugin (gabarit par target)
 ``validate_plugin_folder`` valider sans exécuter (manifeste, syntaxe, entry point)
 ``plugin_template``      montrer un gabarit sans rien créer
 ``record_plugin_test``   enregistrer un verdict de test (empreinte SHA-256)
@@ -41,7 +41,7 @@ Les signatures exposées par **ce module** ; le pont adapte celles du socle
     read_plugin_file(root, name, filename)
     write_plugin_file(root, name, filename, content)
     test_plugin(root, name, brief, keyword_sets, languages)
-    activate_version(root, name, version)   # version None = fichiers de travail
+    activate_version(root, name, version)   # version None = working files
     create_plugin(root, name, target, uses, template="echo")
     validate_plugin_folder(root, name)
     plugin_template(target, uses="both", template="echo", name="mon_plugin")
@@ -66,6 +66,7 @@ import html
 import json
 import re
 import secrets
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -78,14 +79,14 @@ class PluginApiUnavailable(RuntimeError):
     """API de gestion des plugins incomplète (le socle ne fournit pas tout).
 
     Levée **à l'import de ce module** : un décalage de version se voit au
-    démarrage, avec le nom de la fonction manquante, plutôt que par une suite
+    démarrage, avec le name de la fonction manquante, plutôt que par une suite
     de replis décidés à l'exécution.
     """
 
     def __init__(self, name: str, detail: str = ""):
         message = (
-            f"L'API de gestion des plugins `{name}` est indisponible : "
-            "l'onglet Plugins ne peut pas être construit."
+            f"LThe plugin management API `{name}` est indisponible : "
+            "l` is unavailable: the Plugins tab cannot be built."
         )
         if detail:
             message = f"{message} {detail}"
@@ -143,7 +144,7 @@ try:
     from ktem.brained_search_bridge import (
         set_pipeline_plugins_root as _set_pipeline_plugins_root,
     )
-except ImportError as exc:  # pragma: no cover - dépend des versions installées
+except ImportError as exc:  # pragma: no cover - dépend des versions installedes
     raise PluginApiUnavailable(
         getattr(exc, "name", "") or "socle",
         detail=(
@@ -160,7 +161,7 @@ PLUGIN_FILES = ("plugin.py", "manifest.json", "config.toml", "README.md")
 #: Taille maximale d'un rendu de sortie de test dans l'UI (caractères).
 MAX_OUTPUT_CHARS = 4000
 
-#: Fichiers qui composent l'empreinte d'une version testée : ceux que le
+#: Fichiers qui composent l'empreinte d'une version testede : ceux que le
 #: chargeur lit réellement (le ``README.md`` n'influe pas sur l'exécution).
 FINGERPRINT_FILES = ("plugin.py", "manifest.json", "config.toml")
 #: Trace des tests, sous ``saves/`` : une entrée par plugin.
@@ -180,10 +181,10 @@ AUTHORIZATION_TTL_S = 900
 AUTHORIZATION_MAX_ENTRIES = 20
 #: États de test affichés par l'interface et l'assistant.
 TEST_STATE_LABELS = {
-    "never": "jamais testé",
-    "tested": "testé",
-    "failed": "test en échec",
-    "stale": "modifié depuis le test",
+    "never": "never tested",
+    "tested": "tested",
+    "failed": "test failed",
+    "stale": "changed since the test",
 }
 
 
@@ -191,7 +192,7 @@ TEST_STATE_LABELS = {
 # Racine, allowlist, état du tableau de bord
 # ---------------------------------------------------------------------------
 def plugins_root(root: str | Path | None = None) -> Path:
-    """Racine résolue (argument, sinon ``BRAINED_PIPELINE_PLUGINS_DIR``)."""
+    """Racine résolue (argument, sino ``BRAINED_PIPELINE_PLUGINS_DIR``)."""
     return _plugins_root(root)
 
 
@@ -213,7 +214,7 @@ def _dashboard_state(state: Any, root: str | Path | None) -> dict[str, Any]:
     """État de tableau de bord avec les clés garanties pour l'UI.
 
     Le pont du socle rend déjà cette forme ; ce passage à zéro comble les
-    champs facultatifs (racine non résolue, listes absentes) pour que la page
+    champs facultatifs (racine no résolue, listes absentes) pour que la page
     n'ait jamais à tester un ``None``. Les autres clés du pont (``sources``,
     ``persisted``, ``preview``…) sont conservées telles quelles : l'export JSON
     de l'état les reprend.
@@ -289,22 +290,22 @@ def export_state(root: str | Path | None = None) -> dict[str, Any]:
 # Tableau et formatage
 # ---------------------------------------------------------------------------
 def table_rows(state: dict[str, Any]) -> list[list[Any]]:
-    """Lignes du tableau : installé, dans la liste, actif, puis métadonnées.
+    """Lignes du tableau : installed, in list, active, puis métadonnées.
 
-    « actif » exige les deux conditions réellement appliquées par le
+    « active » exige les deux conditions réellement appliquées par le
     chargeur : ``enabled = true`` **et** présence dans l'allowlist.
     """
     rows: list[list[Any]] = []
     for plugin in state.get("plugins") or []:
         versions = plugin.get("versions") or []
-        active = plugin.get("active_version") or "fichiers de travail"
+        active = plugin.get("active_version") or "working files"
         errors = plugin.get("errors") or []
-        installed = "oui" if plugin.get("name") else "non"
-        in_list = "oui" if plugin.get("allowed") else "non"
+        installed = "yes" if plugin.get("name") else "no"
+        in_list = "yes" if plugin.get("allowed") else "no"
         active_plugin = bool(plugin.get("enabled")) and bool(plugin.get("allowed"))
         source = str(plugin.get("source") or "")
         source_label = (
-            "version active" if source == "version" else "fichiers de travail"
+            "active version" if source == "version" else "working files"
         )
         effective = plugin.get("effective_path") or plugin.get("path") or "—"
         rows.append(
@@ -312,7 +313,7 @@ def table_rows(state: dict[str, Any]) -> list[list[Any]]:
                 str(plugin.get("name", "")),
                 installed,
                 in_list,
-                "oui" if active_plugin else "non",
+                "yes" if active_plugin else "no",
                 str(plugin.get("target") or "—"),
                 str(plugin.get("uses") or "—"),
                 ", ".join(plugin.get("profiles") or PIPELINE_PROFILES),
@@ -328,19 +329,19 @@ def table_rows(state: dict[str, Any]) -> list[list[Any]]:
 
 
 TABLE_HEADERS = [
-    "nom",
-    "installé",
-    "dans la liste",
-    "actif",
-    "cible",
-    "usages",
-    "profils",
+    "name",
+    "installed",
+    "in list",
+    "active",
+    "target",
+    "uses",
+    "profiles",
     "source",
-    "chemin effectif",
-    "version active",
+    "effective path",
+    "active version",
     "versions",
-    "erreurs",
-    "dernier test",
+    "errors",
+    "last test",
 ]
 
 
@@ -365,12 +366,12 @@ def bounded_text(value: Any, limit: int = MAX_OUTPUT_CHARS) -> str:
         except (TypeError, ValueError):
             text = repr(value)
     if len(text) > limit:
-        text = text[:limit] + f"\n… [tronqué, {len(text)} caractères]"
+        text = text[:limit] + f"\n… [truncated, {len(text)} chars]"
     return text
 
 
 def parse_csv(raw: Any) -> list[str]:
-    """Découpe sur les virgules (liste d'éléments non vides)."""
+    """Découpe sur les virgules (liste d'éléments no vides)."""
     if isinstance(raw, (list, tuple)):
         items = [str(item).strip() for item in raw]
     else:
@@ -381,7 +382,7 @@ def parse_csv(raw: Any) -> list[str]:
 def parse_key_values(raw: Any) -> tuple[dict[str, str], list[str]]:
     """Lit des lignes ``clé = valeur`` (les clés libres d'un plugin).
 
-    Retourne ``(valeurs, erreurs)``. Une ligne vide est ignorée ; une ligne
+    Retourne ``(valeurs, errors)``. Une line vide est ignorée ; une ligne
     sans ``=`` ou avec une clé vide produit une erreur lisible, sans jamais
     recopier la valeur (elle peut être un secret).
     """
@@ -394,7 +395,7 @@ def parse_key_values(raw: Any) -> tuple[dict[str, str], list[str]]:
         key, separator, value = stripped.partition("=")
         key = key.strip()
         if not separator or not key:
-            errors.append(f"ligne {lineno} : « clé = valeur » attendu")
+            errors.append(f"line {lineno} : expected “key = value”")
             continue
         values[key] = value.strip()
     return values, errors
@@ -427,25 +428,21 @@ def page_link_html(raw: Any) -> str:
     url = _safe_http_url(raw)
     if not url:
         return (
-            "<p>Saisissez d'abord une adresse absolue "
-            "<code>http(s)://</code> ; rien n'est récupéré par l'application.</p>"
+            "<p>Enter an absolute <code>http(s)://</code> address first; nothing is fetched by the app.</p>"
         )
     escaped = html.escape(url, quote=True)
     return (
         '<p><a href="'
         + escaped
-        + '" target="_blank" rel="noopener noreferrer">Ouvrir la page de '
-        + "téléchargement : "
+        + '" target="_blank" rel="noopener noreferrer">Open the download page '
+        + "download: "
         + html.escape(url)
-        + "</a></p>"
-        "<p><small>Aucun contenu distant n'est intégré ; l'archive se "
-        "télécharge dans le navigateur puis s'importe avec "
-        "« Importer une archive de plugin ».</small></p>"
+        + "</a></p><p><small>No remote content is embedded; the archive is downloaded in the browser, then imported with “Import a plugin archive”.</small></p>"
     )
 
 
 # ---------------------------------------------------------------------------
-# Page de téléchargement : URL persistée dans les sauvegardes
+# Page de download: URL persistée dans les sauvegardes
 # ---------------------------------------------------------------------------
 _DOWNLOAD_PAGE_FILE = "plugins_page.json"
 
@@ -521,6 +518,7 @@ def test_plugin(
     keyword_sets: Iterable[Iterable[str]],
     languages: Iterable[str],
     services: Any = None,
+    allow_network: bool = False,
 ):
     """Exécute le plugin une fois, **désactivé compris**, sans l'activer.
 
@@ -529,14 +527,16 @@ def test_plugin(
     ``isolate=True`` parce qu'un essai exécute du code fraîchement écrit —
     il tourne dans un sous-processus à l'environnement vidé, au réseau coupé
     sauf déclaration du manifeste, tué à l'expiration du délai
-    (:mod:`brained_search.search_plugins.sandbox`). Les ``services`` de
-    l'application ne traversent donc pas : le bac à sable reconstruit les
-    services par défaut (``fetch_url`` gardé, sans clé). Le code du plugin est
-    **importé et exécuté** : c'est ce qui distingue un test d'une validation
-    (:func:`validate_plugin_folder`).
+    (:mod:`brained_search.search_plugins.sandbox`). ``allow_network`` ouvre le
+    réseau **pour ce test seulement** quand le manifeste ne le déclare pas
+    (accord humain ponctuel ; le ``manifest.json`` n'est pas modifié). Les
+    ``services`` de l'application ne traversent donc pas : le bac à sable
+    reconstruit les services par défaut (``fetch_url`` gardé, sans clé). Le
+    code du plugin est **importé et exécuté** : c'est ce qui distingue un test
+    d'une validation (:func:`validate_plugin_folder`).
 
     Le verdict est enregistré (:func:`record_plugin_test`) avec l'empreinte des
-    fichiers testés, ce qui permet ensuite de signaler « modifié depuis le
+    fichiers testeds, ce qui permet ensuite de signaler « modifié depuis le
     test » au lieu de présenter un code modifié comme vérifié.
     """
     report = _test_plugin(
@@ -548,6 +548,7 @@ def test_plugin(
         services=services,
         include_disabled=True,
         isolate=True,
+        allow_network=bool(allow_network),
     )
     if isinstance(report, dict):
         record_plugin_test(root, name, report)
@@ -582,18 +583,24 @@ def _write_authorizations(data: dict[str, Any]) -> None:
 
 
 def _test_scope(
-    brief: Any, keyword_sets: Iterable[Iterable[str]], languages: Iterable[str]
+    brief: Any,
+    keyword_sets: Iterable[Iterable[str]],
+    languages: Iterable[str],
+    allow_network: bool = False,
 ) -> str:
-    """Empreinte des paramètres du test (brief, ensembles, langues).
+    """Empreinte des paramètres du test (brief, ensembles, langues, réseau).
 
     L'autorisation porte sur **ce** test, pas sur « un test » : un jeton obtenu
-    pour un brief ne permet pas d'en exécuter un autre.
+    pour un brief ne permet pas d'en exécuter un autre. Le réseau ponctuel fait
+    partie de l'empreinte : l'agent ne peut pas demander plus de réseau que ce
+    que l'utilisateur a accordé dans le jeton.
     """
     payload = json.dumps(
         {
             "brief": str(brief or ""),
             "sets": [[str(term) for term in terms] for terms in keyword_sets],
             "langs": [str(code) for code in languages],
+            "allow_network": bool(allow_network),
         },
         sort_keys=True,
         ensure_ascii=False,
@@ -607,6 +614,7 @@ def issue_test_authorization(
     brief: str,
     keyword_sets: Iterable[Iterable[str]],
     languages: Iterable[str],
+    allow_network: bool = False,
 ) -> dict[str, Any]:
     """Délivre un jeton de test à usage unique — **geste de l'interface**.
 
@@ -615,13 +623,17 @@ def issue_test_authorization(
     bout de :data:`AUTHORIZATION_TTL_S` secondes et ne sert qu'une fois. Aucun
     modèle ne peut le produire : il est tiré ici, avec :mod:`secrets`, et seul
     le fichier d'autorisations le connaît.
+
+    ``allow_network`` grave l'accord réseau **ponctuel** dans le jeton (et dans
+    son empreinte ``scope``) : un jeton émis ``False`` ne peut jamais servir à
+    un test avec réseau, quelle que soit la demande de l'agent.
     """
     sets = [[str(term) for term in terms] for terms in keyword_sets]
     langs = [str(code) for code in languages]
     fingerprint = plugin_fingerprint(root, name)
     if not fingerprint:
         raise ValueError(
-            f"Plugin `{name}` introuvable dans la racine : rien à autoriser."
+            f"Plugin `{name}` not found in the root: nothing to authorize."
         )
     token = secrets.token_hex(16)
     now = datetime.now(timezone.utc)
@@ -631,10 +643,11 @@ def issue_test_authorization(
         "root": str(plugins_root(root)),
         "name": str(name),
         "fingerprint": fingerprint,
-        "scope": _test_scope(brief, sets, langs),
+        "scope": _test_scope(brief, sets, langs, allow_network=bool(allow_network)),
         "brief": bounded_text(brief, 200),
         "keyword_sets": len(sets),
         "languages": langs,
+        "allow_network": bool(allow_network),
         "created_at": now.isoformat(timespec="seconds"),
         "expires_at": datetime.fromtimestamp(expires, timezone.utc).isoformat(
             timespec="seconds"
@@ -659,9 +672,9 @@ def issue_test_authorization(
         "expires_at": record["expires_at"],
         "ttl_s": AUTHORIZATION_TTL_S,
         "hint": (
-            "Collez ce jeton dans la conversation, pour l'agent : il ne vaut "
-            "que pour ce plugin, ces fichiers et ces paramètres de test, une "
-            "seule fois."
+            "Paste this token into the conversation, for the agent: it is "
+            "only valid for this plugin, these files and these test settings, "
+            "once."
         ),
     }
 
@@ -680,20 +693,25 @@ def consume_test_authorization(
     racine, obtenu pour d'autres paramètres ou pour un code depuis modifié est
     refusé : l'accord de l'utilisateur porte sur un test précis, pas sur
     « exécuter ce plugin » en général.
+
+    Le réseau ponctuel fait partie des paramètres liés : ``allow_network`` vaut
+    exactement ce que l'utilisateur a accordé dans le jeton (``False`` pour un
+    jeton ancien). Un agent ne peut donc pas obtenir plus de réseau que la case
+    cochée lors de l'émission.
     """
     wanted = str(token or "").strip()
     if not wanted:
         raise ValueError(
-            "Test refusé : `authorization` est requis. L'utilisateur doit "
-            "cliquer « Autoriser un test par l'agent » dans Resources → "
-            "Plugins, puis vous donner le jeton."
+            "Test refused: `authorization` is required. The user must "
+            "click “Grant a test by the agent” in Resources → "
+            "Plugins, then give you the token."
         )
     data = _read_authorizations()
     record = data.get(wanted)
     if not isinstance(record, dict):
-        raise ValueError("Test refusé : jeton d'autorisation inconnu.")
+        raise ValueError("Test refused: unknown authorization token.")
     if record.get("used_at"):
-        raise ValueError("Test refusé : jeton déjà utilisé (usage unique).")
+        raise ValueError("Test refused: token already used (single use).")
     expires = str(record.get("expires_at") or "")
     try:
         expired = (
@@ -705,31 +723,134 @@ def consume_test_authorization(
     if expired:
         data.pop(wanted, None)
         _write_authorizations(data)
-        raise ValueError("Test refusé : jeton expiré, demandez-en un autre.")
+        raise ValueError("Test refused: token expired, ask for another one.")
     if str(record.get("name")) != str(name) or str(record.get("root")) != str(
         plugins_root(root)
     ):
         raise ValueError(
-            "Test refusé : ce jeton autorise un autre plugin ou une autre racine."
+            "Test refused: this token authorizes another plugin or another root."
         )
     current = plugin_fingerprint(root, name)
     if not current or current != str(record.get("fingerprint") or ""):
         data.pop(wanted, None)
         _write_authorizations(data)
         raise ValueError(
-            "Test refusé : les fichiers du plugin ont changé depuis " "l'autorisation."
+            "Test refused: the plugin files changed since the authorization."
         )
     sets = [[str(term) for term in terms] for terms in keyword_sets]
     langs = [str(code) for code in languages]
-    if _test_scope(brief, sets, langs) != str(record.get("scope") or ""):
+    # Le réseau ponctuel fait partie des paramètres liés : on le relit depuis
+    # le jeton (``False`` pour un jeton ancien), on ne le laisse jamais choisir
+    # à l'appelant.
+    allowed_network = bool(record.get("allow_network", False))
+    if _test_scope(brief, sets, langs, allow_network=allowed_network) != str(
+        record.get("scope") or ""
+    ):
         raise ValueError(
-            "Test refusé : les paramètres diffèrent de ceux autorisés (brief, "
-            "ensembles de mots-clés ou langues)."
+            "Test refused: the parameters differ from the authorized ones (brief, "
+            "keyword sets, languages or network)."
         )
     record["used_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     data[wanted] = record
     _write_authorizations(data)
     return record
+
+
+def authorize_and_test_plugin(
+    root: str | Path,
+    name: str,
+    brief: str,
+    keyword_sets: Iterable[Iterable[str]],
+    languages: Iterable[str],
+    *,
+    allow_network: bool = False,
+) -> dict[str, Any]:
+    """Autorise **et** exécute un test en un clic, dans le bac à sable isolé.
+
+    C'est le pendant « en un geste » du jeton copié-collé (:func:`issue_test_
+    authorization` + :func:`consume_test_authorization`) : l'accord humain reste
+    **strictement hors de la conversation** — un clic de l'interface émet le
+    jeton puis le consomme immédiatement, donc aucun jeton ne reste traînard ni
+    réutilisable, et la trace d'audit enregistre le test autorisé par l'humain.
+    Le test lui-même tourne **toujours** dans le sous-processus isolé
+    (``services=None``) : rien de l'application, aucune clé, ne le traverse.
+
+    ``allow_network`` ouvre le réseau pour **ce test uniquement** (le
+    ``manifest.json`` n'est pas modifié) ; il est gravé dans le jeton émis puis
+    immédiatement consommé, exactement comme dans le flux copié-collé.
+
+    Retourne un dictionnaire structuré (sans secret, sans jeton réutilisable) :
+    ``{ok, plugin, authorization_used, allow_network, result, test_state,
+    duration_ms, error}``. Une validation en échec avant exécution ne consume
+    pas le jeton et laisse le plugin **désactivé**, l'allowlist inchangée.
+    """
+    sets = [[str(term) for term in terms] for terms in keyword_sets]
+    langs = [str(code) for code in languages]
+    brief_text = str(brief or "")
+    allowed_network = bool(allow_network)
+    started = time.monotonic()
+
+    def _fail(error: str, **extra: Any) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "ok": False,
+            "plugin": str(name or ""),
+            "authorization_used": False,
+            "allow_network": allowed_network,
+            "result": None,
+            "test_state": plugin_test_state(root, name),
+            "duration_ms": round((time.monotonic() - started) * 1000.0, 1),
+            "error": error,
+        }
+        result.update(extra)
+        return result
+
+    # L'émission échoue proprement (plugin introuvable, etc.) sans rien exécuter.
+    try:
+        granted = issue_test_authorization(
+            root, name, brief_text, sets, langs, allow_network=allowed_network
+        )
+    except Exception as exc:  # noqa: BLE001 - l'UI affiche, elle ne lève pas
+        return _fail(f"authorization refused: {type(exc).__name__}: {exc}")
+
+    token = str(granted.get("token") or "")
+    # Validation implicite avant de consommer le jeton : un plugin dont le
+    # manifeste ou la syntaxe ne tient pas n'a pas besoin d'être exécuté, et un
+    # test refusé ne doit pas brûler l'autorisation.
+    validation = validate_plugin_folder(root, name)
+    if not validation.get("ok"):
+        return _fail(
+            "static validation failed: no test executed",
+            validation=validation,
+            hint=(
+                "The token was not consumed; it stays valid until it expires."
+            ),
+        )
+
+    try:
+        consume_test_authorization(root, name, token, brief_text, sets, langs)
+    except Exception as exc:  # noqa: BLE001
+        return _fail(f"authorization refused: {type(exc).__name__}: {exc}")
+
+    # Le jeton est consommé : le test est enregistré par ``test_plugin``.
+    report = test_plugin(
+        root,
+        name,
+        brief_text,
+        sets,
+        langs,
+        services=None,
+        allow_network=allowed_network,
+    )
+    return {
+        "ok": bool(report.get("ok")) if isinstance(report, dict) else False,
+        "plugin": report.get("name") if isinstance(report, dict) else str(name),
+        "authorization_used": True,
+        "allow_network": allowed_network,
+        "result": report if isinstance(report, dict) else None,
+        "test_state": plugin_test_state(root, name),
+        "duration_ms": round((time.monotonic() - started) * 1000.0, 1),
+        "error": "",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -788,7 +909,7 @@ def _entry_fingerprint(entry: dict[str, Any]) -> str:
     """SHA-256 des fichiers que le chargeur lit pour ce plugin.
 
     Le dossier **effectif** est utilisé : quand un snapshot est actif, c'est son
-    code qui s'exécute, pas celui des fichiers de travail.
+    code qui s'exécute, pas celui des working files.
     """
     base = Path(str(entry.get("effective_path") or entry.get("path") or ""))
     digest = hashlib.sha256()
@@ -905,7 +1026,7 @@ def _with_test_state(
 
 
 def _test_cell(plugin: dict[str, Any]) -> str:
-    """Cellule « dernier test » du tableau : état, date et durée."""
+    """Cellule « last test » du tableau : état, date et durée."""
     state = str(plugin.get("test_state") or "never")
     label = TEST_STATE_LABELS.get(state, state)
     record = (
@@ -937,7 +1058,7 @@ def create_plugin(
     uses: str,
     template: str = "echo",
 ):
-    """Crée le squelette d'un plugin, **désactivé** (gabarit par cible)."""
+    """Crée le squelette d'un plugin, **désactivé** (gabarit par target)."""
     return _create_plugin(root, name, target, uses, template=template)
 
 
@@ -954,7 +1075,7 @@ def export_plugin_archive(root: str | Path, name: str) -> Path:
         directory = saves.saves_dir() / "plugins"
         directory.mkdir(parents=True, exist_ok=True)
         # le nom vient de la liste des plugins, mais on ne construit jamais un
-        # chemin à partir d'un nom non nettoyé
+        # chemin à partir d'un nom no nettoyé
         target = directory / (Path(str(name)).name + ".zip")
         target.write_bytes(bytes(payload))
         return target
@@ -1056,8 +1177,7 @@ def url_security_warning(url: str) -> str:
     warnings: list[str] = []
     if parts.username or parts.password:
         warnings.append(
-            "l'URL contient des identifiants (`user:pass@`) : ils seraient "
-            "enregistrés en clair dans `config.toml` et le socle refuse ces URL"
+            "the URL contains credentials (`user:pass@`): they would be stored in plain text in `config.toml` and the base refuses such URLs"
         )
     risky: list[str] = []
     try:
@@ -1069,8 +1189,8 @@ def url_security_warning(url: str) -> str:
     if risky:
         shown = ", ".join(sorted(set(risky))[:5])
         warnings.append(
-            f"des paramètres ressemblent à un jeton ({shown}) : préférez une "
-            "clé côté serveur, car l'URL est stockée en clair dans `config.toml`"
+            f"query parameters look like a token ({shown}): prefer a "
+            "server-side key, because the URL is stored in plain text in `config.toml`"
         )
     return "; ".join(warnings)
 
@@ -1086,10 +1206,7 @@ def restart_hosted_mcp(app) -> str:
     """
     if getattr(app, "settings_state", None) is None:
         return (
-            "Redémarrage du serveur MCP hébergé indisponible ici : redémarrez "
-            "l'application pour que `tools/list` reflète les outils des "
-            "plugins. Le serveur MCP autonome (autre processus) n'est pas "
-            "redémarré ici : relancez-le."
+            "Hosted MCP server restart unavailable here: restart the app so `tools/list` reflects the plugin tools. The standalone MCP server (separate process) is not restarted here: restart it."
         )
     try:
         from ktem.mcp.server import restart_mcp_server
@@ -1097,24 +1214,22 @@ def restart_hosted_mcp(app) -> str:
         raw = str(restart_mcp_server(app))
     except Exception as exc:  # noqa: BLE001
         return (
-            f"Redémarrage du serveur MCP hébergé impossible ({exc}) : "
-            "redémarrez l'application pour que `tools/list` reflète les outils "
-            "des plugins. Le serveur MCP autonome (autre processus) n'est pas "
-            "redémarré ici : relancez-le."
+            f"Hosted MCP server restart failed ({exc}): "
+            "restart the app for `tools/list` to reflect the plugin tools. "
+            "The standalone MCP server (another process) is not restarted "
+            "here: restart it separately."
         )
     lowered = raw.lower()
     if "restarted" in lowered:
         return (
-            "Serveur MCP hébergé redémarré : `tools/list` reflète les outils "
-            "exposés."
+            "Hosted MCP server restarted: `tools/list` reflects the exposed tools."
         )
     if "disabled" in lowered:
         return (
-            "Sélection enregistrée ; endpoint MCP hébergé désactivé "
-            "(`BRAINED_MCP_TOKEN` absent) : appliqué au prochain démarrage."
+            "Selection saved; hosted MCP endpoint disabled (`BRAINED_MCP_TOKEN` absent): applied on next startup."
         )
     if "could not restart" in lowered:
-        return "Endpoint MCP hébergé non redémarré (voir les logs)."
+        return "Hosted MCP endpoint not restarted (see logs)."
     return raw
 
 
@@ -1170,15 +1285,15 @@ def run_direct_plugin(
 
 
 # ---------------------------------------------------------------------------
-# Brouillons de plugin : ``saves/plugin_drafts/<nom>.json``
+# Bryesllons de plugin : ``saves/plugin_drafts/<nom>.json``
 # ---------------------------------------------------------------------------
-#: Sous-dossier de ``saves/`` qui porte les brouillons. Il est **distinct** de
-#: la racine des plugins (``saves/plugins/``) : un brouillon est une donnée,
+#: Sous-dossier de ``saves/`` qui porte les bryesllons. Il est **distinct** de
+#: la racine des plugins (``saves/plugins/``) : un bryesllon est une donnée,
 #: jamais un dossier de plugin, et les deux ne se mélangent plus dans un même
 #: dossier.
 DRAFTS_KIND = "plugin_drafts"
 
-#: Ancien emplacement des brouillons (dans la racine des plugins). Lu, jamais
+#: Ancien emplacement des bryesllons (dans la racine des plugins). Lu, jamais
 #: écrit : une version précédente y écrivait ``<nom>.json``.
 LEGACY_DRAFTS_KIND = "plugins"
 
@@ -1203,7 +1318,7 @@ def plugin_draft_definition(
     url: str,
     title: str = "",
 ) -> dict[str, Any]:
-    """Définition complète d'un brouillon, **sans rien installer**.
+    """Définition complète d'un bryesllon, **sans rien installer**.
 
     C'est exactement ce que :func:`create_url_plugin` écrirait — URL validée,
     ``mode``, ``title``, ``manifest`` et ``config`` normalisés — plus
@@ -1224,7 +1339,7 @@ def plugin_draft_definition(
 
 
 def save_plugin_draft(name, definition, overwrite: bool = False) -> Path:
-    """Enregistre un brouillon dans ``saves/plugin_drafts/``, sans l'installer.
+    """Enregistre un bryesllon dans ``saves/plugin_drafts/``, sans l'installer.
 
     Le brouillon est une **donnée** : aucun dossier de plugin n'est créé,
     aucune allowlist n'est touchée et aucun code n'est exécuté. Un brouillon
@@ -1233,7 +1348,7 @@ def save_plugin_draft(name, definition, overwrite: bool = False) -> Path:
     brouillon avec un plugin installé.
     """
     if not isinstance(definition, dict):
-        raise ValueError("La définition d'un brouillon doit être un objet JSON.")
+        raise ValueError("A draft definition must be a JSON object.")
     draft = dict(definition)
     label = str(name or draft.get("name") or "").strip()
     if not label:
@@ -1312,16 +1427,16 @@ def install_plugin_draft(
     url = str(payload.get("url") or "").strip()
     if not url:
         raise ValueError(
-            f"Brouillon `{name}` sans URL : il n'a pas été écrit par le "
-            "formulaire « Créer un plugin depuis une URL »."
+            f"Draft `{name}` has no URL: it was not written by the "
+            "“Create a plugin from a URL” form."
         )
     label = str(payload.get("name") or name).strip()
     root_path = plugins_root(root)
     if (root_path / label).exists() and not overwrite:
         raise ValueError(
-            f"Un dossier `{label}` existe déjà dans `{root_path}` : rien n'a "
-            "été écrasé. Choisissez un autre nom ou relancez le « Créer » de "
-            "l'interface pour le remplacer explicitement."
+            f"A folder `{label}` already exists in `{root_path}`: nothing was "
+            "overwritten. Choose another name or re-run the UI “Create” to "
+            "replace it explicitly."
         )
     created = create_url_plugin(root_path, label, url, str(payload.get("title") or ""))
     validation = validate_plugin_folder(root_path, label)
@@ -1337,8 +1452,7 @@ def install_plugin_draft(
         "validation": validation,
         "test_state": plugin_test_state(root_path, label),
         "next": (
-            "Testez le plugin (jeton d'autorisation), puis activez-le dans "
-            "Resources → Plugins : l'installation ne l'active jamais."
+            "Test the plugin (authorization token), then enable it in Resources → Plugins: installation never enables it."
         ),
     }
 
@@ -1352,7 +1466,7 @@ def _installed_definition(root: str | Path | None, name: str) -> dict[str, Any]:
     state = safe_dashboard_state(root)
     plugin = find_plugin(state, name)
     if plugin is None:
-        raise ValueError(f"Aucun brouillon ni plugin installé nommé `{name}`.")
+        raise ValueError(f"No draft or installed plugin named `{name}`.")
     return {field: plugin.get(field) for field in _INSTALLED_FIELDS}
 
 

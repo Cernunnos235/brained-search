@@ -1,6 +1,10 @@
 from typing import Optional, Type, overload
 
-from ktem.utils.pool_prune import prune_pool_entries
+from ktem.utils.pool_prune import (
+    prune_pool_entries,
+    retire_pool_entries,
+    retired_names,
+)
 from ktem.utils.pool_rename import apply_pool_renames, pool_renames, resolve_pool_name
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -79,6 +83,13 @@ class LLMManager:
                         )
                         session.add(item)
                         session.commit()
+
+        # retire les entrées des **modèles retirés du catalogue** par leur
+        # fournisseur (flowsettings.KH_POOL_RETIRED) : elles resteraient
+        # proposées dans tous les menus pour échouer à chaque appel (404).
+        # Avant l'élagage des clés vides : une entrée retirée peut avoir une
+        # clé remplie, et c'est bien le modèle qui n'existe plus.
+        retire_pool_entries(LLMTable, engine, retired_names("llm"))
 
         # retire les entrées des fournisseurs dont la clé API n'est pas
         # remplie (vide ou placeholder) : elles ne doivent pas apparaître

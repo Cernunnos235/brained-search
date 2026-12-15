@@ -269,6 +269,21 @@ def _run(cases: list[dict], values: dict[str, dict[str, float]]) -> dict:
     }
 
 
+def _memory_run(cases: list[dict], values: dict[str, dict[str, float]]) -> dict:
+    """Comme ``_run`` mais avec des métriques mémoire pour chaque cas."""
+    return _run(
+        cases,
+        {
+            case["id"]: {
+                "memory_recall_ms": 200.0,
+                "urls_from_memory": 1.0,
+                **values.get(case["id"], {}),
+            }
+            for case in cases
+        },
+    )
+
+
 def test_a_gain_beyond_the_noise_is_a_gain():
     cases = [_case(f"c{index}") for index in range(6)]
     before = _run(cases, {case["id"]: {"duration_s": 40.0} for case in cases})
@@ -336,6 +351,162 @@ def test_two_benchmarks_on_different_cases_are_not_comparable():
 
     assert verdict["comparable"] is False
     assert "mêmes cas" in verdict["refused"][0]
+
+
+def test_memory_metrics_are_extracted_and_summarised():
+    """Les métriques mémoire sont extraites et entrent dans le résumé."""
+    from brained_search import trace_journal as tj
+
+    class _Trace:
+        duration_s = 10.0
+        stages = {}
+        urls_selected = []
+        urls_reserve = []
+        urls_rejected = []
+        provider_calls = {}
+        queries = []
+        tokens = {}
+        memory = {
+            "enabled": True,
+            "recall_ms": 42.0,
+            "urls_from_memory": ["https://web.example/x"],
+            "hits": 1,
+            "wrote": {"enabled": True},
+        }
+
+    class _Result:
+        search_id = "abc"
+        request = {}
+        trace = _Trace()
+
+    record = tj.build_record(_Result())
+    metrics = bench._metrics(record)
+    assert metrics["memory_recall_ms"] == 42.0
+    assert metrics["urls_from_memory"] == 1.0
+
+    outcome = {"results": [{"case": "a", "metrics": metrics}], "cases": ["a"]}
+    summary = bench.summarize(outcome)
+    assert summary["metrics"]["memory_recall_ms"]["median"] == 42.0
+    assert summary["metrics"]["urls_from_memory"]["median"] == 1.0
+
+
+def test_legacy_benchmarks_without_memory_are_backwards_compatible():
+    """Des métriques mémoire absentes ne lèvent pas KeyError et ne valent pas 0."""
+    cases = [_case(f"c{index}") for index in range(6)]
+    # bancs « anciens » : aucune métrique mémoire dans les lignes
+    before = _run(cases, {case["id"]: {"duration_s": 40.0} for case in cases})
+    after = _run(cases, {case["id"]: {"duration_s": 30.0} for case in cases})
+
+    summary = bench.summarize(before)
+    assert summary["metrics"]["memory_recall_ms"]["median"] is None
+    assert summary["metrics"]["memory_recall_ms"]["count"] == 0
+    assert summary["metrics"]["urls_from_memory"]["median"] is None
+
+    verdict = bench.compare(before, after)
+    assert verdict["comparable"] is True
+    assert verdict["verdict"] == "gain"
+    # la métrique mémoire est « non concluante » faute de données, pas « gain »
+    assert verdict["metrics"]["memory_recall_ms"]["verdict"] == "non concluant"
+    assert "memory_recall_ms" not in verdict["gains"]
+
+
+def test_reverse_order_reverses_execution_but_keeps_cases():
+    """`reverse_order=True` inverse l'ordre de passage sans toucher à `cases`."""
+    orchestrator = _orchestrator()
+    with (
+        _offline(orchestrator),
+        mock.patch.object(
+            bs_orch, "scrape_urls", new=mock.AsyncMock(return_value=([], []))
+        ),
+    ):
+        outcome = bench.run(
+            orchestrator,
+            [_case("a"), _case("b", "Un autre brief de test.")],
+            profile="balanced",
+            repetitions=1,
+            max_seconds=60,
+            reverse_order=True,
+        )
+
+    assert outcome["reverse_order"] is True
+    assert [row["case"] for row in outcome["results"]] == ["b", "a"]
+    # la liste des cas reste dans l'ordre d'origine
+    assert outcome["cases"] == ["a", "b"]
+
+
+def test_reverse_order_false_records_the_flag():
+    orchestrator = _orchestrator()
+    with (
+        _offline(orchestrator),
+        mock.patch.object(
+            bs_orch, "scrape_urls", new=mock.AsyncMock(return_value=([], []))
+        ),
+    ):
+        outcome = bench.run(
+            orchestrator,
+            [_case("a")],
+            profile="balanced",
+            repetitions=1,
+            max_seconds=60,
+        )
+
+    assert outcome["reverse_order"] is False
+    assert [row["case"] for row in outcome["results"]] == ["a"]
+
+
+def _categorized(case_id: str, category: str, brief: str) -> dict:
+    return {"id": case_id, "category": category, "brief": brief}
+
+
+def test_per_category_with_two_cases_can_verdict():
+    """Une catégorie à deux cas peut trancher un gain."""
+    cases = [
+        _categorized("duo1", "duo", "Un premier cas de la catégorie duo."),
+        _categorized("duo2", "duo", "Un second cas de la catégorie duo."),
+    ]
+    before = _run(cases, {"duo1": {"duration_s": 40.0}, "duo2": {"duration_s": 40.0}})
+    after = _run(cases, {"duo1": {"duration_s": 30.0}, "duo2": {"duration_s": 30.0}})
+
+    verdict = bench.compare(before, after)
+
+    category = verdict["per_category"]["duo"]
+    assert category["cases"] == 2
+    assert category["verdict"] == "gain"
+    assert "duration_s" in category["gains"]
+
+
+def test_per_category_with_less_than_two_cases_is_non_concluant():
+    """Un cas isolé dans une catégorie reste « non concluant »."""
+    cases = [
+        _categorized("solo", "solo", "Un cas seul dans sa catégorie."),
+        _categorized("duo1", "duo", "Un premier cas de la catégorie duo."),
+        _categorized("duo2", "duo", "Un second cas de la catégorie duo."),
+    ]
+    values = {
+        "solo": {"duration_s": 10.0},
+        "duo1": {"duration_s": 40.0},
+        "duo2": {"duration_s": 40.0},
+    }
+    before = _run(cases, values)
+    after = _run(
+        cases,
+        {
+            "solo": {"duration_s": 5.0},
+            "duo1": {"duration_s": 30.0},
+            "duo2": {"duration_s": 30.0},
+        },
+    )
+
+    verdict = bench.compare(before, after)
+
+    solo = verdict["per_category"]["solo"]
+    assert solo["cases"] == 1
+    assert solo["verdict"] == "non concluant"
+    assert solo["gains"] == []
+    assert solo["regressions"] == []
+    assert solo["metrics"] == {}
+    # la catégorie duo (2 cas) peut trancher
+    assert verdict["per_category"]["duo"]["verdict"] == "gain"
 
 
 def test_running_through_the_agent_tools_is_bounded(tmp_path, monkeypatch):

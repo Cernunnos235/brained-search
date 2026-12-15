@@ -25,7 +25,13 @@ logger = logging.getLogger(__name__)
 
 #: Mention affichée en tête de chaque bloc : la provenance et les limites.
 BANNER = (
-    "Résultats fournis par un plugin — non intégrés à la synthèse " "et non vérifiés."
+    "Results provided by a plugin — not part of the synthesis and not verified."
+)
+
+#: Même mention pour un **fournisseur** (Parallel, 4.md §4.43) : ses extraits
+#: ne sont pas synthétisés non plus, mais ils ne viennent pas d'un plugin.
+PROVIDER_BANNER = (
+    "Excerpts from the Parallel provider — not part of the synthesis and not verified."
 )
 
 #: Première de ces clés qui porte une liste : ses éléments sont les entrées.
@@ -42,10 +48,10 @@ MAX_JSON_CHARS = 4000
 MAX_URL_CHARS = 2048
 
 #: Texte de repli quand une donnée n'est pas rendable (structure trop profonde).
-UNRENDERABLE = "<données non affichables (structure trop profonde ou exotique)>"
+UNRENDERABLE = "<data not displayable (structure too deep or exotic)>"
 
 #: Texte du bloc d'erreur rendu par le filet global de :func:`plugin_results_html`.
-RENDER_ERROR = "Résultat non affichable (erreur de rendu)."
+RENDER_ERROR = "Result not displayable (rendering error)."
 
 
 @dataclass
@@ -120,7 +126,7 @@ def _json_text(value) -> str:
         text = _safe_text(value)
     if len(text) <= MAX_JSON_CHARS:
         return text
-    return text[:MAX_JSON_CHARS].rstrip() + "\n… (JSON tronqué)"
+    return text[:MAX_JSON_CHARS].rstrip() + "\n… (JSON truncated)"
 
 
 def _is_http_url(url: str) -> bool:
@@ -231,15 +237,19 @@ def plugin_sections(plugin_results) -> list[PluginSection]:
     return sections
 
 
-def sections_html(sections) -> str:
-    """Un ``<details>`` replié par plugin, prêt pour ``gr.HTML`` ou le chat."""
+def sections_html(sections, *, label: str = "Plugin results ", banner: str = BANNER) -> str:
+    """Un ``<details>`` replié par section, prêt pour ``gr.HTML`` ou le chat.
+
+    ``label`` et ``banner`` distinguent un plugin d'un fournisseur externe : le
+    rendu (échappement, plafonds, liens) est le même, seule la provenance
+    affichée change (Parallel, 4.md §4.43).
+    """
     blocks: list[str] = []
     for section in sections or []:
         parts = [
             "<details class='plugin-results'>",
-            "<summary>Résultats du plugin "
-            f"{html.escape(str(section.name))}</summary>",
-            f"<p class='plugin-banner'><em>{html.escape(BANNER)}</em></p>",
+            f"<summary>{html.escape(label)}{html.escape(str(section.name))}</summary>",
+            f"<p class='plugin-banner'><em>{html.escape(banner)}</em></p>",
         ]
         if section.title:
             parts.append(f"<p><strong>{html.escape(section.title)}</strong></p>")
@@ -262,15 +272,15 @@ def sections_html(sections) -> str:
         if hidden > 0:
             parts.append(
                 "<p><em>"
-                f"{hidden} entrée(s) supplémentaire(s) non affichée(s) "
-                f"(plafond de {MAX_ENTRIES})."
+                f"{hidden} extra entr(y/ies) not shown "
+                f"(cap of {MAX_ENTRIES})."
                 "</em></p>"
             )
         if section.extra_json:
-            parts.append("<p><strong>Autres données du plugin</strong></p>")
+            parts.append("<p><strong>Other plugin data</strong></p>")
             parts.append(f"<pre>{html.escape(section.extra_json)}</pre>")
         if not section.entries and not section.extra_json:
-            parts.append("<p><em>Aucune entrée à afficher.</em></p>")
+            parts.append("<p><em>No entries to display.</em></p>")
         parts.append("</details><br>")
         blocks.append("".join(parts))
     return "".join(blocks)
@@ -291,9 +301,9 @@ def _error_html(plugin_results) -> str:
     blocks = []
     for name in names:
         title = (
-            f"Résultats du plugin {html.escape(_clip(name, 80))}"
+            f"Plugin results {html.escape(_clip(name, 80))}"
             if name
-            else "Résultats du plugin"
+            else "Plugin results"
         )
         blocks.append(
             "<details class='plugin-results'>"
@@ -302,6 +312,24 @@ def _error_html(plugin_results) -> str:
             "</details><br>"
         )
     return "".join(blocks)
+
+
+def external_results_html(name: str, data) -> str:
+    """Bloc d'un **fournisseur** externe (Parallel) : chaîne vide s'il est vide.
+
+    Même rendu qu'un plugin ``output`` (échappement, liens http(s) seuls,
+    plafonds d'entrées et de JSON, repli sans exception), avec son propre
+    libellé et son propre bandeau : les extraits de Parallel ne sont pas des
+    résultats de plugin (4.md §4.43).
+    """
+    if not isinstance(data, dict) or not data:
+        return ""
+    try:
+        section = _section(name, data)
+        return sections_html([section], label="Excerpts ", banner=PROVIDER_BANNER)
+    except Exception:
+        logger.warning("rendu des extraits du fournisseur impossible", exc_info=True)
+        return _error_html({name: data})
 
 
 def plugin_results_html(plugin_results) -> str:

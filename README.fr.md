@@ -100,7 +100,7 @@ brief + ensembles de mots-clés ─┬─► RAG    (1 requête / ensemble, BM25
 
 | Profil (outil)        | URL max | Passages | Tokens | Délai | Variantes  | Second tour | Synthèse sum_LLM | Ensembles de mots-clés |
 | --------------------- | ------- | -------- | ------ | ----- | ---------- | ----------- | ---------------- | ---------------------- |
-| `fast_search`         | 4       | 28       | 45 k   | 29 s  | figées à 0 | décoché     | non (extraits)   | 3                      |
+| `fast_search`         | 4       | 28       | 45 k   | 27 s  | figées à 0 | décoché     | non (extraits)   | 3                      |
 | `brained_search`      | 8       | 40       | 60 k   | 87 s  | figées à 0 | libre       | oui              | 3                      |
 | `deep_brained_search` | 15      | 80       | 120 k  | 159 s | 3          | forcé       | oui              | 5                      |
 
@@ -112,12 +112,13 @@ les trois chemins partagent les mêmes valeurs par défaut sans que l'interface
 change le comportement du MCP.
 
 `fast_search` plafonne en plus **chaque étape** (`PROFILES["fast"]["stage_caps"]` :
-recherche Web 10,5 s, présélection sel_LLM 7,5 s, scraping 10 s). Sans ces quotas, une
+recherche Web 8,5 s, présélection sel_LLM 6 s, scraping 12,5 s). Sans ces quotas, une
 seule étape lente (instance SearXNG à ses 25 s de délai avec reprises, page qui
-ne répond pas) consommait la deadline de 29 s : les étapes suivantes ne
+ne répond pas) consommait la deadline de 27 s : les étapes suivantes ne
 recevaient plus rien et l'appel rendait **zéro** passage à l'échéance, juste
-quand un client à 30 s de timeout coupe. Les trois quotas tiennent en 28 s, ce
-qui laisse 1 s de marge sous la coupure du client (sérialisation, transport). Le
+quand un client à 30 s de timeout coupe. Les trois quotas font exactement ces
+27 s (la lecture prend le reste), ce qui laisse 3 s de marge sous la coupure du
+client (sérialisation, transport). Le
 travail déjà fait est conservé : une branche ou une page coupée ne jette plus ce
 que l'autre a rendu.
 
@@ -152,7 +153,10 @@ que l'autre a rendu.
   restant, plafonné par leur propre délai.
 - Délais par étape : le profil `fast` plafonne recherche Web, présélection et
   scraping (`stage_caps`), et le scraping rend les pages déjà lues quand son
-  quota expire, donc une étape lente ne produit plus un appel vide à l'échéance.
+  quota expire ; sur le chemin brut la lecture s'arrête en plus 1 s avant
+  l'échéance (`SCRAPE_RETURN_MARGIN_S`), donc ses pages sont **rendues** au lieu
+  d'être annulées avec leur branche — une étape lente ne produit plus un appel
+  vide à l'échéance.
 - Calcul hors boucle : l'extraction Trafilatura et le découpage en passages
   tournent dans un pool dédié (`scrape._CPU_POOL`) au lieu de bloquer la boucle,
   donc les pages d'un même scraping se téléchargent réellement en parallèle
@@ -318,8 +322,10 @@ Python ≥ 3.11, contrairement aux 3.10 figés pour l'application).
    `KH_FEATURE_USER_MANAGEMENT_PASSWORD`, ou mettez
    `KH_FEATURE_USER_MANAGEMENT=false` pour un usage mono-utilisateur.
 3. Sans clé d'API, le modèle d'embeddings ONNX local (Harrier OSS v1 270M,
-   multilingue) est téléchargé à la première indexation (~540 Mo en fp16,
-   ~170 Mo avec `LOCAL_EMBEDDINGS_ONNX_FILE=onnx/model_q4f16.onnx`). Une clé LLM
+   multilingue) est téléchargé à la première indexation (~345 Mo pour la
+   variante int8 par défaut ; seule la variante nommée par
+   `LOCAL_EMBEDDINGS_ONNX_FILE` est téléchargée — fp16 553 Mo, q4f16 172 Mo).
+   Une clé LLM
    reste nécessaire pour la synthèse.
 
 ## Configuration
@@ -363,7 +369,7 @@ configuration par Compose.
 | `GOOGLE_API_KEY`, `GOOGLE_CHAT_MODEL`, `GOOGLE_EMBEDDINGS_MODEL`                                                                            | – / `gemini-3.8-flash`, `gemini-embedding-001`                                                                      | Google AI (jamais par défaut)                                                                                                                              |
 | `OLLAMA_API_KEY`, `OLLAMA_API_BASE`, `OLLAMA_CHAT_MODEL`                                                                                    | – / `https://ollama.com/v1`, `gpt-oss:20b`                                                                          | Ollama Cloud (modèles hébergés Ollama, sans Ollama local)                                                                                                  |
 | `LOCAL_MODEL`, `LOCAL_MODEL_EMBEDDINGS`, `KH_OLLAMA_URL`                                                                                    | `qwen4:8b`, `nomic-embed-text`, `http://localhost:11434/v1/`                                                        | Modèles Ollama locaux                                                                                                                                      |
-| `LOCAL_EMBEDDINGS_MODEL`, `LOCAL_EMBEDDINGS_ONNX_FILE`                                                                                      | `onnx-community/harrier-oss-v1-270m-ONNX`, `onnx/model_fp16.onnx`                                                   | Embeddings ONNX locaux (sans torch ni GPU)                                                                                                                 |
+| `LOCAL_EMBEDDINGS_MODEL`, `LOCAL_EMBEDDINGS_ONNX_FILE`                                                                                      | `onnx-community/harrier-oss-v1-270m-ONNX`, `onnx/model_quantized.onnx`                                                     | Embeddings ONNX locaux (sans torch ni GPU)                                                                                                          |
 | `FAST_EMBED_MODEL`                                                                                                                          | `BAAI/bge-base-en-v1.5`                                                                                             | Modèle fastembed alternatif                                                                                                                                |
 | `JINA_API_KEY`                                                                                                                              | –                                                                                                                   | Repli Jina Reader quand l'extraction locale échoue                                                                                                         |
 
@@ -758,7 +764,7 @@ libs/brained_search/      moteur de recherche unifié RAG + web
 | « aucun LLM disponible » / synthèse vide              | Aucune clé de fournisseur. Définissez-en une dans `.env`, puis `docker compose up -d` (ou relancez `brained`).                                                                            |
 | Une collection a disparu après une reconstruction     | Le volume a été supprimé. Les données sont dans `kotaemon_app_data`.                                                                                                                      |
 | Les documents bureautiques sont refusés               | Construction allégée avec `INSTALL_OFFICE=false`. Reconstruisez avec `INSTALL_OFFICE=true docker compose build`.                                                                          |
-| Première indexation très lente                        | Le modèle d'embeddings ONNX local se télécharge (~540 Mo) — ou configurez une clé d'API d'embeddings, ou `LOCAL_EMBEDDINGS_ONNX_FILE=onnx/model_q4f16.onnx`.                              |
+| Première indexation très lente                        | Le modèle d'embeddings ONNX local se télécharge (~345 Mo en int8) — ou configurez une clé d'API d'embeddings, ou `LOCAL_EMBEDDINGS_ONNX_FILE=onnx/model_q4f16.onnx` (172 Mo).             |
 | Un site précis n'est jamais scrapé                    | Regardez _URL écartées (motif)_ : `robots.txt`, adresse privée, délai dépassé, ou quota de domaine.                                                                                       |
 | Le scraping est bloqué derrière un proxy d'entreprise | Configurez les proxies dans `searxng/settings.yml` (`outgoing.proxies`) et/ou mettez `BRAINED_JINA_FALLBACK=false` pour un usage strictement interne.                                     |
 

@@ -18,7 +18,8 @@
 # Paquets système utiles (petits, best-effort) : poppler-utils, libmagic1.
 #
 # Au premier lancement, « brained » télécharge le modèle d'embeddings local
-# (~540 Mo en fp16 ; ~170 Mo avec LOCAL_EMBEDDINGS_ONNX_FILE=onnx/model_q4f16.onnx)
+# (~345 Mo pour la variante int8 par défaut ; ~172 Mo avec
+# LOCAL_EMBEDDINGS_ONNX_FILE=onnx/model_q4f16.onnx)
 # si aucune clé d'API n'est configurée.
 # ---------------------------------------------------------------------------
 

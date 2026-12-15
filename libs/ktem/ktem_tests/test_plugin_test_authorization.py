@@ -83,7 +83,7 @@ def test_a_token_cannot_be_reused(plugins_root):
     plugin_api.consume_test_authorization(
         plugins_root, "demo", granted["token"], "b", [["x"]], []
     )
-    with pytest.raises(ValueError, match="déjà utilisé"):
+    with pytest.raises(ValueError, match="already used"):
         plugin_api.consume_test_authorization(
             plugins_root, "demo", granted["token"], "b", [["x"]], []
         )
@@ -95,7 +95,7 @@ def test_other_test_parameters_are_refused(plugins_root):
         plugins_root, "demo", "b", [["x"]], []
     )
 
-    with pytest.raises(ValueError, match="paramètres"):
+    with pytest.raises(ValueError, match="parameters"):
         plugin_api.consume_test_authorization(
             plugins_root, "demo", granted["token"], "autre brief", [["x"]], []
         )
@@ -114,7 +114,7 @@ def test_modifying_the_plugin_revokes_the_authorization(plugins_root):
         PLUGIN.format(name="demo").replace('"brief"', '"brief_modifié"'),
     )
 
-    with pytest.raises(ValueError, match="changé"):
+    with pytest.raises(ValueError, match="changed"):
         plugin_api.consume_test_authorization(
             plugins_root, "demo", granted["token"], "b", [["x"]], []
         )
@@ -135,10 +135,110 @@ def test_an_expired_token_is_refused(plugins_root):
         json.dumps(data), encoding="utf-8"
     )
 
-    with pytest.raises(ValueError, match="expiré"):
+    with pytest.raises(ValueError, match="expired"):
         plugin_api.consume_test_authorization(
             plugins_root, "demo", granted["token"], "b", [["x"]], []
         )
+
+
+def test_the_token_carries_the_network_grant(plugins_root):
+    """``allow_network`` est gravé dans le jeton : l'agent ne peut pas l'élargir."""
+    _create(plugins_root)
+    without = plugin_api.issue_test_authorization(
+        plugins_root, "demo", "b", [["x"]], []
+    )
+    record = _authorizations(plugins_root)[without["token"]]
+    assert record["allow_network"] is False
+
+    with_net = plugin_api.issue_test_authorization(
+        plugins_root, "demo", "b", [["x"]], [], allow_network=True
+    )
+    record = _authorizations(plugins_root)[with_net["token"]]
+    assert record["allow_network"] is True
+
+    # un jeton sans réseau ne peut jamais servir à un test avec réseau : la
+    # signature publique ne prend pas de booléen pour l'élargir
+    consumed = plugin_api.consume_test_authorization(
+        plugins_root, "demo", without["token"], "b", [["x"]], []
+    )
+    assert consumed["allow_network"] is False
+
+    # le jeton avec réseau, consommé avec les mêmes paramètres, le rend bien
+    with pytest.raises(ValueError, match="already used"):
+        plugin_api.consume_test_authorization(
+            plugins_root, "demo", without["token"], "b", [["x"]], []
+        )
+    granted_net = plugin_api.consume_test_authorization(
+        plugins_root, "demo", with_net["token"], "b", [["x"]], []
+    )
+    assert granted_net["allow_network"] is True
+
+
+def test_the_network_grant_is_part_of_the_scope(plugins_root):
+    """L'empreinte du scope inclut le réseau : un jeton sans réseau refuse le réseau.
+
+    ``consume_test_authorization`` n'accepte aucun booléen réseau de l'appelant :
+    il relit ``allow_network`` depuis le jeton. Un jeton émis sans réseau ne peut
+    donc jamais être consommé comme un jeton avec réseau — l'agent ne peut pas
+    l'élargir.
+    """
+    _create(plugins_root)
+    without = plugin_api.issue_test_authorization(
+        plugins_root, "demo", "b", [["x"]], []
+    )
+    with_net = plugin_api.issue_test_authorization(
+        plugins_root, "demo", "b", [["x"]], [], allow_network=True
+    )
+
+    # les deux jetons sont distingués par leur ``allow_network`` et leur scope
+    assert _authorizations(plugins_root)[without["token"]]["allow_network"] is False
+    assert _authorizations(plugins_root)[with_net["token"]]["allow_network"] is True
+    assert (
+        _authorizations(plugins_root)[with_net["token"]]["scope"]
+        != _authorizations(plugins_root)[without["token"]]["scope"]
+    )
+
+    # le jeton avec réseau, consommé avec les mêmes paramètres, le rend bien
+    granted = plugin_api.consume_test_authorization(
+        plugins_root, "demo", with_net["token"], "b", [["x"]], []
+    )
+    assert granted["allow_network"] is True
+    # le jeton sans réseau ne rend jamais de réseau
+    consumed = plugin_api.consume_test_authorization(
+        plugins_root, "demo", without["token"], "b", [["x"]], []
+    )
+    assert consumed["allow_network"] is False
+
+
+def test_the_agent_kit_forward_the_network_grant(plugins_root, monkeypatch):
+    """L'agent applique le réseau du jeton humain, jamais un booléen du modèle."""
+    _create(plugins_root)
+    tools = {tool.spec.name: tool for tool in plugin_agent_tools()}
+    params = {
+        "name": "demo",
+        "brief": "un brief de test",
+        "keyword_sets": [["python"]],
+        "languages": ["fr"],
+    }
+    granted = plugin_api.issue_test_authorization(
+        plugins_root,
+        "demo",
+        params["brief"],
+        [["python"]],
+        ["fr"],
+        allow_network=True,
+    )
+    called: dict = {}
+
+    def fake_test(*args, **kwargs):
+        called.update(kwargs)
+        return {"ok": True, "output": {"data": {}}, "errors": []}
+
+    monkeypatch.setattr(plugin_api, "test_plugin", fake_test)
+
+    tools["test_plugin"].handler({**params, "authorization": granted["token"]})
+
+    assert called.get("allow_network") is True
 
 
 def test_the_agent_kit_refuses_a_fabricated_token(plugins_root):
@@ -146,9 +246,9 @@ def test_the_agent_kit_refuses_a_fabricated_token(plugins_root):
     _create(plugins_root)
     tools = {tool.spec.name: tool for tool in plugin_agent_tools()}
 
-    with pytest.raises(ValueError, match="requis"):
+    with pytest.raises(ValueError, match="required"):
         tools["test_plugin"].handler({"name": "demo", "brief": "b"})
-    with pytest.raises(ValueError, match="inconnu"):
+    with pytest.raises(ValueError, match="unknown"):
         tools["test_plugin"].handler(
             {"name": "demo", "brief": "b", "authorization": "f" * 32}
         )
@@ -180,7 +280,7 @@ def test_the_prompt_documents_the_interface_token():
 
     prompt = plugin_agent_system_prompt()
     assert "authorization" in prompt
-    assert "Autoriser un test par l'agent" in prompt
+    assert "Grant a test by the agent" in prompt
     assert "confirmed" not in prompt
 
 
@@ -259,7 +359,7 @@ def test_a_test_is_refused_by_static_validation_without_burning_the_token(
     )
 
     assert report["ok"] is False
-    assert "validation statique" in report["refused"]
+    assert "static validation" in report["refused"]
     assert report["validation"]["errors"]
     assert "non consommée" in report["authorization"]
     # le jeton est toujours là : le prochain essai avec les mêmes fichiers et

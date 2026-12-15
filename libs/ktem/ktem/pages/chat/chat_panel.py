@@ -33,7 +33,7 @@ class ChatPanel(BasePage):
             likeable=True,
             bubble_full_width=False,
         )
-        with gr.Row():
+        with gr.Row(elem_id="chat-input-row"):
             self.text_input = gr.MultimodalTextbox(
                 interactive=True,
                 scale=20,

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 import time
 import unittest
@@ -30,7 +31,9 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from brained_search import config as bs_config  # noqa: E402
+from brained_search import llm2 as bs_llm2  # noqa: E402
 from brained_search import orchestrator as bs_orch  # noqa: E402
+from brained_search.cascade import LLMCascade  # noqa: E402
 from brained_search.fusion import (  # noqa: E402
     cap_per_source,
     dedupe_near_duplicates,
@@ -42,10 +45,12 @@ from brained_search.fusion import (  # noqa: E402
 )
 from brained_search.llm1 import build_passages_block, synthesize  # noqa: E402
 from brained_search.llm2 import (  # noqa: E402
+    candidate_line,
     clean_variant,
     expand_queries,
     guess_page_type,
-    parse_llm2_json,
+    parse_selection_numbers,
+    prefilter_candidates,
     queries_for_gaps,
     rule_based_select,
     select_urls,
@@ -179,7 +184,7 @@ class PresetAndToggleTests(unittest.TestCase):
         self.assertFalse(options.strict_citations)
 
     def test_profile_deadlines(self):
-        self.assertEqual(bs_config.PROFILES["fast"]["deadline_s"], 29.0)
+        self.assertEqual(bs_config.PROFILES["fast"]["deadline_s"], 27.0)
         self.assertEqual(bs_config.PROFILES["balanced"]["deadline_s"], 87.0)
         self.assertEqual(bs_config.PROFILES["extended"]["deadline_s"], 159.0)
 
@@ -224,16 +229,23 @@ class PresetAndToggleTests(unittest.TestCase):
         self.assertEqual(settings.max_tokens, 42_000)
 
     def test_reading_target_and_reserve_follow_the_profile(self):
-        """Pages lues et réserve par profil : le modèle classe k × 1,5 URL."""
-        expected = {"fast": (8, 4), "balanced": (8, 4), "extended": (10, 6)}
+        """Pages lues et réserve par profil (4.md §4.47).
+
+        ``balanced`` et ``extended`` gardent une réserve d'une page et demie les
+        pages lues ; ``fast`` s'en tient à deux pages de secours : la
+        présélection demande ``max_urls + reserve_urls`` URL au modèle, et
+        raccourcir cette liste est le seul levier qui réduise vraiment son
+        délai.
+        """
+        expected = {"fast": (8, 2), "balanced": (8, 4), "extended": (10, 6)}
         for profile, (read, reserve) in expected.items():
             settings = bs_orch.effective_settings(
                 _request(), bs_config.PROFILES[profile], bs_config.BrainedSearchConfig()
             )
             self.assertEqual(settings.max_urls, read, f"profil {profile}")
             self.assertEqual(settings.reserve_urls, reserve, f"profil {profile}")
-            # la sélection en demande une fois et demie les pages lues : de
-            # quoi remplacer une page refusée sans relancer sel_LLM
+        for profile in ("balanced", "extended"):
+            read, reserve = expected[profile]
             self.assertGreaterEqual(
                 read + reserve,
                 int(read * 1.5),
@@ -241,11 +253,19 @@ class PresetAndToggleTests(unittest.TestCase):
             )
 
     def test_the_fast_stage_caps_fit_in_its_deadline(self):
-        """Les trois plafonds de ``fast`` laissent 1 s à la fusion."""
+        """Ce sont des plafonds, pas des réservations : l'échéance arbitre.
+
+        La somme peut dépasser la deadline (4.md §4.46) ; ce qui doit tenir,
+        c'est la recherche plus la présélection, en laissant de quoi lire.
+        """
         fast = bs_config.PROFILES["fast"]
         caps = fast["stage_caps"]
-        self.assertEqual(caps, {"search": 9.5, "select": 5.5, "scrape": 13.0})
-        self.assertLessEqual(sum(caps.values()), fast["deadline_s"])
+        self.assertEqual(caps, {"search": 8.5, "select": 6.0, "scrape": 12.5})
+        self.assertEqual(fast["deadline_s"], 27.0)
+        self.assertLessEqual(
+            caps["search"] + caps["select"], fast["deadline_s"] - 2.5,
+            "la lecture garde au moins 2,5 s sur une deadline de 27 s",
+        )
 
     def test_max_passages_per_url_follows_the_profile(self):
         expected = {"fast": 4, "balanced": 6, "extended": 7}
@@ -578,198 +598,476 @@ class FusionTests(unittest.TestCase):
         self.assertLess(freshness_bonus("2015-01-01", "year", today=today), 0.01)
 
 
-class LLM2Tests(unittest.TestCase):
-    def test_parse_accepts_markdown_fences(self):
-        raw = (
-            '```json\n{"selected": [{"url": "https://a/1", "reason": "ok"}], '
-            '"rejected": []}\n```'
+def _pool(count: int, tag: str = "d") -> list[SearchHit]:
+    """Candidats neutres : un domaine par URL, extraits identiques.
+
+    Sans différence de score, l'ordre des règles est celui du rang moteur : la
+    numérotation du prompt est donc prévisible (``d0`` en premier).
+    """
+    return [
+        SearchHit(
+            title=f"T{index}",
+            url=f"https://{tag}{index}.example/page{index}",
+            snippet="rag hybride",
+            engine="bing",
         )
-        sel = parse_llm2_json(raw, 3)
-        self.assertIsNotNone(sel)
-        self.assertEqual(sel.selected[0]["url"], "https://a/1")
+        for index in range(count)
+    ]
 
-    def test_parse_rejects_garbage(self):
-        self.assertIsNone(parse_llm2_json("pas de json ici", 3))
 
-    def test_llm2_urls_are_reconciled_not_dropped(self):
-        """Régression : un slash final ou http au lieu de https vidait la sélection."""
+def _numbered_lines(message: str) -> list[str]:
+    """Numéros des lignes de candidat d'un message, dans l'ordre."""
+    return re.findall(r"(?m)^\[(\d+)\] ", message)
 
-        def llm2(prompt: str) -> str:
-            return json.dumps(
-                {
-                    "selected": [
-                        {"url": "http://alpha.example/a/", "reason": "pertinent"},
-                        {"url": "https://beta.example/b", "reason": "ok"},
-                    ],
-                    "rejected": [],
-                }
+
+class _Capturing:
+    """Cascade d'un modèle qui enregistre le prompt et les réglages reçus."""
+
+    def __init__(self, answer: str = "1"):
+        self.answer = answer
+        self.received: list[dict] = []
+
+    def __call__(self):
+        def _step(prompt, **overrides):
+            self.received.append({"prompt": prompt, **overrides})
+            return self.answer
+
+        return LLMCascade([("modèle", _step)])
+
+
+class LLM2Tests(unittest.TestCase):
+    """Présélection « numéros » : pré-filtre, prompt, parsing, complétion, cache."""
+
+    def setUp(self):
+        # chaque test part d'un cache de présélection vide : un hit de cache
+        # rendrait un test de comptage d'appels silencieusement vert
+        bs_llm2._SELECTION_CACHE = None
+
+    # ------------------------------------------------------------ pré-filtre
+    def test_prefilter_dedupes_urls_and_caps_the_pages_per_domain(self):
+        hits = [
+            SearchHit(title="A", url="https://alpha.example/1", snippet="x"),
+            SearchHit(title="A bis", url="http://www.alpha.example/1/", snippet="x"),
+        ] + [
+            SearchHit(
+                title=f"D{index}", url=f"https://alpha.example/{index}", snippet="x"
             )
+            for index in range(2, 7)
+        ]
+
+        kept, rejected = prefilter_candidates(hits)
+
+        # quatre pages par domaine, et la copie http/www/slash ne compte pas
+        self.assertEqual(
+            [hit.url for hit in kept][1:],
+            [
+                "https://alpha.example/2",
+                "https://alpha.example/3",
+                "https://alpha.example/4",
+            ],
+        )
+        self.assertEqual(rejected[0]["reason"], "doublon d'URL")
+        self.assertTrue(
+            all(item["reason"] == "quota domaine atteint" for item in rejected[1:])
+        )
+
+    def test_prefilter_drops_videos_and_spam(self):
+        hits = [
+            SearchHit(title="V", url="https://www.youtube.com/watch?v=1", snippet="x"),
+            SearchHit(title="S", url="https://blog.csdn.net/a", snippet="x"),
+            SearchHit(title="A", url="https://alpha.example/a", snippet="x"),
+        ]
+
+        kept, rejected = prefilter_candidates(hits)
+
+        self.assertEqual([hit.url for hit in kept], ["https://alpha.example/a"])
+        self.assertEqual([item["reason"] for item in rejected], ["vidéo", "spam"])
+
+    def test_prefilter_applies_the_excluded_domains(self):
+        hits = [
+            SearchHit(title="A", url="https://alpha.example/a", snippet="x"),
+            SearchHit(title="B", url="https://beta.example/b", snippet="x"),
+        ]
+
+        kept, rejected = prefilter_candidates(hits, exclude_domains=["beta.example"])
+
+        self.assertEqual([hit.url for hit in kept], ["https://alpha.example/a"])
+        self.assertEqual(
+            rejected, [{"url": "https://beta.example/b", "reason": "domaine exclu"}]
+        )
+
+    # --------------------------------------------------------- ligne, messages
+    def test_a_candidate_line_has_the_domain_first_and_bounded_parts(self):
+        line = candidate_line(
+            "https://conseilutil.fr/machin/truc", "tit " * 60, "mot " * 200
+        )
+        domain, title, snippet = line.split(" | ")
+
+        # domaine en tête, sans schéma ni ``www.``
+        self.assertEqual(domain, "conseilutil.fr/machin/truc")
+        self.assertEqual(len(title), 80)
+        self.assertEqual(len(snippet), 120)
+
+    def test_the_selection_sends_a_fixed_system_message_and_a_user_message(self):
+        model = _Capturing("1")
+        asyncio.run(
+            select_urls(model(), "rag hybride", _pool(3), 2, llm2_timeout_s=2)
+        )
+
+        received = model.received[0]
+        # consigne système fixe, en anglais, envoyée à part du message utilisateur
+        self.assertEqual(received["system"], bs_llm2.SELECTION_SYSTEM_PROMPT)
+        self.assertIn("Output ONLY the numbers", received["system"])
+        message = received["prompt"]
+        self.assertIn("Query: rag hybride", message)
+        self.assertIn("Today: ", message)
+        self.assertIn("Choose exactly 2 results.", message)
+        self.assertEqual(_numbered_lines(message), ["1", "2", "3"])
+        self.assertIn("[1] d0.example/page0 | T0 | rag hybride", message)
+        self.assertTrue(message.rstrip().endswith("Answer (numbers only):"))
+        # aucun schéma de réponse : compatible avec n'importe quel modèle
+        self.assertNotIn('"selected"', message)
+
+    def test_the_preset_system_prompt_is_not_sent(self):
+        """Deux consignes concurrentes se contredisaient : le preset n'ajoute rien."""
+        model = _Capturing("1")
+        asyncio.run(
+            select_urls(
+                model(),
+                "rag hybride",
+                _pool(2),
+                2,
+                llm2_timeout_s=2,
+                system_prompt="Réponds en JSON strict, avec score et page_type.",
+            )
+        )
+
+        received = model.received[0]
+        self.assertEqual(received["system"], bs_llm2.SELECTION_SYSTEM_PROMPT)
+        self.assertNotIn("JSON strict", received["prompt"])
+
+    # -------------------------------------------------------------- parsing
+    def test_numbers_are_read_from_every_reply_shape(self):
+        self.assertEqual(parse_selection_numbers("3, 7, 1", 8), [3, 7, 1])
+        self.assertEqual(parse_selection_numbers("[3,7]", 8), [3, 7])
+        self.assertEqual(parse_selection_numbers('{"keep":[3,7]}', 8), [3, 7])
+        self.assertEqual(parse_selection_numbers("Je garde 3, puis 7.", 8), [3, 7])
+        # bloc de code : les numéros qu'il contient ne sont pas lus
+        self.assertEqual(parse_selection_numbers("```\n7\n```\n3, 1", 8), [3, 1])
+        self.assertEqual(parse_selection_numbers("```3, 7```", 8), [])
+
+    def test_numbers_are_cleaned_ranged_and_deduplicated_in_reply_order(self):
+        # hors 1..N, doublons : écartés ; l'ordre du modèle est conservé
+        self.assertEqual(parse_selection_numbers("9, 3, 0, 3, 7", 8), [3, 7])
+        self.assertEqual(parse_selection_numbers("7 3 1", 8), [7, 3, 1])
+        self.assertEqual(parse_selection_numbers("aucun", 8), [])
+
+    # ------------------------------------------------- sélection et repli
+    def test_the_model_order_wins_and_the_rules_complete_the_quota(self):
+        def llm2(prompt: str) -> str:
+            return "3, 1"
 
         selection = asyncio.run(
-            select_urls(llm2, "rag hybride", _hits(), 2, llm2_timeout_s=2)
+            select_urls(llm2, "rag hybride", _pool(20), 4, llm2_timeout_s=2)
+        )
+        urls = [item["url"] for item in selection.selected]
+
+        self.assertEqual(len(urls), 4)
+        self.assertEqual(
+            urls[:2], ["https://d2.example/page2", "https://d0.example/page0"]
+        )
+        self.assertEqual(len(set(urls)), 4)
+        self.assertTrue(selection.used_fallback)
+        self.assertEqual(selection.fallback_reason, "partial")
+        self.assertEqual(selection.model_count, 2)
+        self.assertFalse(selection.cached)
+
+    def test_the_overlap_with_the_rules_is_measured(self):
+        """``|modèle ∩ règles top-K| / K`` : ce que le modèle apporte vraiment."""
+        # le modèle ne garde que ce que les règles auraient déjà choisi
+        selection = asyncio.run(
+            select_urls(lambda prompt: "1", "rag hybride", _pool(20), 4)
+        )
+        self.assertEqual(selection.overlap_with_rules, 0.25)
+        self.assertEqual(selection.model_count, 1)
+
+        # sans numéro rendu, aucun chevauchement à mesurer
+        empty = asyncio.run(
+            select_urls(lambda prompt: "", "rag hybride", _pool(20, "e"), 4)
+        )
+        self.assertIsNone(empty.overlap_with_rules)
+
+        # un numéro qui n'est pas dans les règles donne 0, et non None
+        last = asyncio.run(
+            select_urls(lambda prompt: "16", "rag hybride", _pool(20, "f"), 4)
+        )
+        self.assertEqual(last.overlap_with_rules, 0.0)
+
+    def test_selected_items_carry_the_rules_metadata(self):
+        selection = asyncio.run(
+            select_urls(lambda prompt: "1", "rag hybride", _pool(3), 2)
         )
         self.assertEqual(
-            [s["url"] for s in selection.selected],
-            ["https://alpha.example/a", "https://beta.example/b"],
+            set(selection.selected[0]),
+            {"url", "reason", "score", "page_type", "date"},
+        )
+        self.assertTrue(selection.selected[0]["reason"].startswith("repli règles"))
+
+    def test_a_timeout_falls_back_to_rules_without_a_second_model(self):
+        calls: list[str] = []
+
+        async def silent(prompt: str, **overrides) -> str:
+            calls.append("primaire")
+            await asyncio.sleep(30)
+            return "1"
+
+        async def backup(prompt: str, **overrides) -> str:
+            calls.append("repli")
+            return "1"
+
+        chain = LLMCascade(
+            [("primaire", silent), ("repli", backup)], attempt_timeout_s=0.05
+        )
+        selection = asyncio.run(
+            select_urls(chain, "rag hybride", _pool(3), 2, llm2_timeout_s=2)
         )
 
-    def test_unknown_urls_are_replaced_by_rule_based_fallback(self):
-        def llm2(prompt: str) -> str:
-            return json.dumps(
-                {"selected": [{"url": "https://invente.example/x", "reason": "?"}]}
-            )
+        self.assertEqual(calls, ["primaire"])
+        self.assertEqual(selection.fallback_reason, "timeout")
+        self.assertEqual(selection.model_count, 0)
+        self.assertIsNone(selection.overlap_with_rules)
+        self.assertEqual(len(selection.selected), 2)
+
+    def test_a_429_is_reported_and_does_not_retry(self):
+        calls: list[str] = []
+
+        async def saturated(prompt: str, **overrides) -> str:
+            calls.append("primaire")
+            raise RuntimeError("Client error '429 Too Many Requests'")
+
+        async def backup(prompt: str, **overrides) -> str:
+            calls.append("repli")
+            return "1"
+
+        chain = LLMCascade(
+            [("primaire", saturated), ("repli", backup)], attempt_timeout_s=5.0
+        )
+        selection = asyncio.run(
+            select_urls(chain, "rag hybride", _pool(3), 2, llm2_timeout_s=2)
+        )
+
+        self.assertEqual(calls, ["primaire"])
+        self.assertEqual(selection.fallback_reason, "rate_limited")
+        self.assertEqual(len(selection.selected), 2)
+
+    def test_an_http_429_is_rate_limited_too(self):
+        request = httpx.Request("POST", "https://exemple.test/chat/completions")
+        error = httpx.HTTPStatusError(
+            "429", request=request, response=httpx.Response(429, request=request)
+        )
+
+        def saturated(prompt: str) -> str:
+            raise error
 
         selection = asyncio.run(
-            select_urls(llm2, "rag hybride", _hits(), 3, llm2_timeout_s=2)
+            select_urls(saturated, "rag hybride", _pool(3), 2, llm2_timeout_s=2)
         )
-        self.assertEqual(len(selection.selected), 3)
-        self.assertNotIn(
-            "https://invente.example/x", [s["url"] for s in selection.selected]
-        )
-        self.assertTrue(selection.used_fallback)
-        self.assertTrue(any("inconnue" in r["reason"] for r in selection.rejected))
 
-    def test_partial_llm2_selection_is_completed(self):
-        def llm2(prompt: str) -> str:
-            return json.dumps(
-                {"selected": [{"url": "https://alpha.example/a", "reason": "ok"}]}
-            )
+        self.assertEqual(selection.fallback_reason, "rate_limited")
 
+    def test_an_empty_reply_falls_back_to_rules(self):
         selection = asyncio.run(
-            select_urls(llm2, "rag hybride", _hits(), 3, llm2_timeout_s=2)
+            select_urls(lambda prompt: "", "rag hybride", _pool(3), 2)
         )
-        self.assertEqual(len(selection.selected), 3)
-        self.assertEqual(selection.selected[0]["url"], "https://alpha.example/a")
 
-    def test_invalid_json_falls_back_to_rules(self):
-        selection = asyncio.run(
-            select_urls(lambda prompt: "n'importe quoi", "rag hybride", _hits(), 2)
-        )
+        self.assertEqual(selection.fallback_reason, "empty")
+        self.assertEqual(selection.model_count, 0)
         self.assertEqual(len(selection.selected), 2)
         self.assertTrue(selection.used_fallback)
 
-    def test_llm2_size_sets_the_candidate_pool(self):
-        """``little`` envoie 4 × k candidats à sel_LLM, ``medium`` 7 × k.
+    def test_a_generic_error_is_reported_as_an_error(self):
+        def broken(prompt: str) -> str:
+            raise RuntimeError("modèle retiré")
 
-        Le quota rendu ne change pas : seule la taille du vivier classé bouge,
-        et une taille absente ou inconnue retombe sur ``little``.
+        selection = asyncio.run(
+            select_urls(broken, "rag hybride", _pool(3), 2, llm2_timeout_s=2)
+        )
+
+        self.assertEqual(selection.fallback_reason, "error")
+
+    def test_without_a_model_the_rules_select_and_name_no_fallback_reason(self):
+        selection = asyncio.run(select_urls(None, "rag hybride", _pool(3), 2))
+
+        self.assertEqual(len(selection.selected), 2)
+        self.assertIsNone(selection.fallback_reason)
+        self.assertEqual(selection.model_count, 0)
+        self.assertTrue(selection.used_fallback)
+
+    def test_the_selection_call_removes_the_preset_cap_and_temperature(self):
+        """Présélection : ``max_tokens=None`` et ``temperature=None`` (clés écartées).
+
+        Le preset garde son plafond pour les autres appels du même modèle : les
+        overrides ne valent que pour cet appel-là.
         """
-        hits = [
-            SearchHit(
-                title=f"T{i}",
-                url=f"https://d{i}.example/{i}",
-                snippet="rag hybride",
-                engine="bing",
+        model = _Capturing("1")
+        asyncio.run(
+            select_urls(model(), "rag hybride", _pool(3), 2, llm2_timeout_s=2)
+        )
+        received = model.received[0]
+
+        self.assertIsNone(received["max_tokens"])
+        self.assertIsNone(received["temperature"])
+        for absent in ("top_p", "stop", "response_format"):
+            self.assertNotIn(absent, received)
+
+    def test_the_preset_temperature_is_a_per_call_override(self):
+        """Température du preset : la présélection seule la reçoit.
+
+        Posée sur la cascade par le pont ktem (``selection_temperature``), elle
+        part en override de l'appel de sélection ; un appel sans override
+        (plan de recherche, variantes) n'en porte pas.
+        """
+        model = _Capturing("1")
+        chain = model()
+        chain.selection_temperature = 0.0
+        asyncio.run(select_urls(chain, "rag hybride", _pool(3), 2, llm2_timeout_s=2))
+        self.assertEqual(model.received[0]["temperature"], 0.0)
+
+        # un preset sans température n'envoie rien (``None`` = clé écartée)
+        model_absent = _Capturing("1")
+        chain_absent = model_absent()
+        asyncio.run(
+            select_urls(chain_absent, "rag hybride", _pool(3, "t"), 2, llm2_timeout_s=2)
+        )
+        self.assertIsNone(model_absent.received[0]["temperature"])
+
+    def test_one_log_line_reports_the_evidence_of_the_call(self):
+        """Durée, numéros retenus, repli et chevauchement : une ligne par appel."""
+        with self.assertLogs("brained_search.llm2", level="INFO") as logs:
+            asyncio.run(
+                select_urls(lambda prompt: "1, 2", "rag hybride", _pool(20), 4)
             )
-            for i in range(20)
-        ]
 
-        def candidates(size) -> int:
-            seen: list[str] = []
+        line = [item for item in logs.output if "chevauchement" in item][-1]
+        self.assertIn("2 numéros retenus", line)
+        self.assertIn("chevauchement règles=0.50", line)
+        self.assertIn("repli=True", line)
 
-            def llm2(prompt: str) -> str:
-                seen.append(prompt)
-                return json.dumps(
-                    {"selected": [{"url": "https://d0.example/0"}], "rejected": []}
-                )
+    # ---------------------------------------------------------------- cache
+    def test_the_selection_cache_answers_the_same_candidates_without_a_call(self):
+        calls: list[str] = []
 
+        def llm2(prompt: str) -> str:
+            calls.append(prompt)
+            return "1, 2"
+
+        hits = _pool(4, tag="cache")
+        first = asyncio.run(select_urls(llm2, "rag hybride", hits, 2, llm2_timeout_s=2))
+        second = asyncio.run(
+            select_urls(llm2, "rag hybride", hits, 2, llm2_timeout_s=2)
+        )
+
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(first.cached)
+        self.assertTrue(second.cached)
+        self.assertEqual(
+            [item["url"] for item in second.selected],
+            [item["url"] for item in first.selected],
+        )
+        self.assertFalse(second.used_fallback)
+
+    def test_another_quota_or_query_is_not_served_by_the_cache(self):
+        """Le cache est indexé sur requête + quota + candidats, pas sur eux seuls.
+
+        Le prompt demande « Choose exactly K results » : le même vivier ne vaut
+        pas la même réponse pour un autre quota (k = pages + réserve).
+        """
+        calls: list[str] = []
+
+        def llm2(prompt: str) -> str:
+            calls.append(prompt)
+            return "1"
+
+        hits = _pool(4, tag="quota")
+        asyncio.run(select_urls(llm2, "rag hybride", hits, 2, llm2_timeout_s=2))
+        asyncio.run(select_urls(llm2, "rag hybride", hits, 3, llm2_timeout_s=2))
+        asyncio.run(select_urls(llm2, "autre requête", hits, 2, llm2_timeout_s=2))
+
+        self.assertEqual(len(calls), 3)
+
+    # -------------------------------------------------------- taille du vivier
+    def test_the_candidate_pool_stays_between_16_and_20_lines(self):
+        """``little`` = 4 × k, ``medium`` = 7 × k, bornés à 16-20 lignes."""
+        def lines(size, quota) -> int:
+            model = _Capturing("1")
             asyncio.run(
                 select_urls(
-                    llm2,
+                    model(),
                     "rag hybride",
-                    hits,
-                    2,
+                    _pool(40, tag=f"pool{size}{quota}"),
+                    quota,
                     llm2_timeout_s=2,
                     llm2_size=size,
                 )
             )
-            return seen[0].count("- url: ")
+            return len(_numbered_lines(model.received[0]["prompt"]))
 
-        self.assertEqual(candidates("little"), 8)
-        self.assertEqual(candidates("medium"), 14)
-        self.assertEqual(candidates(None), 8)
-        self.assertEqual(candidates("inconnue"), 8)
-
-    def test_system_prompt_is_prepended_to_the_preselection_prompt(self):
-        """Le preset ajoute ses instructions devant le prompt, sans le remplacer."""
-        seen: list[str] = []
-
-        def llm2(prompt: str) -> str:
-            seen.append(prompt)
-            return json.dumps({"selected": [], "rejected": []})
-
-        asyncio.run(
-            select_urls(
-                llm2,
-                "rag hybride",
-                _hits(),
-                2,
-                llm2_timeout_s=2,
-                system_prompt="Réponds uniquement par le JSON demandé.",
-            )
-        )
-
-        self.assertTrue(seen[0].startswith("Réponds uniquement par le JSON demandé."))
-        # le contrat de sortie reste entier : c'est un ajout, pas un remplacement
-        self.assertIn("You are a web source preselection assistant", seen[0])
-        self.assertIn('"selected"', seen[0])
+        self.assertEqual(lines("little", 10), 20)  # 40 -> 20
+        self.assertEqual(lines("medium", 10), 20)  # 70 -> 20
+        self.assertEqual(lines("little", 2), 16)  # 8 -> 16
+        self.assertEqual(lines("medium", 2), 16)  # 14 -> 16
+        # entre les deux bornes, la taille du preset décide
+        self.assertEqual(lines("little", 4), 16)
+        self.assertEqual(lines("medium", 4), 20)
 
     def test_max_input_tokens_drops_the_last_candidates_only(self):
         """Plafond d'entrée : les derniers candidats partent, les consignes restent."""
-        hits = [
-            SearchHit(
-                title=f"T{i}",
-                url=f"https://d{i}.example/{i}",
-                snippet="rag hybride",
-                engine="bing",
-            )
-            for i in range(20)
-        ]
         seen: list[str] = []
 
         def llm2(prompt: str) -> str:
             seen.append(prompt)
-            return json.dumps({"selected": [], "rejected": []})
+            return "1"
 
         asyncio.run(
             select_urls(
                 llm2,
                 "rag hybride",
-                hits,
+                _pool(40, tag="cap"),
                 2,
                 llm2_timeout_s=2,
-                max_input_tokens=700,
+                max_input_tokens=100,
             )
         )
 
-        prompt = seen[0]
-        self.assertLess(prompt.count("- url: "), 8)
-        self.assertGreaterEqual(prompt.count("- url: "), 1)
-        # les consignes et le schéma JSON ne sont jamais coupés
-        self.assertIn("Select at most", prompt)
-        self.assertIn('"selected"', prompt)
-        self.assertIn("https://d0.example/0", prompt)
+        message = seen[0]
+        self.assertLess(len(_numbered_lines(message)), 16)
+        self.assertGreaterEqual(len(_numbered_lines(message)), 1)
+        # les consignes ne sont jamais coupées
+        self.assertIn("Choose exactly 2 results.", message)
+        self.assertIn("cap0.example/page0", message)
 
     def test_no_cap_keeps_the_whole_candidate_pool(self):
-        """``max_input_tokens=0`` : comportement inchangé, tout le vivier part."""
+        """``max_input_tokens=0`` : tout le vivier part (16 lignes pour k=2)."""
         seen: list[str] = []
 
         def llm2(prompt: str) -> str:
             seen.append(prompt)
-            return json.dumps({"selected": [], "rejected": []})
+            return "1"
 
         asyncio.run(
             select_urls(
                 llm2,
                 "rag hybride",
-                _hits(),
+                _pool(40, tag="full"),
                 2,
                 llm2_timeout_s=2,
                 max_input_tokens=0,
             )
         )
 
-        self.assertEqual(seen[0].count("- url: "), len(_hits()))
+        self.assertEqual(len(_numbered_lines(seen[0])), 16)
+
+
 
     def test_rule_based_select_counts_www_and_bare_domain_together(self):
         """Régression : domain_count utilisait « www.alpha » alors que le filtre
@@ -876,18 +1174,20 @@ class TodayDateTests(unittest.IsolatedAsyncioTestCase):
     de 2023 et une source de la semaine se lisent de la même façon.
     """
 
+    def setUp(self):
+        bs_llm2._SELECTION_CACHE = None
+
     async def test_llm2_selection_prompt_carries_today(self):
         seen: list[str] = []
 
         def llm2(prompt: str) -> str:
             seen.append(prompt)
-            return json.dumps({"selected": [], "rejected": []})
+            return "1"
 
         await select_urls(llm2, "rag hybride", _hits(), 2, read_count=1)
-        self.assertIn(date.today().isoformat(), seen[0])
-        # deux nombres : les URL classées et celles qui seront lues
-        self.assertIn("Rank 2 URL", seen[0], seen[0])
-        self.assertIn("first 1 will be read", seen[0], seen[0])
+        self.assertIn(f"Today: {date.today().isoformat()}", seen[0])
+        # le quota demandé au modèle est celui de l'appelant (pages + réserve)
+        self.assertIn("Choose exactly 2 results.", seen[0])
 
     async def test_llm1_synthesis_prompt_carries_today(self):
         seen: list[str] = []
@@ -907,6 +1207,140 @@ class TodayDateTests(unittest.IsolatedAsyncioTestCase):
         ]
         await synthesize(llm1, "brief", passages)
         self.assertIn(f"Date du jour : {date.today().isoformat()}", seen[0])
+
+
+class StandaloneOverridesTests(unittest.TestCase):
+    """Serveur MCP autonome : les réglages d'appel arrivent dans le corps JSON."""
+
+    def _body(self, env: dict, factory, **overrides) -> dict:
+        captured: dict = {}
+
+        async def fake_post(self, url, **kwargs):  # noqa: ANN001 - signature httpx
+            captured.update(kwargs["json"])
+
+            class _Response:
+                def raise_for_status(self):
+                    return None
+
+                def json(self):
+                    return {"choices": [{"message": {"content": "3, 7"}}]}
+
+            return _Response()
+
+        with mock.patch.dict(os.environ, env, clear=False):
+            call = factory()
+            self.assertIsNotNone(call, "endpoint OpenAI-compatible incomplet")
+            with mock.patch.object(httpx.AsyncClient, "post", fake_post):
+                self.assertEqual(asyncio.run(call("prompt", **overrides)), "3, 7")
+        return captured
+
+    def test_the_selection_settings_drop_the_cap_from_the_body(self):
+        """``max_tokens=None`` : la clé est retirée, pas envoyée en ``null``."""
+        from brained_search.mcp_server import _openai_compatible_llm
+
+        env = {
+            "BRAINED_LLM2_BASE_URL": "https://openrouter.ai/api/v1",
+            "BRAINED_LLM2_API_KEY": "clé-de-test",
+            "BRAINED_LLM2_MODEL": "baidu/x:free",
+        }
+        body = self._body(
+            env,
+            lambda: _openai_compatible_llm("LLM2"),
+            max_tokens=None,
+            temperature=None,
+        )
+
+        self.assertNotIn("max_tokens", body)
+        self.assertNotIn("temperature", body)
+
+    def test_the_other_calls_keep_the_client_temperature(self):
+        """Sans override, le corps garde la température du client (appel sum_LLM)."""
+        from brained_search.mcp_server import _openai_compatible_llm
+
+        env = {
+            "BRAINED_LLM2_BASE_URL": "https://openrouter.ai/api/v1",
+            "BRAINED_LLM2_API_KEY": "clé-de-test",
+            "BRAINED_LLM2_MODEL": "baidu/x:free",
+        }
+        body = self._body(env, lambda: _openai_compatible_llm("LLM2"), max_tokens=4000)
+
+        self.assertEqual(body["temperature"], 0)
+        self.assertEqual(body["max_tokens"], 4000)
+
+    def test_the_disabled_reasoning_reaches_the_standalone_body(self):
+        """Surface autonome : ``reasoning`` est une clé du corps JSON, telle quelle."""
+        from brained_search.mcp_server import _openai_compatible_llm
+
+        env = {
+            "BRAINED_LLM2_BASE_URL": "https://openrouter.ai/api/v1",
+            "BRAINED_LLM2_API_KEY": "clé-de-test",
+            "BRAINED_LLM2_MODEL": "baidu/x:free",
+        }
+        body = self._body(
+            env,
+            lambda: _openai_compatible_llm("LLM2"),
+            system="You rank web search results.",
+            reasoning={"enabled": False},
+            max_tokens=None,
+            temperature=0.0,
+        )
+
+        self.assertEqual(body["reasoning"], {"enabled": False})
+        self.assertEqual(body["temperature"], 0.0)
+        self.assertNotIn("max_tokens", body)
+        # pas de ``extra_body`` ici : ce client écrit le corps lui-même
+        self.assertNotIn("extra_body", body)
+
+    def test_the_preset_temperature_reaches_the_standalone_body(self):
+        """Un preset avec température 0 : le corps porte ``temperature: 0.0``."""
+        from brained_search.mcp_server import _openai_compatible_llm
+
+        env = {
+            "BRAINED_LLM2_BASE_URL": "https://openrouter.ai/api/v1",
+            "BRAINED_LLM2_API_KEY": "clé-de-test",
+            "BRAINED_LLM2_MODEL": "baidu/x:free",
+        }
+        body = self._body(
+            env,
+            lambda: _openai_compatible_llm("LLM2"),
+            system="You rank web search results.",
+            max_tokens=None,
+            temperature=0.0,
+        )
+
+        self.assertEqual(body["temperature"], 0.0)
+        self.assertNotIn("max_tokens", body)
+
+    def test_a_numeric_override_reaches_the_standalone_body(self):
+        """La plomberie reste celle du preset : un plafond explicite passe."""
+        from brained_search.mcp_server import _openai_compatible_llm
+
+        env = {
+            "BRAINED_LLM2_BASE_URL": "https://openrouter.ai/api/v1",
+            "BRAINED_LLM2_API_KEY": "clé-de-test",
+            "BRAINED_LLM2_MODEL": "baidu/x:free",
+        }
+        body = self._body(env, lambda: _openai_compatible_llm("LLM2"), max_tokens=4000)
+
+        self.assertEqual(body["max_tokens"], 4000)
+
+    def test_a_provider_fallback_drops_the_cap_too(self):
+        from brained_search.mcp_server import _provider_llm
+
+        env = {
+            "OPENROUTER_API_KEY": "clé-de-test",
+            "OPENROUTER_API_BASE": "https://openrouter.ai/api/v1",
+        }
+
+        body = self._body(
+            env,
+            lambda: _provider_llm("openrouter", "baidu/x:free"),
+            max_tokens=None,
+            temperature=None,
+        )
+
+        self.assertNotIn("max_tokens", body)
+        self.assertNotIn("temperature", body)
 
 
 class SearXNGTests(unittest.TestCase):
@@ -1196,37 +1630,7 @@ class SearXNGCategoriesTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SelectionMetadataTests(unittest.TestCase):
-    """sel_LLM rend une note, un type de page et une date : normalisés puis transmis."""
-
-    def test_score_type_and_date_are_normalized(self):
-        raw = json.dumps(
-            {
-                "selected": [
-                    {
-                        "url": "https://a.example/x",
-                        "score": 12,
-                        "page_type": "Presse",
-                        "date": "2024/05/12",
-                        "reason": "r",
-                    },
-                    {
-                        "url": "https://b.example/y",
-                        "score": "illisible",
-                        "page_type": "bizarre",
-                        "date": "",
-                        "reason": "r",
-                    },
-                ]
-            }
-        )
-        selection = parse_llm2_json(raw, 5)
-        first, second = selection.selected
-        self.assertEqual(first["score"], 10.0)
-        self.assertEqual(first["page_type"], "press")
-        self.assertEqual(first["date"], "2024-05-12")
-        self.assertIsNone(second["score"])
-        self.assertEqual(second["page_type"], "unknown")
-        self.assertIsNone(second["date"])
+    """La sélection porte une note, un type de page et une date, sans JSON."""
 
     def test_page_type_is_guessed_from_the_url(self):
         self.assertEqual(
@@ -1253,12 +1657,34 @@ class SelectionMetadataTests(unittest.TestCase):
         self.assertEqual(chosen["page_type"], "official")
         self.assertEqual(chosen["date"], "2024-01-02")
 
-    def test_prompt_asks_for_score_type_and_date(self):
-        """Le prompt doit réclamer les trois métadonnées, pas seulement une raison."""
-        from brained_search.llm2 import LLM2_PROMPT
+    def test_a_model_number_carries_the_rules_metadata(self):
+        hits = [
+            SearchHit(
+                title="A",
+                url="https://www.legifrance.gouv.fr/x",
+                snippet="rag hybride",
+                engine="bing",
+                published="2024-01-02",
+            ),
+            SearchHit(title="B", url="https://b.example/y", snippet="autre"),
+        ]
+        selection = asyncio.run(select_urls(lambda prompt: "1", "rag hybride", hits, 1))
 
-        for field in ('"score"', '"page_type"', '"date"'):
-            self.assertIn(field, LLM2_PROMPT)
+        chosen = selection.selected[0]
+        self.assertEqual(chosen["url"], "https://www.legifrance.gouv.fr/x")
+        self.assertIsNotNone(chosen["score"])
+        self.assertEqual(chosen["page_type"], "official")
+        self.assertEqual(chosen["date"], "2024-01-02")
+
+    def test_the_prompts_ask_for_numbers_only(self):
+        """Plus de schéma de sortie : des numéros, et rien d'autre."""
+        from brained_search.llm2 import LLM2_PROMPT, SELECTION_SYSTEM_PROMPT
+
+        self.assertIn("Output ONLY the numbers", SELECTION_SYSTEM_PROMPT)
+        self.assertIn("no JSON", SELECTION_SYSTEM_PROMPT)
+        self.assertTrue(LLM2_PROMPT.rstrip().endswith("Answer (numbers only):"))
+        for absent in '"selected"', "page_type", "response_format":
+            self.assertNotIn(absent, LLM2_PROMPT)
 
 
 class PassagesBlockTests(unittest.TestCase):
@@ -1432,7 +1858,11 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
             search_provider=_ManyProvider(), llm1=lambda p: '{"answer": "ok"}'
         )
         orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
-        request = _request(max_urls=4, use_llm2=False)
+        # profil explicite : sans lui, la requête tombe sur ``balanced`` et le
+        # compte de réserve attendu ne serait plus celui de ``fast``
+        request = _request(max_urls=4, use_llm2=False).model_copy(
+            update={"profile": "fast"}
+        )
         failing = set(urls[:2])
 
         async def fake_scrape(targets, **kwargs):
@@ -1490,6 +1920,9 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
             search_provider=_ManyProvider(), llm1=lambda p: '{"answer": "ok"}'
         )
         orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
+        # ``balanced`` : sa réserve de 4 pages part en deux vagues de 2. ``fast``
+        # n'en a plus que 2 (4.md §4.47) et l'épuise donc d'un coup — c'est
+        # vérifié juste après.
         request = _request(max_urls=2, use_llm2=False)
         waves: list[list[str]] = []
 
@@ -1509,13 +1942,55 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         # la réserve entière y passe, personne n'ayant réussi
         self.assertEqual(
             sum(len(w) for w in reserve_waves),
-            bs_config.PROFILES["fast"]["reserve_urls"],
+            bs_config.PROFILES["balanced"]["reserve_urls"],
             waves,
         )
         self.assertEqual(result.passages, [])
         self.assertTrue(
             any("HTTP 500" in e.error for e in result.partial_errors),
             result.partial_errors,
+        )
+
+    async def test_fast_reserve_is_spent_in_one_wave(self):
+        """``fast`` n'a que deux pages de secours : une seule vague suffit.
+
+        C'est le prix de la présélection plus courte (4.md §4.47) : un refus
+        isolé est remplacé, trois refus laissent des places vides.
+        """
+        urls = [f"https://site{i}.example/page" for i in range(1, 12)]
+
+        class _ManyProvider:
+            name = "fake"
+
+            async def search(self, query, *, max_results=20, **kwargs):
+                return [
+                    SearchHit(title=f"T{i}", url=url, snippet="rag", engine="bing")
+                    for i, url in enumerate(urls)
+                ]
+
+        config = bs_config.BrainedSearchConfig(
+            search_provider=_ManyProvider(), llm1=lambda p: '{"answer": "ok"}'
+        )
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
+        request = _request(max_urls=4, use_llm2=False).model_copy(
+            update={"profile": "fast"}
+        )
+        waves: list[list[str]] = []
+
+        async def fake_scrape(targets, **kwargs):
+            waves.append(list(targets))
+            return [], [{"url": url, "error": "HTTP 500"} for url in targets]
+
+        with mock.patch.object(bs_orch, "scrape_urls", fake_scrape):
+            await orchestrator.research(request)
+
+        reserve = set(urls[4:])
+        reserve_waves = [w for w in waves if reserve & set(w)]
+        self.assertEqual(len(reserve_waves), 1, waves)
+        self.assertEqual(
+            len(reserve_waves[0]),
+            bs_config.PROFILES["fast"]["reserve_urls"],
+            waves,
         )
 
     async def test_reserve_is_not_scraped_when_nothing_fails(self):
@@ -2226,6 +2701,8 @@ class SpeculativeScrapeTests(unittest.IsolatedAsyncioTestCase):
         return _Provider()
 
     async def test_scraping_starts_before_the_preselection_returns(self):
+        # cache de présélection vide : un hit rendrait le test vert/faux sans appel
+        bs_llm2._SELECTION_CACHE = None
         urls = [f"https://site{i}.example/page" for i in range(1, 10)]
         started = time.monotonic()
         events: list[tuple[str, float]] = []
@@ -2384,5 +2861,5 @@ class SynthesisFailureMessageTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(answer, "")
         self.assertTrue(errors, "l'échec doit être tracé")
-        self.assertIn("délai de synthèse dépassé", errors[0].error)
-        self.assertTrue(missing and "délai" in missing[0])
+        self.assertIn("synthesis timeout exceeded", errors[0].error)
+        self.assertTrue(missing and "timeout exceeded" in missing[0])

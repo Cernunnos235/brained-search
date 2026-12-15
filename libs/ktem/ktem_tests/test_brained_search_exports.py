@@ -229,7 +229,7 @@ def test_run_appends_the_plugin_block(monkeypatch, tmp_path):
     assert len(outputs) == 19
     assert outputs[0].startswith("✅")
     assert outputs[1] == "ok"
-    assert "Résultats du plugin demo_echo" in outputs[-2]
+    assert "Plugin results demo_echo" in outputs[-2]
     assert "piste" in outputs[-2]
     assert outputs[-1] == "plugin1", "le search_id de la recherche est la dernière"
     # rien dans le statut ni dans la réponse : trace et erreurs restent à part

@@ -54,7 +54,7 @@ atteignent par les outils MCP correspondants (`fast_search`,
 
 | Profil (outil)        | URL max | passages | tokens | délai | variantes  | second tour | synthèse sum_LLM | mots-clés |
 | --------------------- | ------- | -------- | ------ | ----- | ---------- | ----------- | ---------------- | --------- |
-| `fast_search`         | 4       | 28       | 45 k   | 29 s  | figées à 0 | non         | non (extraits)   | 2         |
+| `fast_search`         | 4       | 28       | 45 k   | 27 s  | figées à 0 | non         | non (extraits)   | 2         |
 | `brained_search`      | 8       | 40       | 60 k   | 75 s  | figées à 0 | libre       | oui              | 3         |
 | `deep_brained_search` | 15      | 80       | 120 k  | 135 s | 3          | forcé       | oui              | 5         |
 
@@ -62,12 +62,13 @@ Un profil sans synthèse (`synthesize: False`, c'est-à-dire `fast_search`) fait
 basculer `research()` sur `research_raw()` : sum_LLM n'est jamais appelé.
 
 `fast_search` plafonne en plus **chaque étape** (`PROFILES["fast"]["stage_caps"]` :
-recherche Web 10,5 s, présélection sel_LLM 7,5 s, scraping 10 s). Sans ces quotas, une
+recherche Web 8,5 s, présélection sel_LLM 6 s, scraping 12,5 s). Sans ces quotas, une
 seule étape lente (instance SearXNG à ses 25 s de délai avec deux reprises, une
 page qui ne répond pas) consommait la deadline entière : les étapes suivantes ne
 recevaient plus rien et l'appel rendait **zéro** passage à l'échéance, juste
-quand un client à 30 s de timeout coupe. Les trois quotas tiennent en 28 s, ce
-qui laisse 1 s de marge sous la coupure du client (sérialisation, transport). Le
+quand un client à 30 s de timeout coupe. Les trois quotas font exactement les
+27 s de la deadline (la lecture prend le reste), ce qui laisse 3 s de marge sous
+la coupure du client (sérialisation, transport). Le
 travail déjà fait est conservé : une branche ou une page coupée ne jette plus ce
 que l'autre a déjà rendu.
 
@@ -122,8 +123,11 @@ requête, puis chaîne OpenRouter du rôle. Deux règles, avec un seul réglage
 - **l'enveloppe d'un appel gagne un pas par repli disponible** : sum_LLM part de
   `BRAINED_LLM1_TIMEOUT_S` (60 s), sel_LLM de `BRAINED_LLM2_TIMEOUT_S` (15 s), et
   chaque repli ajoute 15 s — plafonné au temps restant de la recherche. Sans
-  cela, les 15 s de sel_LLM étaient mangées par la seule première tentative et le
-  repli n'avait plus le temps de répondre.
+  cela, les 60 s de sum_LLM étaient mangées par la seule première tentative et le
+  repli n'avait plus le temps de répondre. La présélection ne tente **qu'un**
+  modèle (`max_attempts=1`, `llm2.select_urls`) : son enveloppe ne s'allonge
+  donc pas, et un délai, un 429, une erreur ou une réponse vide rend la main
+  aux règles sans second appel.
 
 C'est l'orchestrateur qui calcule l'enveloppe (`_llm_budget`) : la cascade lui
 annonce son nombre de tentatives (`attempts`), le pont ktem et le serveur MCP
@@ -163,8 +167,9 @@ MCP (port 8765) reçoit toujours des mots-clés explicites de ses clients.
   la deadline globale, plafonné par leur délai configuré.
 - **Délais par étape** : le profil `fast` plafonne recherche Web, présélection
   et scraping (`stage_caps`), et le scraping rend les pages déjà lues quand son
-  quota expire. Une étape lente ne peut plus produire un appel vide à
-  l'échéance.
+  quota expire ; sur le chemin brut la lecture s'arrête 1 s avant l'échéance
+  (`SCRAPE_RETURN_MARGIN_S`), sinon une branche encore en vol était annulée avec
+  ses pages. Une étape lente ne peut plus produire un appel vide à l'échéance.
 - **Calcul hors boucle** : l'extraction Trafilatura et le découpage en passages
   tournent dans un pool dédié (`scrape._CPU_POOL`) au lieu de bloquer la boucle ;
   les pages d'un même scraping se téléchargent donc réellement en parallèle

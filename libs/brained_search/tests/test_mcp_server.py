@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from brained_search import mcp_server as bs_mcp  # noqa: E402
 from brained_search.config import BrainedSearchConfig  # noqa: E402
 from brained_search.mcp_server import (  # noqa: E402
     ADVANCED_PARAMETER_DOCS,
@@ -186,7 +187,15 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
                 "fast_search",
                 "get_source",
                 "scrape_urls",
+                "list_repo_files",
                 "settings",
+                "effective_config",
+                # les trois outils mémoire font partie de la surface de base
+                # (Mémoire/12.md, étape 5) : la mémoire de recherche est
+                # interne, les faits personnels refusés sans consentement
+                "memory_recall",
+                "memory_save_fact",
+                "memory_forget",
             },
         )
 
@@ -203,7 +212,12 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
                 "list_collections",
                 "get_source",
                 "scrape_urls",
+                "list_repo_files",
                 "settings",
+                "effective_config",
+                "memory_recall",
+                "memory_save_fact",
+                "memory_forget",
             },
         )
 
@@ -212,12 +226,13 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("rag_search", await self._tool_names(server))
 
     async def test_read_only_tools_declare_read_only_annotations(self):
-        """``settings`` et ``list_collections`` seules lisent sans effet : sans
-        annotation, un client MCP applique ``destructiveHint: true``."""
+        """``settings``, ``effective_config`` et ``list_collections`` seules
+        lisent sans effet : sans annotation, un client MCP applique
+        ``destructiveHint: true``."""
         server = create_server(_FakeOrchestrator(_RecordingBackend()))
         tools = {tool.name: tool for tool in await server.list_tools()}
 
-        for name in ("list_collections", "settings"):
+        for name in ("list_collections", "settings", "effective_config"):
             annotations = tools[name].annotations
             self.assertIsNotNone(annotations, f"{name} sans annotation MCP")
             self.assertTrue(annotations.readOnlyHint, name)
@@ -290,7 +305,20 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(options.deadline_s, DEFAULT_MCP_DEADLINE_S)
         self.assertLess(options.deadline_s, 30.0)
 
-    async def test_fast_search_respects_explicit_deadline(self):
+    async def test_no_tool_exposes_a_deadline_parameter(self):
+        """L'agent ne règle pas le timeout : c'est un réglage d'instance.
+
+        Un modèle demandait 45 s alors que son transport coupait à 30 s : la
+        recherche était tuée par le client et ne rendait rien. Le paramètre est
+        donc retiré du schéma, pas seulement ignoré.
+        """
+        server = create_server(_FakeOrchestrator())
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        for name in ("brained_search", "deep_brained_search", "fast_search"):
+            self.assertNotIn("deadline_s", tools[name].inputSchema["properties"], name)
+
+    async def test_fast_search_deadline_cannot_be_changed_by_the_caller(self):
+        """Un `deadline_s` glissé dans l'appel est ignoré, pas honoré."""
         orchestrator = _FakeOrchestrator()
         server = create_server(orchestrator)
         await server.call_tool(
@@ -301,7 +329,104 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
                 "deadline_s": 12,
             },
         )
-        self.assertEqual(orchestrator.raw_requests[0].options.deadline_s, 12)
+        self.assertEqual(
+            orchestrator.raw_requests[0].options.deadline_s, DEFAULT_MCP_DEADLINE_S
+        )
+
+    async def test_hard_guard_returns_a_partial_answer(self):
+        """Passé ``deadline + marge`` : réponse partielle, jamais rien."""
+
+        class _Slow(_FakeOrchestrator):
+            async def research_raw(self, request):
+                self.raw_requests.append(request)
+                await asyncio.sleep(5)
+                from brained_search.models import SearchResult
+
+                return SearchResult(answer="trop tard")
+
+        orchestrator = _Slow()
+        from brained_search.models import Passage
+
+        orchestrator.last_passages = {
+            "w1": Passage(
+                id="w1",
+                kind="web",
+                text="un extrait déjà lu",
+                quote="un extrait déjà lu",
+                source="https://a.example/page",
+                url="https://a.example/page",
+                title="T",
+            )
+        }
+        server = create_server(orchestrator)
+        with unittest.mock.patch.dict(os.environ, {"BRAINED_MCP_DEADLINE_S": "0.05"}):
+            with unittest.mock.patch.object(bs_mcp, "MCP_RESPONSE_MARGIN_S", 0.05):
+                payload = await server.call_tool(
+                    "fast_search",
+                    {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
+                )
+        body = json.loads(payload[0].text)
+        self.assertEqual(body["error_code"], "deadline_exceeded")
+        self.assertTrue(body["partial"])
+        self.assertEqual([p["id"] for p in body["passages"]], ["w1"])
+        self.assertEqual(body["partial_errors"][0]["stage"], "deadline")
+        self.assertIn("already read", body["answer"])
+
+    async def test_hard_guard_keeps_parallel_extracts(self):
+        """La garde d'échéance rend aussi les extraits Parallel déjà reçus.
+
+        Ils ne sont pas des passages (contrat §4.43) : sans ce report, une
+        lecture de pages coupée les emportait avec elle.
+        """
+
+        class _Slow(_FakeOrchestrator):
+            async def research_raw(self, request):
+                self.raw_requests.append(request)
+                await asyncio.sleep(5)
+                from brained_search.models import SearchResult
+
+                return SearchResult(answer="trop tard")
+
+        block = {
+            "title": "Parallel",
+            "summary": "extraits",
+            "items": [{"url": "https://a.example/x", "excerpts": ["un extrait"]}],
+        }
+        orchestrator = _Slow()
+        orchestrator.last_passages = {}
+        orchestrator.last_parallel_results = block
+        server = create_server(orchestrator)
+        with unittest.mock.patch.dict(os.environ, {"BRAINED_MCP_DEADLINE_S": "0.05"}):
+            with unittest.mock.patch.object(bs_mcp, "MCP_RESPONSE_MARGIN_S", 0.05):
+                payload = await server.call_tool(
+                    "fast_search",
+                    {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
+                )
+        body = json.loads(payload[0].text)
+        self.assertEqual(body["error_code"], "deadline_exceeded")
+        self.assertEqual(body["passages"], [])
+        self.assertEqual(body["parallel_results"]["items"], block["items"])
+
+    async def test_hard_guard_without_parallel_block_renders_nothing(self):
+        """Pas de bloc Parallel connu : clé vide, jamais une erreur."""
+
+        class _Slow(_FakeOrchestrator):
+            async def research_raw(self, request):
+                await asyncio.sleep(5)
+                from brained_search.models import SearchResult
+
+                return SearchResult(answer="trop tard")
+
+        orchestrator = _Slow()
+        server = create_server(orchestrator)
+        with unittest.mock.patch.dict(os.environ, {"BRAINED_MCP_DEADLINE_S": "0.05"}):
+            with unittest.mock.patch.object(bs_mcp, "MCP_RESPONSE_MARGIN_S", 0.05):
+                payload = await server.call_tool(
+                    "fast_search",
+                    {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
+                )
+        body = json.loads(payload[0].text)
+        self.assertEqual(body["parallel_results"], {})
 
     async def test_fast_search_deadline_from_env(self):
         with unittest.mock.patch.dict(os.environ, {"BRAINED_MCP_DEADLINE_S": "18"}):
@@ -313,8 +438,8 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(orchestrator.raw_requests[0].options.deadline_s, 18)
 
-    async def test_brained_search_uses_its_own_deadline(self):
-        """`brained_search` vise 87 s par défaut, au-delà du profil (78,3 s)."""
+    async def test_brained_search_shares_the_instance_deadline(self):
+        """La synthèse suit le plafond d'instance, relevable côté humain."""
         orchestrator = _FakeOrchestrator()
         server = create_server(orchestrator)
         await server.call_tool(
@@ -325,20 +450,21 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
             orchestrator.requests[0].options.deadline_s,
             DEFAULT_BRAINED_SEARCH_DEADLINE_S,
         )
-        self.assertEqual(orchestrator.requests[0].options.deadline_s, 87.0)
-
-    async def test_brained_search_respects_explicit_deadline(self):
-        orchestrator = _FakeOrchestrator()
-        server = create_server(orchestrator)
-        await server.call_tool(
-            "brained_search",
-            {
-                "brief": "état de l'art",
-                "keyword_sets": [{"keywords": ["rag"]}],
-                "deadline_s": 90,
-            },
+        self.assertEqual(
+            orchestrator.requests[0].options.deadline_s, DEFAULT_MCP_DEADLINE_S
         )
-        self.assertEqual(orchestrator.requests[0].options.deadline_s, 90)
+
+    async def test_synthesis_deadline_can_be_raised_by_the_instance(self):
+        with unittest.mock.patch.dict(
+            os.environ, {"BRAINED_MCP_SYNTHESIS_DEADLINE_S": "60"}
+        ):
+            orchestrator = _FakeOrchestrator()
+            server = create_server(orchestrator)
+            await server.call_tool(
+                "brained_search",
+                {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
+            )
+        self.assertEqual(orchestrator.requests[0].options.deadline_s, 60.0)
 
     async def test_query_variants_only_on_deep_brained_search(self):
         """`query_variants` n'existe plus que sur `deep_brained_search` :
@@ -578,7 +704,8 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         chaque paramètre documenté reste accepté par l'outil concerné. Le
         plafond laisse la place au guide des catégories usuelles (général, IT,
         legal, cybersecurity, AI, coding, academic, social media) demandé dans
-        chaque outil, et continue de borner le reste."""
+        chaque outil — « GitHub code » y ajoute une source dans trois
+        catégories —, et continue de borner le reste."""
         server = create_server(_FakeOrchestrator())
         tools = {tool.name: tool for tool in await server.list_tools()}
         brained = tools["brained_search"].inputSchema["properties"]
@@ -592,7 +719,10 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
             description = tools[name].description or ""
             properties = tools[name].inputSchema["properties"]
             self.assertIn("keyword_sets", description, name)
-            self.assertLess(len(description), 3300, name)
+            # 3700 : le guide des catégories a grossi avec les sources ajoutées
+            # (AnySearch, GitHub code, HAL, DBLP, HN Algolia, finance), mesuré à
+            # 3 628-3 631 caractères ; la borne reste un garde-fou de tools/list
+            self.assertLess(len(description), 3700, name)
             # le guide des catégories usuelles est bien dans chaque outil
             for category in (
                 "general",
@@ -846,7 +976,7 @@ class ScrapeUrlsToolTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual((data["read"], data["failed"]), (0, 1))
         self.assertIn(url, data["errors"][0]["url"])
-        self.assertIn("délai", data["errors"][0]["error"])
+        self.assertIn("délai de lecture dépassé", data["errors"][0]["error"])
         self.assertFalse(data["jina_fallback"])
 
     async def test_private_hosts_are_refused_before_any_read(self):
@@ -910,6 +1040,54 @@ class ScrapeUrlsToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [tool.name for tool in await server.list_tools()], ["scrape_urls"]
         )
+
+
+class ListRepoFilesToolTests(unittest.IsolatedAsyncioTestCase):
+    """``list_repo_files`` : branchement MCP seulement.
+
+    La logique (URL, appels, filtre, plafond, erreurs) est testée sans réseau
+    dans ``test_repo_files.py`` ; ici : la sélection de l'outil et les réglages
+    d'instance qu'il transmet.
+    """
+
+    async def test_tool_can_be_selected_alone(self):
+        server = create_server(_FakeOrchestrator(), tools={"list_repo_files"})
+        tools = {tool.name: tool for tool in await server.list_tools()}
+
+        self.assertEqual(list(tools), ["list_repo_files"])
+        self.assertEqual(
+            sorted(tools["list_repo_files"].inputSchema["properties"]),
+            ["max_files", "pattern", "ref", "repo"],
+        )
+
+    async def test_instance_token_and_timeout_are_forwarded(self):
+        orchestrator = _FakeOrchestrator()
+        orchestrator.config.github_token = "secret-token"
+        orchestrator.config.github_timeout_s = 7.5
+        server = create_server(orchestrator)
+        calls = []
+
+        async def fake(repo, pattern="", ref="", max_files=200, **kwargs):
+            calls.append((repo, pattern, ref, max_files, kwargs))
+            return {
+                "repo": repo,
+                "ref": ref,
+                "files": [],
+                "total": 0,
+                "returned": 0,
+                "truncated": False,
+                "error": "",
+            }
+
+        with unittest.mock.patch.object(bs_mcp, "fetch_repo_files", fake):
+            blocks = await server.call_tool(
+                "list_repo_files", {"repo": "octo/hello", "pattern": "*.py"}
+            )
+
+        self.assertEqual(json.loads(blocks[0].text)["error"], "")
+        self.assertEqual(calls[0][:2], ("octo/hello", "*.py"))
+        self.assertEqual(calls[0][4], {"token": "secret-token", "timeout_s": 7.5})
+        self.assertNotIn("secret-token", blocks[0].text)
 
 
 def _asgi_request(app, method, path, headers=None, body=b"", query_string=b""):

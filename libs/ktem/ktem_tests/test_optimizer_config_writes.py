@@ -77,10 +77,10 @@ def test_locked_keys_unknown_keys_and_out_of_bounds_values_are_refused(isolated_
 
     assert proposal["ok"] is False
     refused = " ".join(proposal["refused"])
-    assert "stage_share" in refused and "non modifiable" in refused
+    assert "stage_share" in refused and "not modifiable" in refused
     assert "locks" in refused
-    assert "hors bornes" in refused
-    assert "inconnu" in refused
+    assert "out of bounds" in refused
+    assert "unknown" in refused
     assert "deadline_s" in refused
 
 
@@ -144,7 +144,7 @@ def test_raising_provider_calls_needs_an_explicit_agreement(isolated_app, monkey
     proposal = kit.propose_config_change("balanced", {"results_per_query": 40})
     assert proposal["cost_rise"] == ["results_per_query"]
     assert proposal["paid_configured"] == ["decodo"]
-    assert any("inconnu" in warning for warning in proposal["warnings"])
+    assert any("unknown" in warning for warning in proposal["warnings"])
 
     refused = kit.apply_config_change(
         "balanced", {"results_per_query": 40}, proposal["change_id"]
@@ -200,4 +200,4 @@ def test_rollback_refuses_to_overwrite_someone_elses_change(isolated_app):
 def test_an_unknown_profile_is_refused(isolated_app):
     proposal = kit.propose_config_change("turbo", {"max_urls": 9})
     assert proposal["ok"] is False
-    assert "profil inconnu" in " ".join(proposal["refused"])
+    assert "unknown profile" in " ".join(proposal["refused"])

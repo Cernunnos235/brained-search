@@ -18,7 +18,9 @@ Outils exposés (ordre de priorité) :
      ``KH_APP_DATA_DIR/mcp_tools.json`` ;
   2. ``BRAINED_MCP_TOOLS`` (liste séparée par des virgules) ;
   3. tous les outils fixes sauf ceux de :data:`DEFAULT_DISABLED_TOOLS`
-     (``rag_search``, décoché par défaut) et tous les outils de plugins actifs.
+     (``rag_search``, ``effective_config``, ``list_repo_files`` et les trois
+     outils de mémoire, décochés par défaut) et tous les outils de plugins
+     actifs.
 ``restart_mcp_server`` relance l'endpoint à chaud après un changement.
 
 Exposition sur le tailnet : avec ``BRAINED_MCP_TAILSCALE_SERVE=true``, l'app
@@ -105,7 +107,17 @@ def selected_tools() -> Optional[set]:
 #: Outils décochés dans Resources → MCP tools tant que personne ne les coche.
 #: ``rag_search`` interroge les index documentaires internes : le laisser
 #: exposé par défaut élargit la surface sans qu'on l'ait demandé.
-DEFAULT_DISABLED_TOOLS: tuple[str, ...] = ("rag_search",)
+#: ``effective_config`` et ``list_repo_files`` disent trop de l'installation et
+#: du dépôt pour être exposés sans geste explicite, et les trois outils de
+#: mémoire touchent des données personnelles : eux aussi décochés par défaut.
+DEFAULT_DISABLED_TOOLS: tuple[str, ...] = (
+    "rag_search",
+    "effective_config",
+    "list_repo_files",
+    "memory_recall",
+    "memory_save_fact",
+    "memory_forget",
+)
 
 
 def default_tools() -> set:
@@ -113,7 +125,7 @@ def default_tools() -> set:
 
     C'est ce qu'expose l'endpoint (et la boîte à outils des agents du Chat)
     sans ``mcp_tools.json`` ni ``BRAINED_MCP_TOOLS``. Une sélection explicite
-    qui contient ``rag_search`` l'expose normalement.
+    qui contient un outil décoché l'expose normalement.
     """
     from brained_search.mcp_server import ALL_TOOLS
 
@@ -186,7 +198,7 @@ def build_mcp_server(app, user_id: str = DEFAULT_MCP_USER):
     mêmes droits, mêmes modèles. ``create_server`` en déduit la branche RAG
     (``rag_search`` / ``list_collections``) via ``config.rag_backend``, et
     n'expose que les outils sélectionnés (GUI, sinon ``BRAINED_MCP_TOOLS``,
-    sinon :func:`default_tools` — donc sans ``rag_search``, décoché par défaut).
+    sinon :func:`default_tools` — donc sans les outils décochés par défaut).
 
     Les outils de plugins (``plugin_<name>``) suivent la **même** sélection :
     ``plugin_tools=None`` (sélection « tous ») expose tous les plugins actifs,

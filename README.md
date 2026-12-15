@@ -100,7 +100,7 @@ brief + keyword sets ──┬─► RAG   (1 query per keyword set, hybrid BM25
 
 | Profile (tool)        | Max URLs | Passages | Tokens | Deadline | Query variants | Second pass | sum_LLM synthesis | Keyword sets |
 | --------------------- | -------- | -------- | ------ | -------- | -------------- | ----------- | ----------------- | ------------ |
-| `fast_search`         | 4        | 28       | 45 k   | 29 s     | locked 0       | locked off  | no (extracts)     | 3            |
+| `fast_search`         | 4        | 28       | 45 k   | 27 s     | locked 0       | locked off  | no (extracts)     | 3            |
 | `brained_search`      | 8        | 40       | 60 k   | 87 s     | locked 0       | optional    | yes               | 3            |
 | `deep_brained_search` | 15       | 80       | 120 k  | 159 s    | 3              | locked on   | yes               | 5            |
 
@@ -111,13 +111,14 @@ explicitly and can still override any parameter it exposes, so the three paths
 share the same defaults without the GUI silently changing MCP behaviour.
 
 `fast_search` also caps each stage (`PROFILES["fast"]["stage_caps"]`: Web search
-10.5 s, sel*LLM preselection 7.5 s, scraping 10 s). A single slow stage (a SearXNG
+8.5 s, sel_LLM preselection 6 s, scraping 12.5 s). A single slow stage (a SearXNG
 instance at its 25 s timeout with retries, one unresponsive page) used to eat
-the whole 29 s deadline, so the next stages received nothing and the call came
-back empty \_at* the deadline — right when a client with a 30 s timeout cuts the
-call. The three quotas fit in 28 s, which leaves 1 s of margin under a 30 s
-client cut for serialisation and transport. Completed work is kept: a cut
-branch (or a cut page) no longer throws away what the other branch returned.
+the whole 27 s deadline, so the next stages received nothing and the call came
+back empty at the deadline — right when a client with a 30 s timeout cuts the
+call. The three quotas make exactly those 27 s — the reading stage takes what is
+left — which leaves 3 s of margin under a 30 s client cut for serialisation and
+transport. Completed work is kept: a cut branch (or a cut page) no longer
+throws away what the other branch returned.
 
 ## Features
 
@@ -149,8 +150,10 @@ branch (or a cut page) no longer throws away what the other branch returned.
   remaining time, capped by their own timeout.
 - Per-stage deadlines: the `fast` profile caps Web search, preselection and
   scraping (`stage_caps`), and the scraper returns the pages it already read
-  when its quota expires, so a slow stage no longer yields an empty call at the
-  deadline.
+  when its quota expires; on the raw path the reading wave also ends 1 s before
+  the deadline (`SCRAPE_RETURN_MARGIN_S`), so its pages are **returned** instead
+  of being cancelled with their branch — a slow stage no longer yields an empty
+  call at the deadline.
 - Off-loop parsing: Trafilatura extraction and passage splitting run in a
   dedicated pool (`scrape._CPU_POOL`) instead of blocking the event loop, so the
   pages of one scrape really download in parallel (all three profiles, same
@@ -317,7 +320,8 @@ Python ≥ 3.11, unlike the 3.10 pinned for the application).
    `KH_FEATURE_USER_MANAGEMENT=false` for single-user use.
 3. If no API key is configured, the local ONNX embedding model
    (Harrier OSS v1 270M, multilingual) is downloaded on first indexing
-   (~540 MB in fp16, ~170 MB with `LOCAL_EMBEDDINGS_ONNX_FILE=onnx/model_q4f16.onnx`).
+   (~345 MB for the default int8 variant; only the variant named by
+   `LOCAL_EMBEDDINGS_ONNX_FILE` is downloaded — fp16 553 MB, q4f16 172 MB).
    An LLM key is still needed for synthesis.
 
 ## Configuration
@@ -361,7 +365,7 @@ configuration through Compose.
 | `GOOGLE_API_KEY`, `GOOGLE_CHAT_MODEL`, `GOOGLE_EMBEDDINGS_MODEL`                                                                            | – / `gemini-3.8-flash`, `gemini-embedding-001`                                                                      | Google AI (never selected by default)                                                                                                           |
 | `OLLAMA_API_KEY`, `OLLAMA_API_BASE`, `OLLAMA_CHAT_MODEL`                                                                                    | – / `https://ollama.com/v1`, `gpt-oss:20b`                                                                          | Ollama Cloud (hosted Ollama models, no local Ollama needed)                                                                                     |
 | `LOCAL_MODEL`, `LOCAL_MODEL_EMBEDDINGS`, `KH_OLLAMA_URL`                                                                                    | `qwen4:8b`, `nomic-embed-text`, `http://localhost:11434/v1/`                                                        | Local Ollama models                                                                                                                             |
-| `LOCAL_EMBEDDINGS_MODEL`, `LOCAL_EMBEDDINGS_ONNX_FILE`                                                                                      | `onnx-community/harrier-oss-v1-270m-ONNX`, `onnx/model_fp16.onnx`                                                   | Local ONNX embeddings (no torch, no GPU)                                                                                                        |
+| `LOCAL_EMBEDDINGS_MODEL`, `LOCAL_EMBEDDINGS_ONNX_FILE`                                                                                      | `onnx-community/harrier-oss-v1-270m-ONNX`, `onnx/model_quantized.onnx`                                                     | Local ONNX embeddings (no torch, no GPU)                                                                                                 |
 | `FAST_EMBED_MODEL`                                                                                                                          | `BAAI/bge-base-en-v1.5`                                                                                             | Alternative fastembed model                                                                                                                     |
 | `JINA_API_KEY`                                                                                                                              | –                                                                                                                   | Jina Reader fallback when local extraction fails                                                                                                |
 
@@ -407,7 +411,7 @@ accepted in existing settings.
 | `BRAINED_SEARCH_CACHE_TTL_S`, `BRAINED_PAGE_CACHE_TTL_S`, `BRAINED_ROBOTS_CACHE_TTL_S`           | `86400`, `3600`, `21600`                                        | Cache lifetimes                                                                                                                                                                                                                                                                                    |
 | `BRAINED_CACHE_MAX_BYTES`                                                                        | `67108864` (64 MiB)                                             | In-memory cache ceiling per instance (LRU eviction)                                                                                                                                                                                                                                                |
 | `BRAINED_PAGE_TIMEOUT_S`, `BRAINED_MAX_PAGE_BYTES`, `BRAINED_PASSAGE_CHARS`                      | `10`, `2000000`, `1200`                                         | Scraping limits                                                                                                                                                                                                                                                                                    |
-| `BRAINED_SCRAPE_CONCURRENCY`, `BRAINED_SEARXNG_MAX_CONCURRENCY`                                  | `7`, `4`                                                        | Parallel scraping / parallel SearXNG queries                                                                                                                                                                                                                                                       |
+| `BRAINED_SCRAPE_CONCURRENCY`, `BRAINED_SEARXNG_MAX_CONCURRENCY`                                  | `8`, `4`                                                        | Parallel scraping / parallel SearXNG queries                                                                                                                                                                                                                                                       |
 | `BRAINED_MAX_URLS_PER_DOMAIN`, `BRAINED_MAX_PASSAGES_PER_URL`, `BRAINED_MAX_PASSAGES_PER_DOMAIN` | `2`, `7`, `10`                                                  | Context caps                                                                                                                                                                                                                                                                                       |
 | `BRAINED_JINA_FALLBACK`                                                                          | `true`                                                          | Send the URL to a third party (Jina) when local extraction fails                                                                                                                                                                                                                                   |
 | `BRAINED_SEARXNG_ENGINES`, `BRAINED_SEARXNG_CATEGORIES`, `BRAINED_SEARXNG_SAFESEARCH`            | `brave,duckduckgo,google,startpage` / `general` / `0`           | Engines queried when the request names none, categories added on demand, adult filter sent with every query                                                                                                                                                                                        |
@@ -788,7 +792,7 @@ libs/brained_search/      unified RAG + web research engine
 | "no LLM available" / empty synthesis      | No provider key. Set one in `.env`, then `docker compose up -d` (or restart `brained`).                                                                                               |
 | A collection lost after a rebuild         | The volume was removed. Data lives in `kotaemon_app_data`.                                                                                                                            |
 | Office documents rejected                 | Slim build with `INSTALL_OFFICE=false`. Rebuild with `INSTALL_OFFICE=true docker compose build`.                                                                                      |
-| First indexing very slow                  | The local ONNX embedding model is downloading (~540 MB) — or set an API embedding key, or `LOCAL_EMBEDDINGS_ONNX_FILE=onnx/model_q4f16.onnx`.                                         |
+| First indexing very slow                  | The local ONNX embedding model is downloading (~345 MB int8) — or set an API embedding key, or `LOCAL_EMBEDDINGS_ONNX_FILE=onnx/model_q4f16.onnx` (172 MB).                           |
 | A specific site is never scraped          | Check _URL écartées (motif)_: `robots.txt`, private address, timeout, or a domain cap.                                                                                                |
 | Scraping blocked behind a corporate proxy | Configure proxies in `searxng/settings.yml` (`outgoing.proxies`) and/or set `BRAINED_JINA_FALLBACK=false` for a strictly internal setup.                                              |
 

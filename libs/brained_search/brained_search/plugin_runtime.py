@@ -486,7 +486,7 @@ class PluginRuntime:
                     PartialError(
                         stage=stage,
                         target=name,
-                        error=f"délai dépassé ({timeout:g} s)",
+                        error=f"timeout exceeded ({timeout:g} s)",
                     )
                 )
                 return None

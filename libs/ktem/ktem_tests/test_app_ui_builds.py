@@ -57,6 +57,8 @@ def test_the_full_ui_builds():
     assert page.plugin_results is not None
     assert page.settings_path is not None
     assert page.btn_settings_save is not None
+    # les boutons 👍/👎 sont câblés, et le bouton d'ajout au banc existe à côté
+    assert page.btn_add_to_benchmark is not None
     # le preset de sel_LLM (taille, prompt, raisonnement, tokens : dans le
     # fichier ``saves/sel_LLM/presets.json``) remplace le choix little/medium
     assert page.llm2_preset is not None

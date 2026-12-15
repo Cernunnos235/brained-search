@@ -261,6 +261,16 @@ class ResolveLLM2Test(unittest.TestCase):
             sel.generation_kwargs(), {"reasoning_effort": "high", "max_tokens": 800}
         )
 
+    def test_a_disabled_reasoning_is_sent_as_openrouter_syntax(self):
+        """``disabled`` demande explicitement aucun raisonnement, ``off`` rien."""
+        from brained_search.llm2 import SelLLMSettings
+
+        self.assertEqual(
+            SelLLMSettings(reasoning="disabled").generation_kwargs(),
+            {"reasoning": {"enabled": False}},
+        )
+        self.assertEqual(SelLLMSettings(reasoning="off").generation_kwargs(), {})
+
     def test_falls_back_to_configuration(self):
         default = lambda prompt: "défaut"  # noqa: E731
         orchestrator = UnifiedSearchOrchestrator(BrainedSearchConfig(llm2=default))

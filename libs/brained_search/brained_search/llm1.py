@@ -57,6 +57,10 @@ Consignes :
   pré-sélecteur : ce sont des indices de fiabilité, pas des preuves — seul le
   texte du passage fait foi, et une page de forum ou commerciale se cite avec
   prudence ;
+- les balises `<memory_source>` sont des pages **déjà lues lors d'une
+  recherche précédente** : le texte fait foi comme `<web_source>`, mais
+  `fetched_at`/`published_at` disent son âge — une information périmée y est
+  présentée comme telle, jamais comme actuelle ;
 - compare la `date` de chaque page à la date du jour : une information de
   plusieurs années est présentée comme ancienne, jamais comme actuelle ; si la
   date manque (`inconnue`), ne présume pas qu'elle est récente ;
@@ -194,7 +198,24 @@ def build_passages_block(passages: list[Passage]) -> str:
     """
     blocks = []
     for p in passages:
-        if p.kind == "plugin":
+        memory = (p.metadata or {}).get("memory")
+        if isinstance(memory, dict):
+            # passage servi par la mémoire de recherche : contenu Web déjà
+            # lu, donc non fiable comme n'importe quelle page — balisé
+            # ``<memory_source>`` avec sa date de collecte, jamais traité
+            # comme un document interne. Le texte a été payé une fois : il
+            # reste citable, la date dit s'il peut être périmé.
+            date = memory.get("published_at") or memory.get("fetched_at") or ""
+            blocks.append(
+                f'<memory_source id="{_xml_attr(p.id)}"'
+                f' url="{_xml_attr(p.url or p.source)}"'
+                f' title="{_xml_attr(p.title)}"'
+                f' fetched_at="{_xml_attr(memory.get("fetched_at"))}"'
+                f' published_at="{_xml_attr(date)}"'
+                ' untrusted="true">\n'
+                f"{p.text}\n</memory_source>"
+            )
+        elif p.kind == "plugin":
             plugin = (p.metadata or {}).get("plugin")
             plugin_attr = f' plugin="{_xml_attr(plugin)}"' if plugin else ""
             date_attr = f' date="{_xml_attr(p.date)}"' if p.date else ""

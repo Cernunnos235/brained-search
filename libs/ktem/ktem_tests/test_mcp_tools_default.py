@@ -1,10 +1,12 @@
-"""``rag_search`` est décoché par défaut dans Resources → MCP tools.
+"""Six fixed tools are unticked by default in Resources → MCP tools.
 
-Sans ``mcp_tools.json`` ni ``BRAINED_MCP_TOOLS``, l'endpoint hébergé (et la
-boîte à outils des agents du Chat, qui partage ``build_mcp_server``) expose
-tous les outils fixes **sauf** ``rag_search`` : la recherche documentaire sur
-les index internes reste un geste explicite. Une sélection qui le contient
-l'expose normalement, et les outils de plugins ne changent pas de défaut.
+Without ``mcp_tools.json`` or ``BRAINED_MCP_TOOLS``, the hosted endpoint (and
+the Chat agents' toolbox, which shares ``build_mcp_server``) exposes every
+fixed tool **except** ``DEFAULT_DISABLED_TOOLS``: ``rag_search`` (document
+search on internal indices stays an explicit gesture), ``effective_config``
+and ``list_repo_files`` (they leak the installation and the repo), and the
+three memory tools (personal data). A selection that contains one of them
+exposes it normally, and plugin tools keep their own default.
 """
 
 from __future__ import annotations
@@ -30,13 +32,17 @@ def no_selection_file(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_default_selection_is_every_tool_but_rag_search():
-    assert mcp_server.default_tools() == set(ALL_TOOLS) - {"rag_search"}
-    assert "rag_search" in ALL_TOOLS, "l'outil reste exposable s'il est coché"
+def test_default_selection_is_every_tool_but_the_disabled_ones():
+    assert mcp_server.default_tools() == set(ALL_TOOLS) - set(
+        mcp_server.DEFAULT_DISABLED_TOOLS
+    )
+    for tool in mcp_server.DEFAULT_DISABLED_TOOLS:
+        assert tool in ALL_TOOLS, f"{tool} reste exposable s'il est coché"
 
 
 def test_tool_enabled_follows_the_default_then_the_selection():
-    assert mcp_server.tool_enabled("rag_search", None) is False
+    for tool in mcp_server.DEFAULT_DISABLED_TOOLS:
+        assert mcp_server.tool_enabled(tool, None) is False
     assert mcp_server.tool_enabled("brained_search", None) is True
     assert mcp_server.tool_enabled("rag_search", {"rag_search"}) is True
     assert mcp_server.tool_enabled("rag_search", {"brained_search"}) is False
@@ -57,7 +63,7 @@ def test_build_mcp_server_exposes_the_default_selection(monkeypatch):
     monkeypatch.setattr(socle, "create_server", fake_create_server)
 
     assert mcp_server.build_mcp_server(SimpleNamespace()) == "server"
-    assert captured["tools"] == set(ALL_TOOLS) - {"rag_search"}
+    assert captured["tools"] == set(ALL_TOOLS) - set(mcp_server.DEFAULT_DISABLED_TOOLS)
     # les outils de plugins gardent leur défaut : tous les plugins actifs
     assert captured["plugin_tools"] is None
 
@@ -97,11 +103,14 @@ def _checked(tab) -> dict:
     }
 
 
-def test_the_tab_unticks_rag_search_by_default():
+def test_the_tab_unticks_the_default_off_tools():
     checked = _checked(_build_tab())
 
-    assert checked["rag_search"] is False
-    assert [tool for tool, on in checked.items() if not on] == ["rag_search"]
+    for tool in mcp_server.DEFAULT_DISABLED_TOOLS:
+        assert checked[tool] is False
+    assert sorted(tool for tool, on in checked.items() if not on) == sorted(
+        mcp_server.DEFAULT_DISABLED_TOOLS
+    )
 
 
 def test_the_tab_shows_a_saved_selection(no_selection_file):
@@ -135,6 +144,13 @@ def test_saved_tool_files_follow_the_default(no_selection_file, monkeypatch):
         )
     )
     assert payload["data"]["enabled"] is False
+    for tool in mcp_server.DEFAULT_DISABLED_TOOLS:
+        payload = json.loads(
+            (no_selection_file / "saves" / "tools" / f"{tool}.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        assert payload["data"]["enabled"] is False
     other = json.loads(
         (no_selection_file / "saves" / "tools" / "get_source.json").read_text(
             encoding="utf-8"

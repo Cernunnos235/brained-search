@@ -124,7 +124,7 @@ def test_an_unreadable_file_is_reported_and_ignored(tmp_path, monkeypatch):
 
     assert applied["persisted"] is True
     assert applied["errors"], "le fichier illisible doit être signalé"
-    assert "illisible" in applied["errors"][0]
+    assert "unreadable" in applied["errors"][0]
     assert ALLOWLIST_ENV not in os.environ, "l'environnement n'est pas écrasé"
 
 
@@ -135,7 +135,7 @@ def test_a_non_object_file_is_reported(tmp_path):
     loaded = plugin_settings.load_settings(_app_data(tmp_path))
 
     assert loaded["plugins"] is None
-    assert any("objet JSON" in error for error in loaded["errors"])
+    assert any("JSON object" in error for error in loaded["errors"])
 
 
 def test_invalid_entries_are_dropped_with_their_reason(tmp_path):
@@ -163,7 +163,7 @@ def test_the_file_supplies_the_allowlist_and_the_root(tmp_path):
     assert os.environ[ROOT_ENV] == str(tmp_path / "plugins")
     assert applied["applied"] == [ALLOWLIST_ENV, ROOT_ENV]
     assert applied["skipped"] == []
-    assert plugin_settings.environment_source(ALLOWLIST_ENV) == "fichier"
+    assert plugin_settings.environment_source(ALLOWLIST_ENV) == "file"
 
 
 def test_an_explicit_environment_value_wins(tmp_path, monkeypatch):
@@ -174,7 +174,7 @@ def test_an_explicit_environment_value_wins(tmp_path, monkeypatch):
 
     assert os.environ[ALLOWLIST_ENV] == "explicit"
     assert applied["skipped"] == [ALLOWLIST_ENV]
-    assert plugin_settings.environment_source(ALLOWLIST_ENV) == "environnement"
+    assert plugin_settings.environment_source(ALLOWLIST_ENV) == "environment"
 
 
 def test_an_empty_environment_value_disables_every_plugin(tmp_path, monkeypatch):
@@ -216,7 +216,7 @@ def test_an_explicit_administrative_value_replaces_the_environment(tmp_path):
     plugin_settings.set_environment_value(ALLOWLIST_ENV, "demo")
 
     assert os.environ[ALLOWLIST_ENV] == "demo"
-    assert plugin_settings.environment_source(ALLOWLIST_ENV) == "fichier"
+    assert plugin_settings.environment_source(ALLOWLIST_ENV) == "file"
 
 
 # ---------------------------------------------------------------------------
