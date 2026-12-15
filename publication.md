@@ -243,6 +243,39 @@ Deux constats de cette passe :
 Ce paragraphe est commité sur `master` **après** `120faea` : la branche publiée
 est reconstruite depuis ce commit (même procédé) pour l'inclure.
 
+### Sauvegarde locale puis GitHub du 2026-12-15 (40ᵉ passe — présélection par numéros)
+
+| Étape             | Résultat                                                                                                                                                                                                                                                                                                                                                                      |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| sauvegarde locale | commit **`e7a0fd3`** sur `feat/providers-ui` — 35 fichiers : présélection `sel_LLM` par **numéros** (plus de JSON), réglages de génération portés par le preset (`reasoning` dont `disabled`, `temperature` de la seule présélection), chaîne sel_LLM réordonnée, délais 27/87/159 s, `DEFAULT_MCP_DEADLINE_S` 25 → 27 s ; suites relancées : **1 289** `libs/brained_search`, **491** `libs/ktem` |
+| archive locale    | `~/brained-search-sauv-20261215.zip` — arbre de travail entier, `.git/` et `.venv/` exclus, comme les sauvegardes précédentes                                                                                                                                                                                                                                                  |
+| publication       | branche **`feat/providers-ui`** poussée sur `origin` (dépôt `Cernunnos235/brained-search`), sans force et sans reconstruction d'une branche de publication : les jetons restent hors dépôt par `.gitignore` (`AGENTS.md`, `github-token/`) ; `git ls-remote origin refs/heads/feat/providers-ui` sert de preuve d'arrivée                                                                 |
+
+Quatre constats de cette passe :
+
+- **Quatre tests étaient rouges avant la sauvegarde**, tous dans
+  `libs/brained_search` : deux assertions de `test_langsearch.py` comparaient
+  encore l'URL **complète** dans le prompt de présélection, qui rend désormais le
+  vivier sans schéma (`alpha.example/a`) ; deux bornes de description MCP
+  (`test_mcp_server.py`, `test_selection_quota.py`) étaient restées à 3 350
+  caractères alors que les sources ajoutées (AnySearch, GitHub code, HAL, DBLP,
+  HN Algolia, finance) portent la description à 3 628-3 631. Les assertions sont
+  alignées sur le format réel et la borne relevée à **3 700** — la garde reste un
+  garde-fou de `tools/list`, pas une cible.
+- **Le texte des descriptions MCP annonçait encore « 25 s »** alors que
+  `DEFAULT_MCP_DEADLINE_S` vaut **27 s** depuis cette passe : les deux docstrings
+  (`brained_search`, `deep_brained_search`) sont corrigées.
+- **`4.md`, `1+.md`, `1245.md` et `agent-optimisation.md` sortent de l'arbre**
+  (déplacés par l'utilisateur dans `Nouveau dossier/` et `Création des agents
+  d'optimisation et de plugin/`, non suivis) : le commit enregistre la
+  suppression, le contenu reste dans l'historique, et `1.md` reprend le rôle de
+  document d'état (nouveau §4.32). Les dossiers de destination ne sont pas
+  publiés.
+- **Le jeton n'est jamais sur la ligne de commande** : le helper éphémère lit
+  `github-token/github-token` (§8.7).
+
+---
+
 ## 8.7 Où stocker les jetons (jamais dans le dépôt)
 
 État constaté : le jeton GitHub est écrit en clair dans `AGENTS.md`, qui **est
