@@ -99,7 +99,9 @@ Journal metrics tell latency, robustness and cost; they do not tell whether the 
 **better**. For that there is the bench:
 
 1. `benchmark_cases()` : the reference cases (provided + yours). Add the
-   user's real queries with `add_benchmark_case` : the bench is worth what its cases are.
+   user's real queries with `add_benchmark_case` and **annotate every case with
+   `expect`** (2–5 elements a good answer must contain) : it is the only measure
+   of the answer itself (`passages_expected_found`), without a judging model.
 2. `run_benchmark(profile, label, cases, repetitions, max_seconds, max_provider_calls, start_index, reverse_order)` : runs the cases **before** the change
    (`label: "baseline"`), then **after** (`label: "max_urls-10"`). Bounded
    (≤ 20 cases, ≤ 3 repetitions, ≤ 600 s, and a **provider call cap**
@@ -109,17 +111,53 @@ Journal metrics tell latency, robustness and cost; they do not tell whether the 
    calls into euros. The journal and the bench also carry memory
    (`memory_recall_ms`, `urls_from_memory` in the metrics) : when
    the optimization touches the memory cache, compare these two metrics like
-   the others.
-3. `compare_benchmarks(before, after)` : verdict `gain`, `regression` or
-   `non concluant`. Refused if the cases differ ; a metric only counts if
-   the gap exceeds its useful minimum **and** twice the observed dispersion ;
-   a single regression forbids announcing an overall gain. The per-category verdicts
-   are in `per_category` : an overall gain that holds only on one
-   category deserves to be said as such.
+   the others. **Read `diagnostics`** : it lists the cases that show a
+   signal (errors, no passage, expected answer missing, RAG asked but empty,
+   dominant stage) and says *which* step failed — without it, a drop in
+   `passages` is just a number. `pipeline` summarises it: median per stage and
+   the 3 worst cases with a probable cause.
+3. `compare_benchmarks(before, after, tolerances=None)` : verdict `gain`,
+   `regression` or `non concluant`. Refused if the cases differ ; a metric only
+   counts if the gap exceeds its useful minimum **and** twice the observed
+   dispersion ; a single regression forbids announcing an overall gain. The
+   per-category verdicts are in `per_category` : an overall gain that holds only
+   on one category deserves to be said as such.
 
 Rules : same cases on both sides, at least two repetitions, and **never**
-"it's better" without `compare_benchmarks`. A `non concluant` verdict is a valid answer:
+"it's better" without `compare_benchmarks`. A manual `run_benchmark` takes **8
+cases by default** (the decision minimum) ; `compare_benchmarks` requires **8
+cases actually measured** and returns `non concluant` below that — the threshold
+is not negotiable from a tool argument. A `non concluant` verdict is a valid answer:
 rerun with more repetitions before deciding.
+
+## Trade-offs and hold-out (a bounded cost, a measured gain)
+
+- A tolerated loss is declared in `tolerances` : **bounded costs only**
+  (`duration_s`, `llm1_input_tokens_est`, `memory_recall_ms`, `provider_calls`),
+  as an **absolute** bound or a **relative** one (`{relative: 0.2}` = +20 % of
+  the before value, `{relative: 0.1}` = +10 % of provider calls), compared to the
+  **median of the per-case deltas**. `provider_calls` **may** be declared there
+  as a measured cost, but only with a **quality gain** on the other side
+  (`claims_verified_ratio` or `passages_expected_found`; a gain in volume like
+  `urls_selected` or `passages` buys nothing). The bench cap
+  `max_provider_calls` stays a **hard** ceiling, and if the configuration itself
+  raises a paid cost, `accept_cost_increase` is still required **independently**
+  of any measurement tolerance.
+- **The verdict decides** : `bootstrap_ci`, `ci_excludes_zero` and `effect_size`
+  describe the dispersion, they never change it. `objective_metric` names the
+  **metric** whose verdict commands; `objective` stays the free-text reason.
+- `experiment` splits train and hold-out from the cases' `split` tags : with
+  ≥ 8 cases of each side the decision is taken on the hold-out alone
+  (`validation.decision_basis: "holdout"`), and the train side must not regress
+  either ; otherwise `validation.in_sample: true` and
+  `decision_basis: "in-sample"`. Never present an in-sample decision as a
+  hold-out. A partial arm (a budget cut it) is never kept, whatever its metrics.
+- A **pilot** (`pilot_cases`, default 4, never a hold-out case) runs right after
+  the write: a clear regression stops the cycle before the full after run and
+  rolls back — `early_stopped: true`, `decision_basis: "pilot"`, the reason in
+  `pilot.reason`. When it passes, the remaining cases are run and the two after
+  runs are merged into one bank; no case is paid twice. `pilot_cases: 0` turns it
+  off.
 
 ## Memory of experiments (the effect of a setting, not of a run)
 
@@ -134,13 +172,15 @@ tested** — distinct from saved runs, which archive a state.
   lever still moves the needle. After **two consecutive `non concluant`** on the
   same lever, an alert reminds that retesting the same value would only measure
   noise : change cases or repetitions before coming back.
-- `experiment(profile, changes, cases, repetitions, max_provider_calls, max_seconds, reverse_order, dry_run, objective, accept_cost_increase)` : the full cycle in one
+- `experiment(profile, changes, cases, repetitions, max_provider_calls, max_seconds, reverse_order, dry_run, objective, accept_cost_increase, tolerances, objective_metric, pilot_cases)` : the full cycle in one
   call — baseline **before** the write, `apply_config_change`, "after" bench,
   verdict, and **automatic rollback** if it is not a gain without regression.
-  **One lever** per call ; `dry_run` defaults to true (an encrypted plan, zero
-  write). Two consecutive experiments never test the same value (criterion
+  **One lever** per call ; `dry_run` defaults to true (a costed plan, zero
+  write). `reverse_order` reverses the **order of the cases**, not the two arms.
+  Two consecutive experiments never test the same value (criterion
   C1) : asking for an already-tested target is refused, and sent back to
-  `past_experiments`. Fewer than 8 cases is refused (overfitting) ; a stale `change_id`
+  `past_experiments`. Fewer than 8 cases is refused (overfitting), as is
+  `repetitions` below 2 ; a stale `change_id`
   too — re-read the actual state and propose again.
 
 **Tool budget** : one message calls **at most 14 tools** ; plan a cycle within
