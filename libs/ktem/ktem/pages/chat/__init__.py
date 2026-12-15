@@ -3,7 +3,7 @@ import json
 import re
 import threading
 from copy import deepcopy
-from typing import Optional
+from typing import Any, Optional
 
 import gradio as gr
 from ktem.app import BasePage
@@ -62,6 +62,22 @@ DEFAULT_QUESTION = (
     if not KH_DEMO_MODE
     else "What is the summary of this paper?"
 )
+
+
+def _state_key_names(state: Any) -> dict[str, list[str]]:
+    """Clés de l'état de raisonnement, jamais ses valeurs.
+
+    Seul un diagnostic de **forme** part dans les journaux du serveur : l'état
+    porte l'utilisateur et, pour les agents, l'objectif, les contraintes et le
+    dernier ``change_id`` d'une conversation. Un ``dict`` est rendu par la
+    liste de ses clés ; toute autre valeur est omise.
+    """
+    return {
+        str(name): sorted(str(key) for key in value)
+        for name, value in (state or {}).items()
+        if isinstance(value, dict)
+    }
+
 
 chat_input_focus_js = """
 function() {
@@ -1362,7 +1378,9 @@ class ChatPage(BasePage):
             user_id,
             *selecteds,
         )
-        print("Reasoning state", reasoning_state)
+        # diagnostic : les clés seulement, jamais le contenu de l'état
+        # (``pipeline`` porte l'objectif et les contraintes de la conversation)
+        print("Reasoning state keys", _state_key_names(reasoning_state))
         pipeline.set_output_queue(queue)
 
         text, refs, plot, plot_gr = "", "", None, gr.update(visible=False)

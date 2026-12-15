@@ -19,11 +19,11 @@ from brained_search.config import BrainedSearchConfig
 from brained_search.mcp_local import ToolSpec
 from brained_search.mcp_server import create_server
 from brained_search.models import Claim, Passage, SearchResult, Trace
-from ktem.brained_search_tools import ChatToolbox
+from ktem.brained_search_tools import ChatToolbox, LocalTool
 from ktem.reasoning import brained_agents as ba
 from ktem.utils import plugins as plugins_api
 
-from kotaemon.base import LLMInterface, ToolMessage
+from kotaemon.base import LLMInterface, SystemMessage, ToolMessage
 
 SETTINGS = {
     "reasoning.lang": "fr",
@@ -888,3 +888,437 @@ def test_the_plugin_prompt_documents_the_creation_kit():
     assert "six tours" in prompt
     assert "filenames" in prompt
     assert ba.MAX_TOOL_STEPS == 6, "le budget ne bouge pas sans mesure du parcours"
+
+
+# ---------------------------------------------------------------------------
+# État de session : objectif, contraintes, hypothèse, dernier ``change_id``
+#
+# Un objet pipeline ne vit qu'un message (``create_pipeline``) et l'historique
+# transmis au modèle est borné à ``HISTORY_TURNS`` : l'état de session vit donc
+# dans ``states["pipeline"]["sessions"][conv_id]``, porté par ``chat_state``.
+# ---------------------------------------------------------------------------
+def _fresh_states() -> dict:
+    """État de conversation neuf : jamais le ``STATES`` partagé du module."""
+    return {"app": {"regen": False, "user_id": 7}, "app_ref": object()}
+
+
+def _history(size: int = 6) -> list[tuple[str, str]]:
+    return [(f"question {index}", f"réponse {index}") for index in range(size)]
+
+
+def _serve(monkeypatch, llm, payloads: dict | None = None) -> FakeServer:
+    server = FakeServer(payloads=payloads or {})
+    install(monkeypatch, server, llm)
+    return server
+
+
+def _chat_documents(
+    pipeline, message: str, history: list, conv_id: str = "conv"
+) -> tuple[str, list]:
+    documents = list(pipeline.stream(message, conv_id, history))
+    chat = "".join(d.content for d in documents if d.channel == "chat" and d.content)
+    return chat, documents
+
+
+def _local_spec(name: str) -> ToolSpec:
+    return ToolSpec(
+        name=name,
+        description=f"Fake local tool {name}.",
+        parameters={"type": "object", "properties": {}},
+    )
+
+
+def test_no_session_block_without_history(monkeypatch):
+    """Premier tour : le message utilisateur porte déjà l'objectif, sans bloc."""
+    llm = ScriptedLLM([{"text": "Bonjour."}])
+    _serve(monkeypatch, llm)
+    pipeline = ba.AgentRapidePipeline.get_pipeline(SETTINGS, _fresh_states())
+
+    _chat_documents(pipeline, "Quel est le délai SearXNG ?", [])
+
+    system = llm.calls[0]["messages"][0]
+    assert isinstance(system, SystemMessage)
+    assert system.content == pipeline._system_prompt()
+
+
+def test_the_objective_survives_the_history_window(monkeypatch):
+    """Le premier message sort de la fenêtre de 5 tours, l'objectif reste."""
+    objective = "Mesure la latence sans activer Decodo."
+    states = _fresh_states()
+
+    first_llm = ScriptedLLM([{"text": "Compris."}])
+    _serve(monkeypatch, first_llm)
+    first = ba.AgentRapidePipeline.get_pipeline(SETTINGS, states)
+    _chat_documents(first, objective, [])
+
+    history = [(objective, "Compris.")] + _history(5)
+    second_llm = ScriptedLLM([{"text": "Je continue."}])
+    monkeypatch.setattr(ba.llms, "get", lambda name, default=None: second_llm)
+    second = ba.AgentRapidePipeline.get_pipeline(SETTINGS, states)
+    assert second is not first, "un objet pipeline ne vit qu'un message"
+    _chat_documents(second, "Et maintenant ?", history)
+
+    system = second_llm.calls[0]["messages"][0]
+    assert objective in system.content
+    assert "## Session state" in system.content
+    # la fenêtre de 5 tours a bien laissé sortir le premier message
+    rest = " ".join(str(m.content) for m in second_llm.calls[0]["messages"][1:])
+    assert objective not in rest
+
+
+def test_the_session_block_is_one_system_message(monkeypatch):
+    """Un seul message système, rafraîchi en place : aucune duplication."""
+    payloads = {"fast_search": json.dumps({"passages": []})}
+    llm = ScriptedLLM(
+        [
+            {"tool_calls": [tool_call("fast_search", {"brief": "un"}, "c1")]},
+            {"tool_calls": [tool_call("fast_search", {"brief": "deux"}, "c2")]},
+            {"text": "Fini."},
+        ]
+    )
+    _serve(monkeypatch, llm, payloads)
+    pipeline = ba.AgentRapidePipeline.get_pipeline(SETTINGS, _fresh_states())
+    history = [("Objectif : réduire la latence sans Decodo.", "ok")]
+
+    _chat_documents(pipeline, "Continue.", history)
+
+    assert len(llm.calls) == 3
+    for entry in llm.calls:
+        systems = [m for m in entry["messages"] if isinstance(m, SystemMessage)]
+        assert len(systems) == 1
+        assert systems[0].content.count("## Session state") == 1
+        assert systems[0].content.count("Objectif : réduire la latence") <= 1
+
+
+def test_constraints_are_extracted_and_bounded(monkeypatch):
+    """Contraintes : marqueurs fixes, une ligne, jamais plus de cinq."""
+    llm = ScriptedLLM([{"text": "Noté."}])
+    _serve(monkeypatch, llm)
+    states = _fresh_states()
+    pipeline = ba.AgentRapidePipeline.get_pipeline(SETTINGS, states)
+    message = "\n".join(
+        [f"Ne pas activer Decodo {index}." for index in range(4)]
+        + [f"Sans budget supplémentaire {index}." for index in range(4)]
+    )
+
+    _chat_documents(pipeline, message, [])
+
+    session = states["pipeline"]["sessions"]["conv"]
+    constraints = session["constraints"]
+    assert len(constraints) == ba.SESSION_MAX_CONSTRAINTS
+    assert constraints[-1] == "Sans budget supplémentaire 3"
+    assert all(len(item) <= ba.SESSION_CONSTRAINT_CHARS for item in constraints)
+    assert all("\n" not in item for item in constraints)
+    assert len(ba._session_block(session)) <= ba.SESSION_BLOCK_CHARS
+
+
+def test_change_id_from_a_tool_result_reaches_the_next_turn(monkeypatch):
+    """Le ``change_id`` et le diff rendus par l'outil entrent dans le bloc."""
+    payload = {
+        "ok": True,
+        "change_id": "abc123def456",
+        "diff": {"max_urls": {"before": 10, "after": 14}},
+    }
+    spec = _local_spec("propose_config_change")
+    monkeypatch.setattr(
+        ba.AgentOptimisationPipeline,
+        "_local_tools",
+        lambda self: (
+            LocalTool(spec=spec, handler=lambda arguments: json.dumps(payload)),
+        ),
+    )
+    llm = ScriptedLLM(
+        [
+            {
+                "tool_calls": [
+                    tool_call(
+                        "propose_config_change",
+                        {"profile": "balanced", "changes": {"max_urls": 14}},
+                        "c1",
+                    )
+                ]
+            },
+            {"text": "Proposition prête."},
+        ]
+    )
+    _serve(monkeypatch, llm)
+    pipeline = ba.AgentOptimisationPipeline.get_pipeline(SETTINGS, _fresh_states())
+    history = [("Objectif : réduire la latence sans Decodo.", "ok")]
+
+    _chat_documents(pipeline, "Propose 14 URL.", history)
+
+    system = llm.calls[1]["messages"][0]
+    assert "abc123def456" in system.content
+    assert "max_urls: 10 → 14" in system.content
+
+
+def test_change_id_from_apply_arguments_is_kept_even_if_the_tool_fails(monkeypatch):
+    """Un outil en échec ne perd pas le ``change_id`` reçu en argument."""
+    spec = _local_spec("apply_config_change")
+
+    def _boom(arguments: dict) -> str:
+        raise RuntimeError("refusé")
+
+    monkeypatch.setattr(
+        ba.AgentOptimisationPipeline,
+        "_local_tools",
+        lambda self: (LocalTool(spec=spec, handler=_boom),),
+    )
+    llm = ScriptedLLM(
+        [
+            {
+                "tool_calls": [
+                    tool_call(
+                        "apply_config_change",
+                        {
+                            "change_id": "feedface1234",
+                            "profile": "balanced",
+                            "changes": {"max_urls": 12},
+                        },
+                        "c1",
+                    )
+                ]
+            },
+            {"text": "L'outil a refusé."},
+        ]
+    )
+    _serve(monkeypatch, llm)
+    pipeline = ba.AgentOptimisationPipeline.get_pipeline(SETTINGS, _fresh_states())
+
+    _chat_documents(pipeline, "Applique.", [("Objectif : réduire la latence.", "ok")])
+
+    system = llm.calls[1]["messages"][0]
+    assert "feedface1234" in system.content
+    assert (
+        "refusé" not in system.content
+    ), "le résultat d'erreur n'entre pas dans l'état"
+
+
+def test_session_state_is_isolated_per_conversation(monkeypatch):
+    """Deux conversations de la même page ne partagent pas leur objectif."""
+    states = _fresh_states()
+    first_llm = ScriptedLLM([{"text": "A."}])
+    _serve(monkeypatch, first_llm)
+    _chat_documents(
+        ba.AgentRapidePipeline.get_pipeline(SETTINGS, states),
+        "Objectif A sans Decodo.",
+        [],
+        conv_id="a",
+    )
+
+    second_llm = ScriptedLLM([{"text": "B."}])
+    monkeypatch.setattr(ba.llms, "get", lambda name, default=None: second_llm)
+    _chat_documents(
+        ba.AgentRapidePipeline.get_pipeline(SETTINGS, states),
+        "Autre chose.",
+        [("question B", "réponse B")],
+        conv_id="b",
+    )
+
+    system = second_llm.calls[0]["messages"][0]
+    assert "Objectif A" not in system.content
+    assert "question B" in system.content
+
+
+def test_sessions_are_bounded(monkeypatch):
+    """Trop de conversations : les plus anciennes sont évincées (FIFO)."""
+    states = _fresh_states()
+    total = ba.SESSION_MAX_CONVERSATIONS + 2
+    for index in range(total):
+        llm = ScriptedLLM([{"text": "ok"}])
+        monkeypatch.setattr(ba.llms, "get", lambda name, default=None, _llm=llm: _llm)
+        _chat_documents(
+            ba.AgentRapidePipeline.get_pipeline(SETTINGS, states),
+            f"Objectif {index}.",
+            [],
+            conv_id=f"conv{index}",
+        )
+
+    sessions = states["pipeline"]["sessions"]
+    assert len(sessions) == ba.SESSION_MAX_CONVERSATIONS
+    assert "conv0" not in sessions
+    assert f"conv{total - 1}" in sessions
+
+
+def test_an_arbitrary_tool_injects_nothing(monkeypatch):
+    """Un outil de recherche ne remplit ni change_id, ni levier, ni verdict."""
+    payload = {
+        "change_id": "abc123def456",
+        "diff": {"max_urls": {"before": 10, "after": 14}},
+        "verdict": "gain",
+    }
+    llm = ScriptedLLM(
+        [
+            {"tool_calls": [tool_call("fast_search", {"brief": "un"}, "c1")]},
+            {"text": "Fini."},
+        ]
+    )
+    _serve(monkeypatch, llm, {"fast_search": json.dumps(payload)})
+    states = _fresh_states()
+    pipeline = ba.AgentRapidePipeline.get_pipeline(SETTINGS, states)
+    _chat_documents(pipeline, "Cherche.", [("Objectif : réduire la latence.", "ok")])
+
+    system = llm.calls[1]["messages"][0]
+    session = states["pipeline"]["sessions"]["conv"]
+    assert session["change_id"] == ""
+    assert session["hypothesis"] == ""
+    assert session["verdict"] == ""
+    assert "abc123def456" not in system.content
+    assert "Last verdict" not in system.content
+
+
+def test_a_free_text_lever_value_is_refused(monkeypatch):
+    """Une valeur de levier libre n'entre pas dans l'hypothèse ; un scalaire oui."""
+    spec = _local_spec("propose_config_change")
+    monkeypatch.setattr(
+        ba.AgentOptimisationPipeline,
+        "_local_tools",
+        lambda self: (LocalTool(spec=spec, handler=lambda arguments: '{"ok": true}'),),
+    )
+    llm = ScriptedLLM(
+        [
+            {
+                "tool_calls": [
+                    tool_call(
+                        "propose_config_change",
+                        {
+                            "profile": "balanced",
+                            "changes": {"max_urls": "beaucoup plus d'URL"},
+                        },
+                        "c1",
+                    )
+                ]
+            },
+            {
+                "tool_calls": [
+                    tool_call(
+                        "propose_config_change",
+                        {"profile": "balanced", "changes": {"max_urls": 4242}},
+                        "c2",
+                    )
+                ]
+            },
+            {"text": "Fini."},
+        ]
+    )
+    _serve(monkeypatch, llm)
+    pipeline = ba.AgentOptimisationPipeline.get_pipeline(SETTINGS, _fresh_states())
+    _chat_documents(pipeline, "Propose.", [("Objectif : réduire la latence.", "ok")])
+
+    # après le premier appel : valeur refusée, seul le nom du levier reste
+    first = llm.calls[1]["messages"][0].content
+    assert "Current hypothesis: balanced max_urls\n" in first
+    assert "beaucoup plus" not in first
+    # après le second : une valeur scalaire est acceptée telle quelle
+    second = llm.calls[2]["messages"][0].content
+    assert "Current hypothesis: balanced max_urls=4242\n" in second
+
+
+def test_a_question_is_not_a_constraint(monkeypatch):
+    """Une question (avec ou sans ``?``) n'est jamais enregistrée comme contrainte."""
+    llm = ScriptedLLM([{"text": "Noté."}])
+    _serve(monkeypatch, llm)
+    states = _fresh_states()
+    pipeline = ba.AgentRapidePipeline.get_pipeline(SETTINGS, states)
+    message = (
+        "Peux-tu éviter Decodo ?\n"
+        "Comment régler le budget\n"
+        "Sans budget supplémentaire."
+    )
+
+    _chat_documents(pipeline, message, [])
+
+    constraints = states["pipeline"]["sessions"]["conv"]["constraints"]
+    assert constraints == ["Sans budget supplémentaire"]
+
+
+def test_the_verdict_is_stored_once_and_never_concatenated(monkeypatch):
+    """Le verdict est stocké à part et affiché une fois, sans concaténation."""
+    spec = _local_spec("propose_config_change")
+    payloads = [
+        json.dumps(
+            {
+                "ok": True,
+                "change_id": "abc123def456",
+                "verdict": "gain",
+                "diff": {"max_urls": {"before": 10, "after": 14}},
+            }
+        ),
+        json.dumps(
+            {
+                "ok": True,
+                "verdict": "peut-être",
+                "diff": {"max_urls": {"before": 14, "after": 16}},
+            }
+        ),
+    ]
+
+    def _next_result(arguments: dict) -> str:
+        return payloads.pop(0) if payloads else '{"ok": true}'
+
+    monkeypatch.setattr(
+        ba.AgentOptimisationPipeline,
+        "_local_tools",
+        lambda self: (LocalTool(spec=spec, handler=_next_result),),
+    )
+    llm = ScriptedLLM(
+        [
+            {
+                "tool_calls": [
+                    tool_call(
+                        "propose_config_change",
+                        {"changes": {"max_urls": 14}},
+                        "c1",
+                    )
+                ]
+            },
+            {
+                "tool_calls": [
+                    tool_call(
+                        "propose_config_change",
+                        {"changes": {"max_urls": 16}},
+                        "c2",
+                    )
+                ]
+            },
+            {"text": "Fini."},
+        ]
+    )
+    _serve(monkeypatch, llm)
+    states = _fresh_states()
+    pipeline = ba.AgentOptimisationPipeline.get_pipeline(SETTINGS, states)
+    _chat_documents(pipeline, "Propose.", [("Objectif : réduire la latence.", "ok")])
+
+    session = states["pipeline"]["sessions"]["conv"]
+    assert session["verdict"] == "gain", "un verdict hors barème est ignoré"
+    block = ba._session_block(session)
+    assert block.count("Last verdict") == 1
+    assert block.count("gain") == 1
+    assert "— gain" not in block, "le verdict n'est jamais concaténé à l'hypothèse"
+    assert "peut-être" not in block
+
+
+def _stream_once(monkeypatch, states, conv_id: str) -> None:
+    llm = ScriptedLLM([{"text": "ok"}])
+    monkeypatch.setattr(ba.llms, "get", lambda name, default=None, _llm=llm: _llm)
+    _chat_documents(
+        ba.AgentRapidePipeline.get_pipeline(SETTINGS, states),
+        f"Objectif {conv_id}.",
+        [],
+        conv_id=conv_id,
+    )
+
+
+def test_sessions_are_evicted_lru(monkeypatch):
+    """Une conversation relue redevient récente : c'est la plus ancienne qui part."""
+    states = _fresh_states()
+    for index in range(ba.SESSION_MAX_CONVERSATIONS):
+        _stream_once(monkeypatch, states, f"conv{index}")
+
+    _stream_once(monkeypatch, states, "conv0")
+    _stream_once(monkeypatch, states, "conv-new")
+
+    sessions = states["pipeline"]["sessions"]
+    assert len(sessions) == ba.SESSION_MAX_CONVERSATIONS
+    assert "conv0" in sessions, "une conversation relue n'est pas évincée"
+    assert "conv1" not in sessions, "la plus ancienne non relue part la première"
