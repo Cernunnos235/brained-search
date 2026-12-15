@@ -153,7 +153,10 @@ que l'autre a rendu.
   restant, plafonné par leur propre délai.
 - Délais par étape : le profil `fast` plafonne recherche Web, présélection et
   scraping (`stage_caps`), et le scraping rend les pages déjà lues quand son
-  quota expire, donc une étape lente ne produit plus un appel vide à l'échéance.
+  quota expire ; sur le chemin brut la lecture s'arrête en plus 1 s avant
+  l'échéance (`SCRAPE_RETURN_MARGIN_S`), donc ses pages sont **rendues** au lieu
+  d'être annulées avec leur branche — une étape lente ne produit plus un appel
+  vide à l'échéance.
 - Calcul hors boucle : l'extraction Trafilatura et le découpage en passages
   tournent dans un pool dédié (`scrape._CPU_POOL`) au lieu de bloquer la boucle,
   donc les pages d'un même scraping se téléchargent réellement en parallèle

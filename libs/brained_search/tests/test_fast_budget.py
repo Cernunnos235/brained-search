@@ -379,6 +379,20 @@ class SlowStageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(attempted), 1, attempted)
 
 
+def _pari_and_main(test, waves):
+    """Sépare les appels du pari (une tâche par URL) de la vague principale.
+
+    Le pari ne fait plus attendre la vague principale : chaque URL pariée part
+    dans sa propre tâche, donc ses appels ne portent qu'une URL. Les rendre
+    lisibles évite de figer ce découpage dans chaque test.
+    """
+    pari = [w[0] for w in waves if len(w) == 1]
+    main = [w for w in waves if len(w) > 1]
+    test.assertEqual(len(pari), bs_orch.SPECULATIVE_URLS, waves)
+    test.assertEqual(len(main), 1, waves)
+    return pari, main[0]
+
+
 class ScrapeWaveBudgetTests(unittest.IsolatedAsyncioTestCase):
     """Budget de la vague principale et attente du scraping spéculatif.
 
@@ -435,8 +449,8 @@ class ScrapeWaveBudgetTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_scrape(targets, budget_s=None, **kwargs):
             waves.append((list(targets), budget_s))
-            if len(waves) == 1:
-                await asyncio.sleep(30)  # pari bloqué : il doit être abandonné
+            if len(targets) == 1:
+                await asyncio.sleep(30)  # pari bloqué : annulé, jamais attendu
             return (
                 [
                     {"text": f"mot {u} " * 30, "url": u, "title": "t", "date": None}
@@ -458,9 +472,14 @@ class ScrapeWaveBudgetTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(result.passages, "les pages lues doivent être rendues")
         self.assertLess(elapsed, 10.0, "le pari bloqué ne retient pas la recherche")
-        self.assertGreaterEqual(len(waves), 2, waves)
-        speculative_budget = waves[0][1]
-        main_budget = waves[1][1]
+        # une tâche par URL pariée, puis la vague principale ; ``max_urls = 3``
+        # borne le pari à trois pages
+        pari = [b for targets, b in waves if len(targets) == 1]
+        self.assertEqual(len(pari), 3, waves)
+        main = [b for targets, b in waves if len(targets) > 1]
+        self.assertEqual(len(main), 1, waves)
+        speculative_budget = pari[0]
+        main_budget = main[0]
         cap = bs_config.PROFILES["fast"]["stage_caps"]["scrape"]
         self.assertLess(
             speculative_budget,
@@ -508,8 +527,7 @@ class ScrapeWaveBudgetTests(unittest.IsolatedAsyncioTestCase):
         ):
             result = await orchestrator.research_raw(request)
 
-        self.assertEqual(len(waves), 2, waves)
-        speculative, rest = waves
+        speculative, rest = _pari_and_main(self, waves)
         self.assertEqual(
             speculative,
             urls[: bs_orch.SPECULATIVE_URLS],
@@ -560,11 +578,11 @@ class ScrapeWaveBudgetTests(unittest.IsolatedAsyncioTestCase):
         ):
             await orchestrator.research_raw(_isolated_request())
 
-        self.assertEqual(len(waves), 2, waves)
-        self.assertEqual(waves[0], urls[: bs_orch.SPECULATIVE_URLS])
+        speculative, rest = _pari_and_main(self, waves)
+        self.assertEqual(speculative, urls[: bs_orch.SPECULATIVE_URLS])
         self.assertEqual(
-            waves[1],
-            [u for u in urls[:8] if u not in waves[0]],
+            rest,
+            [u for u in urls[:8] if u not in speculative],
             "le pari terminé n'est pas annulé : ses pages ne sont pas relues",
         )
 
@@ -616,9 +634,10 @@ class ScrapeWaveBudgetTests(unittest.IsolatedAsyncioTestCase):
             result = await orchestrator.research_raw(_isolated_request())
 
         speculative = urls[: bs_orch.SPECULATIVE_URLS]
-        self.assertEqual(waves[0], speculative, "le pari lit la tête des règles")
+        pari, rest = _pari_and_main(self, waves)
+        self.assertEqual(pari, speculative, "le pari lit la tête des règles")
         self.assertEqual(
-            waves[1],
+            rest,
             [u for u in chosen if u not in speculative],
             "seules les pages absentes du pari sont lues",
         )
@@ -628,6 +647,122 @@ class ScrapeWaveBudgetTests(unittest.IsolatedAsyncioTestCase):
             urls[3],
             read,
             "une page du pari non retenue par le modèle n'est pas rendue",
+        )
+
+    async def test_a_slow_reserve_wave_returns_its_pages_before_the_deadline(
+        self,
+    ):
+        """La dernière vague rend ses pages **avant** l'échéance, pas après.
+
+        Défaut mesuré (run de l'agent, 27 s) : sur le chemin brut la lecture
+        recevait tout le restant de l'échéance, donc la dernière vague se
+        terminait *sur* l'échéance. La branche Web était alors encore en vol,
+        ``_retrieve`` l'annulait et la réponse ne gardait aucun des passages
+        déjà lus (« étape interrompue à l'échéance »). La lecture s'arrête
+        maintenant à ``remaining() - SCRAPE_RETURN_MARGIN_S``.
+        """
+        urls = [f"https://site{i}.example/page" for i in range(1, 6)]
+        budgets: list[float] = []
+
+        async def fake_scrape(targets, budget_s=None, **kwargs):
+            # une page aussi lente que son budget : sans marge, la vague rend
+            # la main à l'échéance exactement
+            budgets.append(budget_s)
+            await asyncio.sleep(budget_s or 0.0)
+            return (
+                [
+                    {"text": f"mot {u} " * 30, "url": u, "title": "t", "date": None}
+                    for u in targets[:1]  # une page rendue, le reste en échec
+                ],
+                [],
+            )
+
+        deadline = 3.0
+        request = _isolated_request()
+        request.options.deadline_s = deadline
+        config = self._isolated_config(urls)
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
+
+        started = time.monotonic()
+        with mock.patch.object(bs_orch, "scrape_urls", fake_scrape):
+            result = await orchestrator.research_raw(request)
+        elapsed = time.monotonic() - started
+
+        self.assertLess(
+            elapsed,
+            deadline,
+            "la branche rend la main avant l'échéance, sinon elle est annulée",
+        )
+        self.assertTrue(result.passages, "les pages lues avant l'arrêt sont rendues")
+        self.assertLessEqual(
+            max(budgets),
+            deadline - bs_orch.SCRAPE_RETURN_MARGIN_S + 0.3,
+            f"la lecture garde une marge sous l'échéance ({budgets})",
+        )
+        self.assertFalse(
+            [e for e in result.partial_errors if e.stage == "retrieval"],
+            result.partial_errors,
+        )
+
+    async def test_a_fast_selection_does_not_wait_for_the_speculative_wave(self):
+        """sel_LLM revenu vite : le pari déjà lu est gardé, le reste est annulé.
+
+        Défaut mesuré : le modèle répondait en 1,3 s, le pari courait 5 s, et la
+        présélection l'**attendait** — 4 s de lecture perdues, puis la vague
+        principale relisait les pages du pari. Désormais la vague principale
+        part tout de suite : les pages du pari déjà lues sont réutilisées, ses
+        pages en vol sont annulées et relues par la vague principale.
+        """
+        urls = [f"https://site{i}.example/page" for i in range(1, 10)]
+        waves: list[list[str]] = []
+        pari_rapide = set(urls[:2])  # ces deux pages finissent avant le modèle
+
+        def llm2(prompt: str) -> str:
+            # 0,15 s : deux pages du pari ont le temps de finir, pas les autres
+            # ni le budget du pari (5 s) — c'est tout l'écart que ce test tient
+            time.sleep(0.15)
+            return "1 2 3 4 5 6 7 8 9 10"
+
+        async def fake_scrape(targets, budget_s=None, **kwargs):
+            waves.append(list(targets))
+            if len(targets) == 1:
+                if targets[0] in pari_rapide:
+                    await asyncio.sleep(0.01)
+                else:
+                    await asyncio.sleep(30)  # en vol : doit être annulé
+            return (
+                [
+                    {"text": f"mot {u} " * 30, "url": u, "title": "t", "date": None}
+                    for u in targets
+                ],
+                [],
+            )
+
+        config = self._isolated_config(urls)
+        config.llm2 = llm2
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
+        request = _isolated_request()
+
+        started = time.monotonic()
+        with mock.patch.object(bs_orch, "scrape_urls", fake_scrape):
+            result = await orchestrator.research_raw(request)
+        elapsed = time.monotonic() - started
+
+        self.assertLess(
+            elapsed,
+            2.0,
+            "la présélection n'attend pas le budget du pari (5 s ici)",
+        )
+        pari, rest = _pari_and_main(self, waves)
+        self.assertEqual(sorted(pari), sorted(urls[: bs_orch.SPECULATIVE_URLS]))
+        self.assertEqual(
+            rest,
+            [u for u in urls[:8] if u not in pari_rapide],
+            "le pari déjà lu n'est pas relu, ses pages en vol le sont",
+        )
+        read = {p.url for p in result.passages}
+        self.assertTrue(
+            pari_rapide <= read, "les pages du pari déjà lues sont rendues"
         )
 
     async def test_raw_path_gives_the_read_the_time_no_synthesis_will_take(self):

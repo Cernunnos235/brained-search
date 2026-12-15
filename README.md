@@ -150,8 +150,10 @@ throws away what the other branch returned.
   remaining time, capped by their own timeout.
 - Per-stage deadlines: the `fast` profile caps Web search, preselection and
   scraping (`stage_caps`), and the scraper returns the pages it already read
-  when its quota expires, so a slow stage no longer yields an empty call at the
-  deadline.
+  when its quota expires; on the raw path the reading wave also ends 1 s before
+  the deadline (`SCRAPE_RETURN_MARGIN_S`), so its pages are **returned** instead
+  of being cancelled with their branch — a slow stage no longer yields an empty
+  call at the deadline.
 - Off-loop parsing: Trafilatura extraction and passage splitting run in a
   dedicated pool (`scrape._CPU_POOL`) instead of blocking the event loop, so the
   pages of one scrape really download in parallel (all three profiles, same

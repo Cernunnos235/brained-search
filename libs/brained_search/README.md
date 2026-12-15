@@ -167,8 +167,9 @@ MCP (port 8765) reçoit toujours des mots-clés explicites de ses clients.
   la deadline globale, plafonné par leur délai configuré.
 - **Délais par étape** : le profil `fast` plafonne recherche Web, présélection
   et scraping (`stage_caps`), et le scraping rend les pages déjà lues quand son
-  quota expire. Une étape lente ne peut plus produire un appel vide à
-  l'échéance.
+  quota expire ; sur le chemin brut la lecture s'arrête 1 s avant l'échéance
+  (`SCRAPE_RETURN_MARGIN_S`), sinon une branche encore en vol était annulée avec
+  ses pages. Une étape lente ne peut plus produire un appel vide à l'échéance.
 - **Calcul hors boucle** : l'extraction Trafilatura et le découpage en passages
   tournent dans un pool dédié (`scrape._CPU_POOL`) au lieu de bloquer la boucle ;
   les pages d'un même scraping se téléchargent donc réellement en parallèle

@@ -235,6 +235,14 @@ SPECULATIVE_URLS = 4
 SPECULATIVE_SHARE = 0.4
 SPECULATIVE_MIN_BUDGET_S = 1.5
 
+#: Marge gardée entre la fin de la lecture et l'échéance globale, sur le chemin
+#: brut (``research_raw``, ``fast_search``). Une vague qui rend ses pages après
+#: l'échéance ne rend rien : la branche Web est encore en vol, ``_retrieve``
+#: l'annule et la réponse ne garde **aucun** des passages déjà lus (une seule
+#: entrée « étape interrompue à l'échéance »). Perdre une seconde de lecture
+#: coûte au plus une page lente ; la perdre coûtait toute la recherche.
+SCRAPE_RETURN_MARGIN_S = 1.0
+
 # Poids d'un hit récupéré sur une recherche coupée par le quota de l'étape
 # (option A, §4.16). Il reste utilisable, mais perd face aux hits d'une
 # recherche menée à son terme : une liste incomplète ne doit pas écraser une
@@ -3469,10 +3477,12 @@ class UnifiedSearchOrchestrator:
             Avec synthèse, le quota de l'étape est la borne : la synthèse garde
             sa part. Sans synthèse (``research_raw``, ``fast_search``), plus rien
             ne suit la lecture : elle peut prendre tout le temps restant de
-            l'échéance au lieu de s'arrêter au quota d'étape.
+            l'échéance au lieu de s'arrêter au quota d'étape — moins
+            :data:`SCRAPE_RETURN_MARGIN_S`, pour que la branche rende ses pages
+            **avant** l'échéance au lieu de se faire annuler avec elles.
             """
             if not synthesis:
-                return max(1.0, remaining())
+                return max(0.0, remaining() - SCRAPE_RETURN_MARGIN_S)
             return scrape_budget - (time.monotonic() - scrape_started)
 
         # Scraping spéculatif (4.md §4.29) : le classement par règles ne dépend
@@ -3499,15 +3509,24 @@ class UnifiedSearchOrchestrator:
             SPECULATIVE_MIN_BUDGET_S, scrape_budget * SPECULATIVE_SHARE
         )
         speculative_started = time.monotonic()
-        speculative_task = (
+        # Une tâche par URL, pas une vague unique : à la fin de la présélection
+        # on garde les pages **déjà** lues et on annule celles encore en vol
+        # (``await`` plus bas), au lieu d'attendre le budget du pari. Un modèle
+        # qui répond en 1,3 s laissait sinon 4 s de lecture s'écouler à ne rien
+        # faire, puis la vague principale relisait tout.
+        speculative_tasks = [
             asyncio.create_task(
-                scrape_urls(
-                    speculative, budget_s=speculative_budget, **scrape_kwargs
-                )
+                scrape_urls([url], budget_s=speculative_budget, **scrape_kwargs)
             )
-            if speculative
-            else None
-        )
+            for url in speculative
+        ]
+
+        async def _cancel_speculative() -> None:
+            """Annule le pari (échec de la sélection, plus aucune page retenue)."""
+            for task in speculative_tasks:
+                task.cancel()
+            if speculative_tasks:
+                await asyncio.gather(*speculative_tasks, return_exceptions=True)
 
         # présélection sel_LLM (ou repli règles) à partir des seules métadonnées.
         # Le modèle classe ``max_urls + reserve_urls`` URL — les pages lues
@@ -3550,9 +3569,7 @@ class UnifiedSearchOrchestrator:
         except BaseException:
             # une présélection qui échoue ne doit pas laisser le scraping
             # spéculatif tourner dans le vide
-            if speculative_task is not None:
-                speculative_task.cancel()
-                await asyncio.gather(speculative_task, return_exceptions=True)
+            await _cancel_speculative()
             raise
         trace.urls_selected = [s["url"] for s in selection.selected]
         trace.urls_rejected = selection.rejected
@@ -3615,9 +3632,7 @@ class UnifiedSearchOrchestrator:
         )
 
         if not urls and plugin_task is None:
-            if speculative_task is not None:
-                speculative_task.cancel()
-                await asyncio.gather(speculative_task, return_exceptions=True)
+            await _cancel_speculative()
             return [], errors
 
         # pages déjà aspirées : celles que la sélection écarte sont abandonnées
@@ -3625,29 +3640,34 @@ class UnifiedSearchOrchestrator:
         # sélection les retient)
         raw_passages: list[dict] = []
         scrape_errors: list[dict] = []
-        if speculative_task is not None:
-            # l'attente est bornée par ce qui restait au pari : une présélection
-            # lente (repli par règles) ne peut plus faire expirer la vague
-            # principale. Le pari s'arrête lui-même à son budget
-            # (``scrape_urls``), donc à cette échéance sa tâche est terminée et
-            # ses pages sont gardées — c'est le cas courant : le repli par
-            # règles rend les mêmes pages en tête. Seul un pari encore en vol
-            # est annulé, et ses URL repassent alors en vague principale.
-            wait_left = max(
-                0.0, speculative_budget - (time.monotonic() - speculative_started)
+        if speculative_tasks:
+            # Aucune attente du budget du pari : à cet instant le modèle a
+            # répondu, et chaque seconde passée à attendre une page en vol est
+            # prise à la vague principale qui, elle, commence tout de suite.
+            # On garde donc les pages **déjà** lues, on annule celles encore en
+            # vol (la vague principale les refetche, robots.txt et cache de
+            # pages aidant), et la lecture enchaîne.
+            speculative_done, speculative_pending = await asyncio.wait(
+                speculative_tasks, timeout=0
             )
-            try:
-                speculative_pages, _speculative_errors = await asyncio.wait_for(
-                    speculative_task, timeout=wait_left
-                )
-            except asyncio.TimeoutError:
-                logger.info(
-                    "scraping spéculatif abandonné (budget %.1f s épuisé, "
-                    "attente %.1f s) : ses URL repassent en vague principale",
-                    speculative_budget,
-                    wait_left,
-                )
-                speculative_pages = []
+            for task in speculative_pending:
+                task.cancel()
+            if speculative_pending:
+                await asyncio.gather(*speculative_pending, return_exceptions=True)
+            speculative_pages: list[dict] = []
+            for task in speculative_done:
+                try:
+                    pages, _speculative_errors = task.result()
+                except BaseException:  # page coupée : la principale la rejoue
+                    continue
+                speculative_pages.extend(pages)
+            logger.info(
+                "scraping spéculatif : %d page(s) déjà lue(s) gardée(s), "
+                "%d requête(s) en vol annulée(s) après %.1f s de sel_LLM",
+                len(speculative_pages),
+                len(speculative_pending),
+                time.monotonic() - speculative_started,
+            )
             raw_passages = [p for p in speculative_pages if p.get("url") in set(urls)]
         scraped = {p["url"] for p in raw_passages}
         # pages servies par la mémoire : elles comptent comme lues sans avoir
