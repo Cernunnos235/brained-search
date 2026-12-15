@@ -18,11 +18,14 @@ URL sur dix-neuf) :
 from __future__ import annotations
 
 import asyncio
-import json
 from unittest import mock
 
+import pytest
+
 from brained_search import config as bs_config
+from brained_search import llm2 as bs_llm2
 from brained_search import orchestrator as bs_orch
+from brained_search.cascade import LLMCascade
 from brained_search.categories import (
     API_ENGINES,
     CATEGORIES_DOC_PLACEHOLDER,
@@ -38,6 +41,19 @@ from brained_search.models import (
 )
 from brained_search.providers.base import SearchHit, SearchProvider
 from brained_search.trace_journal import build_record
+
+
+@pytest.fixture(autouse=True)
+def _empty_selection_cache():
+    """Chaque test part d'un cache de présélection vide.
+
+    Le cache est propre au processus et se clé sur les seules URL candidates :
+    sans ce nettoyage, un test lisait la sélection d'un autre (mêmes deux URL)
+    et ne voyait donc aucun appel au modèle.
+    """
+    bs_llm2._SELECTION_CACHE = None
+    yield
+    bs_llm2._SELECTION_CACHE = None
 
 
 def _hit(url: str, title: str = "t", snippet: str = "s") -> SearchHit:
@@ -196,36 +212,134 @@ def test_the_trace_says_the_model_answered_and_the_rules_completed_it():
     """``llm+rules`` : le modèle a répondu **à moitié**, ce n'est pas un repli."""
 
     def llm2(_prompt):
-        # une seule URL retenue par le modèle : les règles complètent le quota
-        return json.dumps(
-            {
-                "selected": [{"url": "https://web.example/one", "score": 8}],
-                "rejected": [],
-            }
-        )
+        # un seul numéro : les règles complètent le quota
+        return "1"
 
     result = _run_raw(_orchestrator(llm2), _request(use_llm2=True, max_urls=2))
 
     assert result.trace.selection["route"] == "llm+rules"
     assert result.trace.selection["used_fallback"] is True
+    # la mesure du modèle accompagne la route : un numéro rendu sur le quota
+    assert result.trace.selection["model_count"] == 1
+    assert result.trace.selection["fallback_reason"] == "partial"
+    assert result.trace.selection["cached"] is False
 
 
 def test_the_trace_says_llm_when_the_model_filled_the_quota():
     def llm2(_prompt):
-        return json.dumps(
-            {
-                "selected": [
-                    {"url": "https://web.example/one", "score": 8},
-                    {"url": "https://web.example/two", "score": 7},
-                ],
-                "rejected": [],
-            }
-        )
+        # deux numéros pour un quota de deux : le modèle a tout classé
+        return "2 1"
 
-    result = _run_raw(_orchestrator(llm2), _request(use_llm2=True, max_urls=2))
+    with mock.patch.dict(bs_config.PROFILES["balanced"], {"reserve_urls": 0}):
+        result = _run_raw(_orchestrator(llm2), _request(use_llm2=True, max_urls=2))
 
     assert result.trace.selection["route"] == "llm"
     assert result.trace.selection["used_fallback"] is False
+    assert result.trace.selection["model_count"] == 2
+    assert result.trace.selection["fallback_reason"] is None
+    # les deux URL du modèle sont les deux des règles : recouvrement complet
+    assert result.trace.selection["overlap_with_rules"] == 1.0
+
+
+def test_the_journal_keeps_what_the_model_rendered_and_why_it_was_not_used():
+    """Le journal garde les compteurs de la sélection, jamais son contenu."""
+
+    def llm2(_prompt):
+        return "2 1"
+
+    with mock.patch.dict(bs_config.PROFILES["balanced"], {"reserve_urls": 0}):
+        result = _run_raw(_orchestrator(llm2), _request(use_llm2=True, max_urls=2))
+
+    record = build_record(result)["selection"]
+    assert record["model_count"] == 2
+    assert record["cached"] is False
+    assert record["fallback_reason"] == ""
+    assert record["overlap_with_rules"] == result.trace.selection["overlap_with_rules"]
+    assert record["overlap_with_rules"] == 1.0
+
+
+def test_the_journal_names_the_reason_of_a_fallback():
+    """Un repli dit *pourquoi* : délai, 429, réponse vide, réponse partielle."""
+
+    async def llm2(_prompt):
+        raise asyncio.TimeoutError()
+
+    result = _run_raw(_orchestrator(llm2), _request(use_llm2=True, max_urls=2))
+
+    assert result.trace.selection["fallback_reason"] == "timeout"
+    assert result.trace.selection["model_count"] == 0
+    assert result.trace.selection["overlap_with_rules"] is None
+    assert result.trace.selection["cached"] is False
+
+    record = build_record(result)["selection"]
+    assert record["fallback_reason"] == "timeout"
+    assert record["model_count"] == 0
+    assert record["overlap_with_rules"] is None
+    assert record["route"] == "llm+rules"
+
+
+# --- température du preset : l'appel de présélection, et lui seul -----------
+
+
+def _recording_cascade(seen: list[dict], reply: str = "1 2"):
+    """Cascade factice : enregistre les réglages reçus par chaque tentative."""
+
+    def step(_prompt, **params):
+        seen.append(dict(params))
+        return reply
+
+    return LLMCascade([("factice", step)], generation={"reasoning_effort": "high"})
+
+
+def _temperature_orchestrator(llm2, temperature) -> bs_orch.UnifiedSearchOrchestrator:
+    config = bs_config.BrainedSearchConfig(
+        search_provider=_Provider(),
+        llm1=None,
+        llm2=llm2,
+        rag_backend=None,
+        langsearch_enabled=False,
+        anysearch_enabled=False,
+        llm2_temperature=temperature,
+    )
+    return bs_orch.UnifiedSearchOrchestrator(config)
+
+
+def test_the_preset_temperature_reaches_the_selection_call_only():
+    """Le preset pose la température : elle part avec la présélection, pas ailleurs.
+
+    ``select_urls`` la passe en override de **son** appel ; le plan de recherche
+    et les variantes de requêtes reçoivent les réglages de génération de la
+    cascade, qui ne la portent pas (``LLMCascade.selection_temperature``).
+    """
+    seen: list[dict] = []
+    llm2 = _recording_cascade(seen)
+    orchestrator = _temperature_orchestrator(llm2, temperature=0.0)
+
+    _run_raw(orchestrator, _request(use_llm2=True, max_urls=2))
+
+    selection = [params for params in seen if "system" in params]
+    assert len(selection) == 1, seen
+    assert selection[0]["temperature"] == 0.0
+
+    # le même modèle appelé pour autre chose (plan de recherche, variantes) ne
+    # reçoit pas la température de la présélection
+    assert "temperature" not in llm2.generation
+    assert llm2.selection_temperature is None
+    asyncio.run(llm2("prompt"))
+    assert "temperature" not in seen[-1]
+
+
+def test_a_request_temperature_wins_over_the_configuration():
+    """Le preset de l'onglet voyage dans la requête, comme les autres llm2_*."""
+    orchestrator = _temperature_orchestrator(None, temperature=0.7)
+
+    def merged(**option):
+        return orchestrator.sel_llm_settings(_request(**option)).temperature
+
+    assert merged() == 0.7
+    # ``0.0`` est une valeur, pas un « non renseigné »
+    assert merged(llm2_temperature=0.0) == 0.0
+    assert merged(llm2_temperature=None) == 0.7
 
 
 def test_the_journal_keeps_the_route_the_delay_and_the_rejection_histogram():
@@ -318,5 +432,7 @@ def test_the_mcp_descriptions_carry_the_generated_list():
         assert CATEGORIES_DOC_PLACEHOLDER not in description
         assert "DBLP" in description, name
         assert "call `settings`" in description or "`settings`" in description, name
-        # la description part à chaque tools/list : elle reste bornée
-        assert len(description) < 3350, name
+        # la description part à chaque tools/list : elle reste bornée (3700 :
+        # sources ajoutées depuis la borne de 3 350 — AnySearch, GitHub code,
+        # HAL, DBLP, HN Algolia, finance)
+        assert len(description) < 3700, name

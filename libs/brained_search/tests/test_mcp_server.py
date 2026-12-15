@@ -719,7 +719,10 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
             description = tools[name].description or ""
             properties = tools[name].inputSchema["properties"]
             self.assertIn("keyword_sets", description, name)
-            self.assertLess(len(description), 3350, name)
+            # 3700 : le guide des catégories a grossi avec les sources ajoutées
+            # (AnySearch, GitHub code, HAL, DBLP, HN Algolia, finance), mesuré à
+            # 3 628-3 631 caractères ; la borne reste un garde-fou de tools/list
+            self.assertLess(len(description), 3700, name)
             # le guide des catégories usuelles est bien dans chaque outil
             for category in (
                 "general",

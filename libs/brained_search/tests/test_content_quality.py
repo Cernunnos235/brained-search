@@ -94,19 +94,20 @@ class RuleBasedSelectionTests(unittest.TestCase):
             _hit("https://en.cppreference.com/w/", "C++ lifetime"),
         ]
 
+        prompts: list[str] = []
+
         async def fake_llm(prompt: str) -> str:
-            # sel_LLM ne remplit qu'une place sur deux : le complément passe par
-            # les règles, qui ne doivent pas resservir la vidéo
-            return (
-                '{"selected": [{"url": "https://www.youtube.com/watch?v=abc",'
-                ' "score": 9}], "rejected": []}'
-            )
+            # la vidéo est écartée par le pré-filtre, donc jamais proposée au
+            # modèle ; elle ne peut pas revenir par la complétion par règles
+            prompts.append(prompt)
+            return "1"
 
         sel = asyncio.run(llm2.select_urls(fake_llm, "rust memory safety", hits, 2))
         urls = [item["url"] for item in sel.selected]
-        self.assertEqual(urls[0], "https://www.youtube.com/watch?v=abc")
+        self.assertNotIn("youtube", prompts[0])
+        self.assertEqual(urls[0], "https://doc.rust-lang.org/nomicon")
         self.assertEqual(len(urls), 2)
-        self.assertTrue(all("youtube" not in u for u in urls[1:]))
+        self.assertTrue(all("youtube" not in u for u in urls))
 
 
 class PageChromeTests(unittest.TestCase):

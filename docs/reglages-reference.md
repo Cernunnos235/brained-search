@@ -4,7 +4,7 @@
 > Ne pas l'éditer à la main : lancer
 > `python scripts/generate_settings_reference.py`.
 
-Empreinte des réglages : `44775f059cb6`.
+Empreinte des réglages : `129d39744ae9`.
 
 ## Comment une valeur effective est choisie
 
@@ -29,21 +29,21 @@ que par son nom de variable et son état « configuré / absent ».
 | rag_top_k | 15 | 1 – 100 | Passages récupérés par requête dans les documents internes |
 | max_passages | 26 | 1 – 200 | Plafond de passages envoyés à sum_LLM (contexte de synthèse) |
 | max_tokens | 42000 | 1000 – 1000000 | Budget approximatif de tokens du contexte de sum_LLM |
-| deadline_s | 29.0 | 5 – 600 | Délai global de la recherche ; toutes les étapes se partagent ce budget |
+| deadline_s | 27.0 | 5 – 600 | Délai global de la recherche ; toutes les étapes se partagent ce budget |
 | max_passages_per_url | 4 | 1 – 20 | Profondeur lue dans une même page |
 | use_llm2 | oui | 0 – 1 | Présélection des URL par sel_LLM ; à False, le repli par règles (BM25 + fraîcheur + rang) sélectionne |
 | query_variants | 0 | 0 – 5 | Variantes de requêtes demandées à sel_LLM : rappel en plus, tokens et latence en plus |
 | second_pass | non | 0 – 1 | Second tour Web ciblé sur les manques de la synthèse ; la seconde synthèse remplace la première |
 | synthesize | non | 0 – 1 | Appel de sum_LLM ; à False (fast_search) la recherche rend les extraits bruts |
 | max_keyword_sets | 3 | 1 – 10 | Ensembles de mots-clés acceptés par la recherche |
-| stage_caps | {"scrape": 7.0, "search": 9.5, "select": 17.0} | code | — |
+| stage_caps | {"scrape": 12.5, "search": 8.5, "select": 6.0} | code | — |
 | locks | {"query_variants": 0, "second_pass": false} | code | — |
 
 Découpage du pipeline (non modifiable) :
 
 | Réglage | Valeur | Effet |
 |---|---|---|
-| stage_caps | {"scrape": 7.0, "search": 9.5, "select": 17.0} | Plafond en secondes de chaque étape (recherche, présélection, scraping) : empêche une étape lente de manger la deadline |
+| stage_caps | {"scrape": 12.5, "search": 8.5, "select": 6.0} | Plafond en secondes de chaque étape (recherche, présélection, scraping) : empêche une étape lente de manger la deadline |
 | locks | {"query_variants": 0, "second_pass": false} | Options que l'outil n'expose pas (l'interface les verrouille) : query_variants/second_pass hors de leur profil |
 
 ## Profil `balanced` (outil `brained_search`)
@@ -166,6 +166,7 @@ Chaque option explicite remplace la valeur du profil pour cet appel.
 | llm2_size | énum | — | — | Taille du modèle de présélection : ``little`` (défaut) envoie 4 × k candidats, ``medium`` 7 × k, où k = pages lues + réserve, et relève de moitié les plafonds par fournisseur du plan de la catégorie ``general`` (le nombre d'URL lues ne change pas) |
 | llm2_system_prompt | str | — | — | Instructions placées devant le prompt de présélection de sel_LLM (None : celles de la configuration). Elles ne remplacent pas le prompt : le modèle doit toujours rendre le JSON attendu |
 | llm2_reasoning | str | — | — | Niveau de raisonnement demandé à sel_LLM (``low``, ``medium``, ``high``…), transmis tel quel au fournisseur ; None ou vide : aucun réglage de raisonnement n'est envoyé |
+| llm2_temperature | float | — | — | Température de l'appel de **présélection** de sel_LLM seulement, envoyée telles quelles au fournisseur ; None : aucun réglage envoyé, 0 : réponse déterministe |
 | use_cache | <class 'bool'> | — | oui | Réutilise les caches de recherche et de pages |
 | use_reranker | <class 'bool'> | — | non | Active le reranking cross-encoder (désactivé par défaut : les passages restent triés par fusion RRF puis score BM25) |
 | reranker_name | str | — | — | Reranker à utiliser quand ``use_reranker`` est vrai (None = reranker par défaut de la configuration) |

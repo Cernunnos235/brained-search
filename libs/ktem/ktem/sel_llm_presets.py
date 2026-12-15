@@ -9,13 +9,19 @@ presets d'exemple quand il manque. Un preset porte :
 - ``size`` : ``little`` (4 × k candidats envoyés à sel_LLM, plafonds du plan
   ``general`` inchangés) ou ``medium`` (7 × k, plafonds relevés de moitié) ;
 - ``system_prompt`` : instructions placées devant le prompt de présélection
-  (vide = prompt d'origine, sans ajout) ;
+  (vide = prompt d'origine, sans ajout) ; une consigne écrite pour l'ancienne
+  sortie JSON est ignorée, la présélection ne rend plus que des numéros ;
 - ``reasoning`` : niveau de raisonnement demandé au fournisseur (``low``,
-  ``medium``, ``high``… ; vide = rien n'est envoyé) ;
+  ``medium``, ``high``… ; vide ou ``off`` = rien n'est envoyé ; ``disabled`` =
+  ``{"reasoning": {"enabled": false}}``, syntaxe OpenRouter pour un modèle dont
+  le raisonnement est optionnel) ;
 - ``max_input_tokens`` : plafond du prompt de présélection, en tokens
   approximatifs (0 = aucun plafond) — les derniers candidats sont retirés ;
 - ``max_output_tokens`` : plafond de tokens de sortie envoyé à chaque appel de
-  sel_LLM (0 = valeur du modèle).
+  sel_LLM (0 = valeur du modèle) ;
+- ``temperature`` : température de l'appel de **présélection** seulement (vide
+  = rien n'est envoyé ; ``0`` pour un modèle qu'un tirage rend instable). Les
+  autres appels du rôle (plan de recherche, variantes) ne la reçoivent pas.
 
 Un fichier illisible ou un preset incomplet ne casse pas l'onglet : les
 valeurs valides sont gardées, le reste retombe sur les défauts, et les
@@ -43,7 +49,9 @@ SIZES = ("little", "medium")
 #: Niveaux de raisonnement documentés. Les autres valeurs sont transmises
 #: telles quelles (le fournisseur tranche) : ``off`` et ``none`` valent « rien
 #: n'est envoyé », ce qui n'est pas la même chose que le niveau ``low``.
-OFF_REASONING = ("", "off", "none", "disabled")
+#: ``disabled`` est l'inverse : il demande explicitement **aucun** raisonnement
+#: (``{"reasoning": {"enabled": false}}``), donc il est transmis tel quel.
+OFF_REASONING = ("", "off", "none")
 
 
 @dataclass(frozen=True)
@@ -57,6 +65,8 @@ class SelLLMPreset:
     reasoning: str = ""
     max_input_tokens: int = 0
     max_output_tokens: int = 0
+    #: Température de la présélection (``None`` = rien n'est envoyé).
+    temperature: float | None = None
 
     @property
     def title(self) -> str:
@@ -81,14 +91,16 @@ class SelLLMPreset:
             parts.append(f"input ≤ {self.max_input_tokens} tokens")
         if self.max_output_tokens:
             parts.append(f"output ≤ {self.max_output_tokens} tokens")
+        if self.temperature is not None:
+            parts.append(f"selection temperature {self.temperature:g}")
         if self.system_prompt:
             parts.append("own system prompt")
         return " · ".join(parts)
 
 
 #: Preset que l'installation neuve applique : celui du sel_LLM par défaut
-#: (``flowsettings.KH_LLM2``).
-DEFAULT_PRESET_NAME = "muse-ember"
+#: (``flowsettings.KH_LLM2``, ``liquid/lfm-3-1.7b:free`` depuis le 2026-12-14).
+DEFAULT_PRESET_NAME = "lfm-3-1.7b"
 
 #: Preset appliqué quand le fichier est absent, vide, ou ne porte aucun preset
 #: valide : celui d'avant les presets (comportement inchangé).
@@ -165,14 +177,18 @@ def default_presets() -> list[SelLLMPreset]:
             reasoning="medium",
             max_output_tokens=4_000,
         ),
-        # Modèle minuscule (1,7 B) : pas de niveau de raisonnement à demander,
-        # seulement une consigne de brièveté et un plafond de sortie.
+        # Preset **actif** de l'installation. Le nom reste `lfm-3-1.7b` (c'est
+        # celui du fichier de l'utilisateur), mais le modèle qui présélectionne
+        # est `nvidia/nemotron-3.5-super-vl:free` : son raisonnement est
+        # **désactivé** explicitement, c'est ce qui le fait répondre en ~0,9 s.
         SelLLMPreset(
             name="lfm-3-1.7b",
-            label="lfm-3-1.7b — tiny model, bounded output, no reasoning level",
+            label="lfm-3-1.7b — reasoning disabled, temperature 0",
             size="little",
             system_prompt=SHORT_JSON_PROMPT,
+            reasoning="disabled",
             max_output_tokens=4_000,
+            temperature=0.0,
         ),
     ]
 
@@ -185,12 +201,16 @@ def example_document() -> dict:
             "only picks one. 'size': little (4 × k candidates, unchanged "
             "general-plan caps) or medium (7 × k, caps raised by half). "
             "'system_prompt': instructions prepended to the preselection "
-            "prompt (empty = built-in prompt alone). 'reasoning': level sent "
-            "as reasoning_effort (low/medium/high…, empty or 'off' = nothing "
-            "sent). 'max_input_tokens': approximate cap of the preselection "
-            "prompt (0 = no cap; the last candidates are dropped, never the "
+            "prompt (empty = built-in prompt alone; a prompt written for the "
+            "former JSON output is ignored, the selection now answers with "
+            "numbers only). 'reasoning': level sent as reasoning_effort "
+            "(low/medium/high…, empty or 'off' = nothing sent; 'disabled' = "
+            'explicitly no reasoning, {"reasoning": {"enabled": false}}). '
+            "'max_input_tokens': approximate cap of the preselection prompt "
+            "(0 = no cap; the last candidates are dropped, never the "
             "instructions). 'max_output_tokens': output cap sent with every "
-            "sel_LLM call (0 = model default)."
+            "sel_LLM call (0 = model default). 'temperature': temperature of "
+            "the selection call only (empty = nothing sent; 0 = no sampling)."
         ),
         # le preset doit décrire le sel_LLM par défaut de ``flowsettings``,
         # sinon une installation neuve lui envoie des réglages muets
@@ -204,6 +224,7 @@ def example_document() -> dict:
                 "reasoning": preset.reasoning,
                 "max_input_tokens": preset.max_input_tokens,
                 "max_output_tokens": preset.max_output_tokens,
+                "temperature": preset.temperature,
             }
             for preset in default_presets()
         ],
@@ -241,6 +262,26 @@ def _as_int(value, default: int = 0) -> int:
     return max(0, number)
 
 
+def _as_optional_float(value) -> float | None:
+    """Nombre (température) ou ``None`` : vide, illisible ou hors 0-2 → ``None``.
+
+    Une température absente ne doit **rien** envoyer : c'est le comportement
+    par défaut des presets existants.
+    """
+    text = _as_text(value)
+    if not text:
+        return None
+    try:
+        number = float(text)
+    except ValueError:
+        logger.warning("température illisible (%r), aucun envoi", value)
+        return None
+    if number < 0 or number > 2:
+        logger.warning("température hors 0-2 (%r), aucun envoi", value)
+        return None
+    return number
+
+
 def _as_text(value) -> str:
     return "" if value is None else str(value).strip()
 
@@ -269,6 +310,7 @@ def _preset_from(raw, index: int, problems: list[str]) -> SelLLMPreset | None:
         "reasoning",
         "max_input_tokens",
         "max_output_tokens",
+        "temperature",
     }
     if unknown:
         problems.append(
@@ -282,6 +324,7 @@ def _preset_from(raw, index: int, problems: list[str]) -> SelLLMPreset | None:
         reasoning=_as_text(raw.get("reasoning")),
         max_input_tokens=_as_int(raw.get("max_input_tokens")),
         max_output_tokens=_as_int(raw.get("max_output_tokens")),
+        temperature=_as_optional_float(raw.get("temperature")),
     )
 
 
@@ -379,4 +422,5 @@ def settings_of(preset: SelLLMPreset):
         reasoning=preset.normalized_reasoning,
         max_input_tokens=preset.max_input_tokens,
         max_output_tokens=preset.max_output_tokens,
+        temperature=preset.temperature,
     )

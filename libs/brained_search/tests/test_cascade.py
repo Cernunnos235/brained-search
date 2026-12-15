@@ -63,6 +63,18 @@ class _Answering:
         return self.answer
 
 
+class _Recording:
+    """Étape qui enregistre les réglages de génération reçus."""
+
+    def __init__(self, answer: str = "1"):
+        self.answer = answer
+        self.received: list[dict] = []
+
+    async def __call__(self, prompt: str, **overrides) -> str:
+        self.received.append(overrides)
+        return self.answer
+
+
 def _sync_answer(answer: str):
     """Étape synchrone, comme un modèle du pool ktem."""
 
@@ -130,6 +142,46 @@ class CascadeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(attempts_of(chain), 2)
         # un appelable simple vaut une seule tentative
         self.assertEqual(attempts_of(_sync_answer("x")), 1)
+
+    async def test_per_call_overrides_are_merged_over_the_preset_for_that_call(self):
+        """La présélection retire le plafond : le plan garde celui du preset."""
+        model = _Recording()
+        chain = LLMCascade(
+            [("modèle", model)],
+            generation={"reasoning_effort": "high", "max_tokens": 4000},
+        )
+
+        # ``None`` remplace la valeur du preset pour cet appel : c'est le client
+        # qui écarte ensuite la clé (aucun plafond envoyé)
+        await chain("prompt", max_tokens=None, temperature=None)
+        await chain("prompt")
+
+        self.assertEqual(
+            model.received,
+            [
+                {"reasoning_effort": "high", "max_tokens": None, "temperature": None},
+                {"reasoning_effort": "high", "max_tokens": 4000},
+            ],
+        )
+
+    async def test_a_numeric_override_replaces_the_preset_value(self):
+        model = _Recording()
+        chain = LLMCascade([("modèle", model)], generation={"max_tokens": 4000})
+
+        await chain("prompt", max_tokens=800)
+
+        self.assertEqual(model.received, [{"max_tokens": 800}])
+
+    async def test_max_attempts_one_tries_a_single_model(self):
+        """Un 429, un délai ou une réponse vide ne déclenchent pas un second modèle."""
+        failing, backup = _Failing("429 saturé"), _Answering("ok")
+        chain = _cascade(("primaire", failing), ("repli", backup))
+
+        with self.assertRaises(RuntimeError):
+            await chain("prompt", max_attempts=1)
+
+        self.assertEqual(failing.calls, 1)
+        self.assertEqual(backup.calls, 0)
 
     def test_the_default_attempt_timeout_covers_a_real_synthesis(self):
         """45 s : mesuré, un modèle de synthèse répond en ~30 s sur un gros prompt.

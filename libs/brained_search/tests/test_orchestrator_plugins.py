@@ -20,6 +20,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import threading
 import time
 import unittest
@@ -258,18 +259,14 @@ class Llm2RoutingTests(_Base):
         self.assertTrue(all(error.stage != "web_search" for error in errors))
 
     async def test_plugin_url_is_accepted_by_sel_llm_reconciliation(self):
-        """reconcile_urls garde l'URL du plugin et écarte une URL inventée."""
+        """Le numéro rendu désigne un candidat réel : l'URL du plugin."""
         plugin = _FakePlugin(
             "demo_llm2",
             "llm2",
             PluginOutput(hits=[PluginHit(url="https://plugin.example/hit")]),
         )
-        answer = (
-            '{"selected": [{"url": "https://plugin.example/hit", "score": 9, '
-            '"reason": "candidat du plugin", "page_type": "official"}], '
-            '"rejected": [{"url": "https://invented.example/page", '
-            '"reason": "inconnue"}]}'
-        )
+        # le modèle rend le numéro du seul candidat : l'URL du plugin
+        answer = "1"
         orchestrator = self._orchestrator([plugin])
         orchestrator.config.llm2 = lambda _prompt: answer
         request = self._request(
@@ -296,10 +293,6 @@ class Llm2RoutingTests(_Base):
 
         self.assertEqual(trace.urls_selected, ["https://plugin.example/hit"])
         self.assertEqual([p.url for p in passages], ["https://plugin.example/hit"])
-        self.assertIn(
-            "https://invented.example/page",
-            [item["url"] for item in trace.urls_rejected],
-        )
 
 
 class Llm2SizeTests(_Base):
@@ -344,16 +337,21 @@ class Llm2SizeTests(_Base):
             bs_orch, "scrape_urls", new=mock.AsyncMock(return_value=([], []))
         ):
             await orchestrator._run_web(request, settings, trace, lambda: 20.0)
-        return prompts[0].count("- url: ")
+        return len(re.findall(r"(?m)^\[\d+\] ", prompts[0]))
 
-    async def test_little_keeps_four_candidates_per_url(self):
-        self.assertEqual(await self._prompt_candidates("little"), 4 * 12)
+    async def test_the_candidate_pool_is_bounded(self):
+        """Le vivier reste dans la bande 16-20 lignes, quel que soit ``k``."""
+        for size in ("little", "medium", None):
+            count = await self._prompt_candidates(size)
+            self.assertGreaterEqual(count, 16, size)
+            self.assertLessEqual(count, 20, size)
 
-    async def test_medium_sends_seven_candidates_per_url(self):
-        self.assertEqual(await self._prompt_candidates("medium"), 7 * 12)
-
-    async def test_absent_size_falls_back_to_little(self):
-        self.assertEqual(await self._prompt_candidates(None), 4 * 12)
+    async def test_medium_can_send_a_wider_pool_than_little(self):
+        """Dans la bande, ``medium`` (7 × k) dépasse ``little`` (4 × k)."""
+        self.assertGreaterEqual(
+            await self._prompt_candidates("medium"),
+            await self._prompt_candidates("little"),
+        )
 
 
 class SelLLMPresetTests(_Base):
@@ -400,19 +398,24 @@ class SelLLMPresetTests(_Base):
             await orchestrator._run_web(request, settings, trace, lambda: 20.0)
         return prompts[0]
 
-    async def test_system_prompt_is_prepended(self):
+    async def test_the_preset_system_prompt_is_not_sent(self):
+        """La présélection a sa propre consigne système : celle du preset est tue."""
         prompt = await self._prompt(llm2_system_prompt="Réponds en JSON strict.")
 
-        self.assertTrue(prompt.startswith("Réponds en JSON strict."))
-        self.assertIn("You are a web source preselection assistant", prompt)
+        self.assertNotIn("Réponds en JSON strict.", prompt)
+        self.assertTrue(prompt.startswith("Query: "), prompt[:80])
+        self.assertIn("Answer (numbers only):", prompt)
 
     async def test_max_input_tokens_shrinks_the_candidate_pool(self):
-        full = await self._prompt()
-        capped = await self._prompt(llm2_max_input_tokens=600)
+        def lines(prompt: str) -> int:
+            return len(re.findall(r"(?m)^\[\d+\] ", prompt))
 
-        self.assertGreater(full.count("- url: "), capped.count("- url: "))
-        # le contrat de sortie reste entier, seul le vivier est réduit
-        self.assertIn("Select at most", capped)
+        full = await self._prompt()
+        capped = await self._prompt(llm2_max_input_tokens=150)
+
+        self.assertGreater(lines(full), lines(capped))
+        # les consignes restent entières, seul le vivier est réduit
+        self.assertIn("Choose exactly", capped)
 
     async def test_configuration_applies_without_options(self):
         """Sans options, la configuration (env / MCP) fournit les réglages."""
@@ -434,7 +437,7 @@ class SelLLMPresetTests(_Base):
                 rag_backend=None,
                 langsearch_enabled=False,
                 llm2_system_prompt="Consigne de la configuration.",
-                llm2_max_input_tokens=600,
+                llm2_max_input_tokens=150,
             )
         )
         orchestrator.plugin_loader = _loader()
@@ -454,8 +457,11 @@ class SelLLMPresetTests(_Base):
         ):
             await orchestrator._run_web(request, settings, trace, lambda: 20.0)
 
-        self.assertTrue(prompts[0].startswith("Consigne de la configuration."))
-        self.assertLess(prompts[0].count("- url: "), 4 * 12)
+        # la présélection a sa propre consigne système : celle de la
+        # configuration n'est pas envoyée, mais son plafond d'entrée s'applique
+        self.assertNotIn("Consigne de la configuration.", prompts[0])
+        self.assertTrue(prompts[0].startswith("Query: "))
+        self.assertLess(len(re.findall(r"(?m)^\[\d+\] ", prompts[0])), 16)
 
 
 class ScraperRoutingTests(_Base):

@@ -218,7 +218,7 @@ def test_apply_refuses_out_of_range_values_by_naming_them(tmp_path):
 
     assert "Refused" in result
     assert "deadline_s" in result
-    assert PROFILES["fast"]["deadline_s"] == 29.0
+    assert PROFILES["fast"]["deadline_s"] == 27.0
     # le reste est appliqué quand même
     assert PROFILES["fast"]["synthesize"] is False
 

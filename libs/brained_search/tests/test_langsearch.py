@@ -382,8 +382,10 @@ class ParallelWebSearchTests(unittest.IsolatedAsyncioTestCase):
                 result = await orchestrator.research(request)
 
         self.assertEqual(len(prompts), 1, "une seule présélection sel_LLM")
-        self.assertIn("https://alpha.example/a", prompts[0])
-        self.assertIn("https://gamma.example/c", prompts[0])
+        # le vivier est rendu « domaine/chemin » (sans schéma) : le modèle répond
+        # par des numéros, l'URL complète ne sert qu'à ré-apparier le choix
+        self.assertIn("alpha.example/a", prompts[0])
+        self.assertIn("gamma.example/c", prompts[0])
         self.assertEqual(result.trace.providers, ["searxng", "langsearch"])
 
     async def test_langsearch_failure_keeps_searxng_results(self):
@@ -536,6 +538,6 @@ class EndToEndPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent[0]["query"], "fusion RRF")
         self.assertNotIn("freshness", sent[0])
         self.assertIn("https://langsearch.example/page", result.trace.urls_selected)
-        self.assertIn("https://langsearch.example/page", prompts[0])
-        self.assertIn("https://alpha.example/a", prompts[0])
+        self.assertIn("langsearch.example/page", prompts[0])
+        self.assertIn("alpha.example/a", prompts[0])
         self.assertEqual(result.trace.providers, ["searxng", "langsearch"])

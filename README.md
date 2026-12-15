@@ -100,7 +100,7 @@ brief + keyword sets ──┬─► RAG   (1 query per keyword set, hybrid BM25
 
 | Profile (tool)        | Max URLs | Passages | Tokens | Deadline | Query variants | Second pass | sum_LLM synthesis | Keyword sets |
 | --------------------- | -------- | -------- | ------ | -------- | -------------- | ----------- | ----------------- | ------------ |
-| `fast_search`         | 4        | 28       | 45 k   | 29 s     | locked 0       | locked off  | no (extracts)     | 3            |
+| `fast_search`         | 4        | 28       | 45 k   | 27 s     | locked 0       | locked off  | no (extracts)     | 3            |
 | `brained_search`      | 8        | 40       | 60 k   | 87 s     | locked 0       | optional    | yes               | 3            |
 | `deep_brained_search` | 15       | 80       | 120 k  | 159 s    | 3              | locked on   | yes               | 5            |
 
@@ -111,13 +111,14 @@ explicitly and can still override any parameter it exposes, so the three paths
 share the same defaults without the GUI silently changing MCP behaviour.
 
 `fast_search` also caps each stage (`PROFILES["fast"]["stage_caps"]`: Web search
-10.5 s, sel*LLM preselection 7.5 s, scraping 10 s). A single slow stage (a SearXNG
+8.5 s, sel_LLM preselection 6 s, scraping 12.5 s). A single slow stage (a SearXNG
 instance at its 25 s timeout with retries, one unresponsive page) used to eat
-the whole 29 s deadline, so the next stages received nothing and the call came
-back empty \_at* the deadline — right when a client with a 30 s timeout cuts the
-call. The three quotas fit in 28 s, which leaves 1 s of margin under a 30 s
-client cut for serialisation and transport. Completed work is kept: a cut
-branch (or a cut page) no longer throws away what the other branch returned.
+the whole 27 s deadline, so the next stages received nothing and the call came
+back empty at the deadline — right when a client with a 30 s timeout cuts the
+call. The three quotas make exactly those 27 s — the reading stage takes what is
+left — which leaves 3 s of margin under a 30 s client cut for serialisation and
+transport. Completed work is kept: a cut branch (or a cut page) no longer
+throws away what the other branch returned.
 
 ## Features
 

@@ -98,19 +98,27 @@ def _memory_meta(trace: Any) -> dict[str, Any]:
 
 
 def _selection(trace: Any) -> dict[str, Any]:
-    """Route de la présélection et délai qui lui a été accordé.
+    """Route de la présélection, délai accordé, et mesures du modèle.
 
     Recopiés depuis ``trace.selection`` (écrit par l'orchestrateur) : sans eux,
     une recherche qui a rendu deux URL faute de modèle ressemble à une
-    recherche qui a jugé deux URL suffisantes.
+    recherche qui a jugé deux URL suffisantes. ``cached``, ``fallback_reason``,
+    ``model_count`` et ``overlap_with_rules`` disent *pourquoi* le modèle n'a
+    pas fourni la sélection et ce qu'il apportait — des compteurs et des codes,
+    jamais du contenu.
     """
     selection = (
         dict(getattr(trace, "selection", None) or {}) if trace is not None else {}
     )
+    overlap = selection.get("overlap_with_rules")
     return {
         "route": str(selection.get("route") or ""),
         "used_fallback": bool(selection.get("used_fallback")),
         "timeout_s": selection.get("timeout_s"),
+        "cached": bool(selection.get("cached")),
+        "fallback_reason": str(selection.get("fallback_reason") or ""),
+        "model_count": int(selection.get("model_count") or 0),
+        "overlap_with_rules": None if overlap is None else float(overlap),
     }
 
 

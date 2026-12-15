@@ -30,6 +30,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from brained_search import config as bs_config  # noqa: E402
+from brained_search import llm2 as bs_llm2  # noqa: E402
 from brained_search import orchestrator as bs_orch  # noqa: E402
 from brained_search import scrape as bs_scrape  # noqa: E402
 from brained_search.models import (  # noqa: E402
@@ -53,6 +54,16 @@ def _request(deadline_s: float = None, grouped: bool = True) -> SearchRequest:
         profile="fast_search",
         options=SearchOptions(deadline_s=deadline_s),
     )
+
+
+def _isolated_request() -> SearchRequest:
+    """Requête ``fast`` sans fournisseur payant : seuls les hits du faux
+    fournisseur comptent, donc le classement par règles est déterministe."""
+    request = _request()
+    request.options.paid_web = False
+    request.options.langsearch_enabled = False
+    request.options.anysearch_enabled = False
+    return request
 
 
 def _profile_request(profile: str, deadline_s: float = None) -> SearchRequest:
@@ -86,16 +97,28 @@ class StageCapsTests(unittest.TestCase):
         caps = fast["stage_caps"]
         self.assertEqual(set(caps), {"search", "select", "scrape"})
         # plafonds et non réservations : c'est ``search + select`` qui doit
-        # laisser du temps de lecture (4.md §4.46) ; depuis §4.48 la
-        # présélection prend 5 s au scraping, la lecture garde 2,5 s au pire et
-        # tout le reste de l'échéance quand la recherche rend vite
+        # laisser du temps de lecture (4.md §4.46) ; la présélection prend 6 s,
+        # la lecture garde 12,5 s au pire et tout le reste de l'échéance quand
+        # la recherche rend vite
         self.assertLessEqual(
             caps["search"] + caps["select"],
             fast["deadline_s"] - 2.5,
-            "la lecture garde au moins 2,5 s sur une deadline de 29 s",
+            "la lecture garde au moins 2,5 s sur une deadline de 27 s",
+        )
+        # la lecture reçoit le **reste** de l'échéance : le quota de scraping
+        # n'est pas une réserve à part, c'est 27 − 8,5 − 6
+        self.assertAlmostEqual(
+            caps["scrape"],
+            fast["deadline_s"] - caps["search"] - caps["select"],
+        )
+        # le pari spéculatif (40 % du quota de lecture) doit avoir rendu la main
+        # avant la fin du plafond de présélection : c'est ce qui permet de
+        # réutiliser ses pages quand les règles classent à la place du modèle
+        self.assertLessEqual(
+            caps["scrape"] * bs_orch.SPECULATIVE_SHARE, caps["select"]
         )
         # la deadline reste sous la coupure des clients (30 s), avec 1 s de marge
-        self.assertEqual(fast["deadline_s"], 29.0)
+        self.assertEqual(fast["deadline_s"], 27.0)
         self.assertLessEqual(fast["deadline_s"], 29.0)
 
     def test_balanced_and_deep_reserve_the_synthesis_time(self):
@@ -159,11 +182,11 @@ class StageCapsTests(unittest.TestCase):
             _request(), bs_config.PROFILES["fast"], bs_config.BrainedSearchConfig()
         )
         self.assertEqual(
-            settings.stage_caps, {"search": 9.5, "select": 17.0, "scrape": 7.0}
+            settings.stage_caps, {"search": 8.5, "select": 6.0, "scrape": 12.5}
         )
 
     def test_a_stage_cap_is_one_envelope_not_a_cap_per_call(self):
-        """Deux ensembles de mots-clés partagent les 9,5 s de la recherche.
+        """Deux ensembles de mots-clés partagent les 8,5 s de la recherche.
 
         Sans cela, chaque appel de la même étape recevait le plafond entier et
         l'étape durait un multiple de son quota — la présélection héritait
@@ -175,12 +198,12 @@ class StageCapsTests(unittest.TestCase):
         with mock.patch.object(bs_orch.time, "monotonic") as now:
             now.side_effect = [100.0, 100.0, 106.0, 108.0]
             clock = bs_orch.UnifiedSearchOrchestrator._stage_clock(
-                settings, "search", lambda: 29.0
+                settings, "search", lambda: 27.0
             )
             first, second, third = clock(), clock(), clock()
-        self.assertAlmostEqual(first, 9.5)
-        self.assertAlmostEqual(second, 3.5)
-        self.assertAlmostEqual(third, 1.5)
+        self.assertAlmostEqual(first, 8.5)
+        self.assertAlmostEqual(second, 2.5)
+        self.assertAlmostEqual(third, 0.5)
 
     def test_the_wave_stops_waiting_once_it_has_enough(self):
         """Un fournisseur rapide suffit : la vague ne suit pas le plus lent.
@@ -195,7 +218,7 @@ class StageCapsTests(unittest.TestCase):
             tasks = {asyncio.create_task(fast), asyncio.create_task(slow)}
             started = time.monotonic()
             done, pending = await bs_orch.UnifiedSearchOrchestrator._wait_enough(
-                tasks, 9.5, 16
+                tasks, 8.5, 16
             )
             elapsed = time.monotonic() - started
             for task in pending:
@@ -213,7 +236,7 @@ class StageCapsTests(unittest.TestCase):
             small = asyncio.sleep(0, result=[{"u": 1}] * 4)
             slow = asyncio.sleep(0.2, result=[{"u": 2}] * 20)
             tasks = {asyncio.create_task(small), asyncio.create_task(slow)}
-            return await bs_orch.UnifiedSearchOrchestrator._wait_enough(tasks, 9.5, 16)
+            return await bs_orch.UnifiedSearchOrchestrator._wait_enough(tasks, 8.5, 16)
 
         done, pending = asyncio.run(_run())
         self.assertEqual(len(done), 2)
@@ -224,7 +247,7 @@ class StageCapsTests(unittest.TestCase):
             _request(), bs_config.PROFILES["fast"], bs_config.BrainedSearchConfig()
         )
         budget = bs_orch.UnifiedSearchOrchestrator._stage_budget
-        self.assertEqual(budget(settings, "search", lambda: 29.0), 9.5)
+        self.assertEqual(budget(settings, "search", lambda: 27.0), 8.5)
         # moins de temps restant que le plafond : le restant gagne
         self.assertEqual(budget(settings, "search", lambda: 2.0), 2.0)
         # étape sans plafond : tout le temps restant (comportement historique)
@@ -387,6 +410,17 @@ class ScrapeWaveBudgetTests(unittest.IsolatedAsyncioTestCase):
 
         return _Provider()
 
+    def _isolated_config(self, urls) -> bs_config.BrainedSearchConfig:
+        """Configuration sans autre fournisseur que le faux.
+
+        ``parallel`` est activé par défaut (``PARALLEL_ENABLED``) et joindrait
+        un vrai service : ses hits rendraient le classement par règles — donc
+        l'ordre du pari — imprévisible.
+        """
+        config = self._config(self._provider(urls))
+        config.parallel_enabled = False
+        return config
+
     async def test_speculative_wave_cannot_eat_the_main_wave(self):
         urls = [f"https://site{i}.example/page" for i in range(1, 10)]
         waves: list[tuple[list[str], float]] = []
@@ -437,6 +471,163 @@ class ScrapeWaveBudgetTests(unittest.IsolatedAsyncioTestCase):
             main_budget,
             2.0,
             f"la vague principale garde un vrai budget ({main_budget} s)",
+        )
+
+    async def test_rules_fallback_reuses_the_speculative_pages(self):
+        """Repli par règles : les pages du pari **sont** les premières lues.
+
+        Le pari lit la tête du classement par règles pendant la présélection
+        (``SPECULATIVE_URLS``). Quand sel_LLM est coupé, les règles classent à
+        sa place et rendent ces mêmes pages en tête : elles doivent être
+        rendues telles quelles, ni annulées ni relues (4.md §4.29).
+        """
+        urls = [f"https://site{i}.example/page" for i in range(1, 10)]
+        waves: list[list[str]] = []
+
+        def llm2(prompt: str) -> str:
+            # plus lent que le plafond de présélection : repli par règles
+            time.sleep(2.0)
+            return '{"selected": []}'
+
+        async def fake_scrape(targets, budget_s=None, **kwargs):
+            waves.append(list(targets))
+            return (
+                [
+                    {"text": f"mot {u} " * 30, "url": u, "title": "t", "date": None}
+                    for u in targets
+                ],
+                [],
+            )
+
+        config = self._isolated_config(urls)
+        config.llm2 = llm2
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
+        request = _isolated_request()
+        with mock.patch.object(bs_orch, "scrape_urls", fake_scrape), mock.patch.dict(
+            bs_config.PROFILES["fast"]["stage_caps"], {"select": 0.2}
+        ):
+            result = await orchestrator.research_raw(request)
+
+        self.assertEqual(len(waves), 2, waves)
+        speculative, rest = waves
+        self.assertEqual(
+            speculative,
+            urls[: bs_orch.SPECULATIVE_URLS],
+            "le pari lit la tête du classement par règles",
+        )
+        self.assertEqual(
+            rest,
+            [u for u in urls[:8] if u not in speculative],
+            "les pages lues pendant la présélection ne sont pas relues",
+        )
+        read = {p.url for p in result.passages}
+        self.assertEqual(read, set(urls[:8]))
+
+    async def test_a_fallback_slower_than_the_wave_still_reuses_it(self):
+        """Le cas courant : la présélection dure plus que le budget du pari.
+
+        sel_LLM est coupé à son plafond, donc bien après la fin du pari : la
+        tâche est alors terminée et ses pages sont rendues telles quelles. Une
+        annulation à cet instant relirait les quatre pages du pari — c'est le
+        défaut que ce test tient.
+        """
+        urls = [f"https://site{i}.example/page" for i in range(1, 10)]
+        waves: list[list[str]] = []
+
+        def llm2(prompt: str) -> str:
+            time.sleep(2.0)  # plus lent que le plafond de présélection (1 s)
+            return '{"selected": []}'
+
+        async def fake_scrape(targets, budget_s=None, **kwargs):
+            waves.append(list(targets))
+            return (
+                [
+                    {"text": f"mot {u} " * 30, "url": u, "title": "t", "date": None}
+                    for u in targets
+                ],
+                [],
+            )
+
+        config = self._isolated_config(urls)
+        config.llm2 = llm2
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
+        # plafonds resserrés pour que le test reste court : le pari reçoit
+        # ``max(SPECULATIVE_MIN_BUDGET_S, 40 % de 2,5 s)`` = 1,5 s et la
+        # présélection est coupée à 2 s, donc après lui
+        caps = {"select": 2.0, "scrape": 2.5}
+        with mock.patch.object(bs_orch, "scrape_urls", fake_scrape), mock.patch.dict(
+            bs_config.PROFILES["fast"]["stage_caps"], caps
+        ):
+            await orchestrator.research_raw(_isolated_request())
+
+        self.assertEqual(len(waves), 2, waves)
+        self.assertEqual(waves[0], urls[: bs_orch.SPECULATIVE_URLS])
+        self.assertEqual(
+            waves[1],
+            [u for u in urls[:8] if u not in waves[0]],
+            "le pari terminé n'est pas annulé : ses pages ne sont pas relues",
+        )
+
+    async def test_model_selection_fetches_only_the_pages_not_already_read(self):
+        """Le modèle choisit hors du pari : seule la page manquante est lue.
+
+        Le pari a lancé les 4 premières pages du classement par règles ; le
+        modèle en retient 3 et 5 autres. Ces 5-là sont lues, les 3 pages du
+        pari sont réutilisées, et la page du pari qu'il n'a pas retenue n'est
+        pas rendue (le pari ne peut pas changer la sélection).
+        """
+        urls = [f"https://site{i}.example/page" for i in range(1, 10)]
+        waves: list[list[str]] = []
+        # le modèle retient 3 pages du pari (urls[0..2]) et 5 autres, jamais
+        # urls[3] : l'ordre de sa liste est celui des pages à lire
+        chosen = [
+            urls[0],
+            urls[1],
+            urls[4],
+            urls[5],
+            urls[6],
+            urls[7],
+            urls[8],
+            urls[2],
+        ]
+
+        async def fake_select(*args, **kwargs):
+            return bs_llm2.URLSelection(
+                selected=[{"url": u, "reason": "modèle", "score": 9} for u in chosen],
+                rejected=[],
+                used_fallback=False,
+            )
+
+        async def fake_scrape(targets, budget_s=None, **kwargs):
+            waves.append(list(targets))
+            return (
+                [
+                    {"text": f"mot {u} " * 30, "url": u, "title": "t", "date": None}
+                    for u in targets
+                ],
+                [],
+            )
+
+        config = self._isolated_config(urls)
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
+        with mock.patch.object(bs_orch, "select_urls", fake_select), mock.patch.object(
+            bs_orch, "scrape_urls", fake_scrape
+        ):
+            result = await orchestrator.research_raw(_isolated_request())
+
+        speculative = urls[: bs_orch.SPECULATIVE_URLS]
+        self.assertEqual(waves[0], speculative, "le pari lit la tête des règles")
+        self.assertEqual(
+            waves[1],
+            [u for u in chosen if u not in speculative],
+            "seules les pages absentes du pari sont lues",
+        )
+        read = {p.url for p in result.passages}
+        self.assertEqual(read, set(chosen))
+        self.assertNotIn(
+            urls[3],
+            read,
+            "une page du pari non retenue par le modèle n'est pas rendue",
         )
 
     async def test_raw_path_gives_the_read_the_time_no_synthesis_will_take(self):
@@ -631,7 +822,9 @@ class PartialSearchHitsTests(unittest.IsolatedAsyncioTestCase):
 
         provider = _ProviderThatAnswersThenHangs()
         orchestrator = bs_orch.UnifiedSearchOrchestrator(self._config(provider))
-        request = _request()
+        # fournisseurs payants coupés : un second fournisseur en vol ajoutait un
+        # ``PartialError`` sans hit conservé, et le test lisait la mauvaise ligne
+        request = _isolated_request()
         request.options.deadline_s = 15.0
         with mock.patch.object(bs_orch, "scrape_urls", fake_scrape), mock.patch.dict(
             bs_config.PROFILES["fast"]["stage_caps"], {"search": 0.3}

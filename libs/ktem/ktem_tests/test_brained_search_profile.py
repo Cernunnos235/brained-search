@@ -53,7 +53,7 @@ def test_fast_search_presets_match_the_tool():
     assert updates[MAX_URLS]["value"] == fast["max_urls"] == 8
     assert updates[MAX_PASSAGES]["value"] == fast["max_passages"] == 26
     assert updates[MAX_TOKENS]["value"] == fast["max_tokens"] == 42_000
-    assert updates[DEADLINE]["value"] == fast["deadline_s"] == 29.0
+    assert updates[DEADLINE]["value"] == fast["deadline_s"] == 27.0
     assert updates[RESULTS]["value"] == fast["results_per_query"] == 24
     assert updates[RAG_TOP_K]["value"] == fast["rag_top_k"] == 15
     assert updates[PER_URL]["value"] == fast["max_passages_per_url"] == 4

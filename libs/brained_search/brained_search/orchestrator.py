@@ -218,10 +218,13 @@ RESERVE_MIN_BUDGET_S = 1.0
 
 # URL aspirées **avant** que la présélection sel_LLM ne réponde : le classement par
 # règles est disponible immédiatement, donc son scraping peut courir pendant
-# l'appel sel_LLM au lieu de l'attendre (4.md §4.29). Trois suffisent à couvrir
-# l'attente d'un petit modèle ; les passages ne sont gardés que si la sélection
+# l'appel sel_LLM au lieu de l'attendre (4.md §4.29). Quatre pages : c'est la
+# moitié des huit pages lues par ``fast``, donc de quoi couvrir l'attente d'un
+# appel court sans immobiliser la vague principale. Le repli par règles rend
+# **ces** pages-là en tête (même classement, même ordre), elles sont donc
+# réutilisées telles quelles ; les passages ne sont gardés que si la sélection
 # finale retient leur URL, donc le pari ne peut pas dégrader la sélection.
-SPECULATIVE_URLS = 3
+SPECULATIVE_URLS = 4
 
 #: Part du quota de l'étape que le scraping spéculatif peut consommer, et
 #: plancher de son budget. Le pari court **pendant** sel_LLM : quand la
@@ -603,7 +606,7 @@ class UnifiedSearchOrchestrator:
         configuration — c'est ce que reçoit un appel MCP, qui n'a pas de
         formulaire. Des valeurs par défaut vides reproduisent le comportement
         sans preset : aucun prompt ajouté, aucun raisonnement demandé, aucun
-        plafond de tokens.
+        plafond de tokens, aucune température imposée.
         """
         opts = request.options
         config = self.config
@@ -619,6 +622,13 @@ class UnifiedSearchOrchestrator:
             ),
             max_output_tokens=_int(
                 opts.llm2_max_output_tokens, config.llm2_max_output_tokens
+            ),
+            # contrairement aux autres, 0.0 est une valeur : seul ``None``
+            # retombe sur la configuration
+            temperature=(
+                config.llm2_temperature
+                if opts.llm2_temperature is None
+                else opts.llm2_temperature
             ),
         )
 
@@ -3533,6 +3543,9 @@ class UnifiedSearchOrchestrator:
                 # retirés, les consignes et le schéma JSON restent entiers)
                 system_prompt=sel.system_prompt,
                 max_input_tokens=sel.max_input_tokens,
+                # température du preset pour **cet** appel : le plan de
+                # recherche et les variantes de requêtes ne la reçoivent pas
+                temperature=sel.temperature,
             )
         except BaseException:
             # une présélection qui échoue ne doit pas laisser le scraping
@@ -3551,6 +3564,13 @@ class UnifiedSearchOrchestrator:
             "route": _selection_route(ask_llm2, selection.used_fallback),
             "used_fallback": bool(selection.used_fallback),
             "timeout_s": round(select_timeout_s, 2),
+            # mesures du modèle, à côté de la route : sans elles, un repli ne
+            # dit pas *pourquoi* (délai, 429, réponse vide) ni ce que le modèle
+            # apportait vraiment (numéros rendus, recouvrement avec les règles)
+            "cached": bool(selection.cached),
+            "fallback_reason": selection.fallback_reason,
+            "model_count": int(selection.model_count),
+            "overlap_with_rules": selection.overlap_with_rules,
         }
         # note, type de page et date rendus par sel_LLM : transmis à sum_LLM avec le
         # passage correspondant
@@ -3608,7 +3628,11 @@ class UnifiedSearchOrchestrator:
         if speculative_task is not None:
             # l'attente est bornée par ce qui restait au pari : une présélection
             # lente (repli par règles) ne peut plus faire expirer la vague
-            # principale. Pari perdu = ses URL repassent en vague principale.
+            # principale. Le pari s'arrête lui-même à son budget
+            # (``scrape_urls``), donc à cette échéance sa tâche est terminée et
+            # ses pages sont gardées — c'est le cas courant : le repli par
+            # règles rend les mêmes pages en tête. Seul un pari encore en vol
+            # est annulé, et ses URL repassent alors en vague principale.
             wait_left = max(
                 0.0, speculative_budget - (time.monotonic() - speculative_started)
             )

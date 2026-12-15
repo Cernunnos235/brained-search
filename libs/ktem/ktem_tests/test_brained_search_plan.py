@@ -352,6 +352,18 @@ def test_preset_reaches_the_request_and_the_model_settings(page):
     assert sel.generation_kwargs() == {"reasoning_effort": "high", "max_tokens": 4_000}
 
 
+def test_the_preset_temperature_reaches_the_request(page):
+    """Le preset ``lfm-3-1.7b`` demande 0 : la requête le porte tel quel.
+
+    ``0.0`` est une valeur, pas « non renseigné » : la présélection ne l'envoie
+    que si le preset la demande (``None`` sinon).
+    """
+    orchestrator = FakeOrchestrator(FakeLLM2())
+    run(page, orchestrator, llm2_preset="lfm-3-1.7b")
+
+    assert orchestrator.requests[0].options.llm2_temperature == 0.0
+
+
 def test_unknown_preset_falls_back_to_the_first_one(page):
     """Un nom de preset inconnu (fichier édité entre-temps) ne casse rien."""
     orchestrator = FakeOrchestrator(FakeLLM2())

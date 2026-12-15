@@ -228,7 +228,7 @@ def parse_plan(raw: str, *, max_queries: int = MAX_QUERIES) -> Optional[Research
     """Plan depuis la sortie JSON de sel_LLM, ou ``None`` si inexploitable.
 
     Tolère les fences Markdown et le texte autour du JSON (comme
-    ``llm2.parse_llm2_json``), les synonymes de clés et les deux formes de
+    ``llm2.parse_selection_numbers``), les synonymes de clés et les deux formes de
     requêtes (liste de termes ou chaîne à virgules). Une réponse sans requête
     exploitable est rejetée : un plan vide ne vaut pas mieux que la saisie
     manuelle.

@@ -119,6 +119,16 @@ def _env_float(name: str, default: float) -> float:
         return float(default)
 
 
+def _env_optional_float(name: str) -> Optional[float]:
+    """Flottant, ou ``None`` quand la variable est absente : un réglage
+    facultatif (température de présélection) ne prend pas de valeur inventée."""
+    try:
+        value = _env_str(name)
+        return float(value) if value else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _env_bool(name: str, default: bool) -> bool:
     value = _env_str(name)
     if not value:
@@ -166,7 +176,7 @@ DEFAULT_LLM_ATTEMPT_TIMEOUT_S = 45.0
 # l'interface et du chat comme le fait chaque outil.
 #
 # ``max_passages_per_url`` vaut 4 / 6 / 7 selon le profil (fast, balanced,
-# extended) ; délais globaux : 29, 87 et 159 s (le budget client du MCP pour
+# extended) ; délais globaux : 27, 87 et 159 s (le budget client du MCP pour
 # ``fast_search``, un budget plus large pour les deux outils qui synthétisent :
 # 75 et 135 s, relevés de 12 et 24 s pour laisser à sum_LLM le temps d'une
 # synthèse lente sans que le client coupe).
@@ -176,41 +186,32 @@ DEFAULT_LLM_ATTEMPT_TIMEOUT_S = 45.0
 # consommait toute la deadline : une instance SearXNG lente et deux reprises
 # mangeaient ainsi la deadline de ``fast_search``, la présélection puis le
 # scraping ne recevaient plus rien et la recherche rendait **zéro** passage,
-# à l'échéance, justement quand le client coupait. Les trois étapes de ``fast``
-# (recherche Web 9,5 s, présélection sel_LLM 17 s, scraping 7 s) tiennent en
-# 33,5 s, au-delà des 29 s de la deadline, laissant 1 s de celle-ci à la fusion
-# et au reranking : la réponse part avant les 30 s que coupent la plupart des
-# chatbots, avec une seconde de marge pour la sérialisation et le transport.
-# Ces plafonds sont des **plafonds**,
-# pas des réservations : chaque étape prend ``min(plafond, temps restant)`` et
-# l'échéance arbitre, d'où une somme (33,5 s) supérieure à la deadline. Mesuré
-# dans l'application : la recherche rend en ~4 s, la présélection prend 8 à 17 s,
-# la lecture 13 s — la somme réelle tient dans les 29 s.
+# à l'échéance, justement quand le client coupait. Les trois plafonds de
+# ``fast`` — recherche Web 8,5 s, présélection 6 s, lecture 12,5 s — font
+# exactement les 27 s de la deadline : la lecture reçoit le reste, elle n'a pas
+# de plafond à elle. Ce sont des **plafonds**, pas des réservations : chaque
+# étape prend ``min(plafond, temps restant)`` et rend son temps aux suivantes,
+# d'où une réponse bien avant les 30 s que coupent la plupart des chatbots,
+# avec une seconde de marge pour la sérialisation et le transport. Mesuré dans
+# l'application : la recherche rend en ~4 s (8,5 s quand une source est lente :
+# c'est son délai client, la reprise est coupée par le plafond), la
+# présélection est un seul appel court borné à 6 s, la lecture prend le reste.
 #
-# La répartition a été refaite deux fois, sur mesure, et la seconde fois pour
-# une raison de fond (4.md §4.45 et §4.46) : la présélection est la **seule**
-# étape dont le résultat est un choix — les autres peuvent être coupées sans que
-# la recherche change de nature, pas elle. Le plafond de recherche vaut pour
-# l'étape entière (un seul budget partagé par les ensembles de mots-clés, voir
-# ``orchestrator._stage_clock``) : appliqué par ensemble, il laissait la
-# recherche durer trois fois son quota et ne laissait que 2,5 s à la
-# présélection sur une échéance de 87 s. La lecture, elle, n'est plafonnée que
-# pour les profils qui synthétisent (``scrape_left``), et pour ``fast`` elle
-# prend le reste de la deadline : son quota ne borne que la vague spéculative,
-# lancée pendant la présélection. D'où 17 s de présélection : le seul sel_LLM
-# gratuit qui rend un JSON fiable, ``meta/muse-ember-1.1:free`` en
-# ``reasoning_effort=medium`` et 4 000 jetons, rend 8 URL sur 8 en 4,6 à 11 s
-# selon la charge du fournisseur (mesuré sur le prompt réel, 12 et 24
-# candidats : le nombre de candidats ne change pas le délai, le raisonnement
-# oui), et **17 s** est la valeur qui a cessé de le couper (4.md §4.48) : à 12 s
-# le plafond était atteint à la seconde près sur deux ``fast_search`` d'affilée
-# (``select`` 12,01 s puis 12,0 s, ``used_fallback: true``), donc le modèle
-# n'avait jamais le temps de rendre son JSON et les règles classaient à sa
-# place. Les 5 s viennent du plafond de scraping, ramené de 12 à 7 s : pour
-# ``fast`` il ne borne que la vague spéculative, et la lecture prend le reste de
-# l'échéance — c'est la présélection, seul étage dont le résultat est un choix,
-# qui doit être servie. La recherche garde 9,5 s, où tient son délai client de
-# 8,5 s plus 0,7 s de backoff.
+# La répartition vient d'une raison de fond (4.md §4.45 et §4.46) : la
+# présélection est la **seule** étape dont le résultat est un choix — les
+# autres peuvent être coupées sans que la recherche change de nature, pas elle.
+# Le plafond de recherche vaut pour l'étape entière (un seul budget partagé
+# par les ensembles de mots-clés, voir ``orchestrator._stage_clock``) : appliqué
+# par ensemble, il laissait la recherche durer trois fois son quota et ne
+# laissait que 2,5 s à la présélection sur une échéance de 87 s. La lecture,
+# elle, n'est plafonnée que pour les profils qui synthétisent
+# (``scrape_left``) : pour ``fast`` elle prend le reste de la deadline, et ses
+# 12,5 s ne bornent que la vague spéculative lancée pendant la présélection
+# (40 % du quota, soit 5 s) et la vague des plugins ``scraper``. Ces 5 s
+# tiennent sous les 6 s de présélection : quand sel_LLM est coupé et que les
+# règles classent à sa place, le pari a déjà rendu ses pages — ce sont les
+# premières de la sélection, réutilisées telles quelles
+# (``orchestrator._scrape_web_hits``).
 #
 # ``stage_share`` fait le même travail en **parts de la deadline**
 # (``balanced`` et ``extended``), pour une raison mesurée : sans plafond,
@@ -221,32 +222,29 @@ DEFAULT_LLM_ATTEMPT_TIMEOUT_S = 45.0
 # soit la deadline demandée par l'appelant : 16 % recherche + 12 % présélection
 # + 30 % scraping laissent **42 %** à la fusion et à la synthèse (31,5 s à 75 s,
 # 37 s à 87 s, 67 s à 159 s), pour une synthèse mesurée entre 10 et 31 s selon le
-# modèle. La présélection est passée de 10 à 12 % après mesure (4.md §4.45) :
-# muse-ember, le seul sel_LLM gratuit qui rend un JSON fiable, met **4,6 à 7,9 s**
-# sur le prompt réel, et 7,5 s (10 % de 75 s) tombaient dans le bas de cette
-# fourchette — le repli par règles reprenait alors la main une fois sur deux.
+# modèle. La présélection est passée de 10 à 12 % après mesure (4.md §4.45).
 PROFILES: dict[str, dict] = {
     "fast": {
         "results_per_query": 24,
         "max_urls": 8,
         # deux pages de secours au lieu de quatre (4.md §4.47) : la présélection
-        # demande ``max_urls + reserve_urls`` URL au modèle, et c'est la
-        # **génération** de ce JSON qui coûte le plus cher de la recherche. Une
-        # réserve de 2 couvre un refus isolé ; au-delà, `fast` préfère rendre
-        # huit pages plus tôt que remplacer la troisième — les profils
-        # `balanced` (4) et `extended` (6) gardent la leur.
+        # demande ``max_urls + reserve_urls`` URL, et les classer coûte le plus
+        # cher de la recherche. Une réserve de 2 couvre un refus isolé ;
+        # au-delà, `fast` préfère rendre huit pages plus tôt que remplacer la
+        # troisième — les profils `balanced` (4) et `extended` (6) gardent la
+        # leur.
         "reserve_urls": 2,
         "rag_top_k": 15,
         "max_passages": 26,
         "max_tokens": 42_000,
-        "deadline_s": 29.0,
+        "deadline_s": 27.0,
         "max_passages_per_url": 4,
         "use_llm2": True,
         "query_variants": 0,
         "second_pass": False,
         "synthesize": False,
         "max_keyword_sets": 3,
-        "stage_caps": {"search": 9.5, "select": 17.0, "scrape": 7.0},
+        "stage_caps": {"search": 8.5, "select": 6.0, "scrape": 12.5},
         "locks": {"query_variants": 0, "second_pass": False},
     },
     "balanced": {
@@ -615,8 +613,9 @@ class BrainedSearchConfig:
     # encore (4 s) : SearXNG rend la main avec les résultats déjà obtenus par
     # ses moteurs, donc ce délai client ne coupe pas la collecte, il coupe une
     # instance bloquée. À 8,5 s, une tentative tient dans la part de recherche
-    # des trois profils (10,5 s pour `fast`, 12 s pour `balanced`) ; la reprise
-    # n'a plus que le mou restant, elle n'est donc plus rejouée en entier.
+    # des trois profils (8,5 s pour `fast`, soit tout juste son délai client,
+    # 12 s pour `balanced`) ; la reprise n'a plus que le mou restant, elle n'est
+    # donc plus rejouée en entier.
     searxng_timeout_s: float = field(
         default_factory=lambda: _env_float("SEARXNG_TIMEOUT_S", 8.5)
     )
@@ -1171,9 +1170,14 @@ class BrainedSearchConfig:
     # Réglages d'appel de sel_LLM, choisis dans l'onglet par un **preset**
     # (``saves/sel_LLM/presets.json``) : instructions ajoutées devant le prompt
     # de présélection, niveau de raisonnement demandé au fournisseur, plafond
-    # de tokens d'entrée (prompt ramené à cette taille) et de sortie. Un
-    # serveur MCP n'a pas de formulaire : ces valeurs sont ses défauts, vides
-    # et sans plafond par défaut — le comportement d'avant les presets.
+    # de tokens d'entrée (prompt ramené à cette taille) et de sortie. Les
+    # surfaces sans formulaire prennent le preset **par défaut** de ce fichier :
+    # le pont ktem l'injecte (``brained_search_bridge.sel_llm_preset_settings``),
+    # donc GUI, MCP hébergé et agents du chat partagent un seul réglage. Restent
+    # les variables d'environnement, pour le seul serveur **autonome**
+    # (``python -m brained_search.mcp_server``), qui ne lit pas un fichier de
+    # ktem : vides et sans plafond par défaut, soit le comportement d'avant les
+    # presets.
     llm2_system_prompt: str = field(
         default_factory=lambda: _env_str("LLM2_SYSTEM_PROMPT", "")
     )
@@ -1183,6 +1187,15 @@ class BrainedSearchConfig:
     )
     llm2_max_output_tokens: int = field(
         default_factory=lambda: _env_int("LLM2_MAX_OUTPUT_TOKENS", 0)
+    )
+    # Température de l'appel de **présélection** seulement (le plan de recherche
+    # et les variantes de requêtes ne la reçoivent pas, voir
+    # ``llm2.SelLLMSettings``) : ``None`` n'envoie rien, ``0.0`` demande une
+    # réponse déterministe. Le preset du fichier la porte
+    # (``sel_llm_preset_settings``) ; la variable d'environnement ne sert qu'au
+    # serveur MCP autonome.
+    llm2_temperature: Optional[float] = field(
+        default_factory=lambda: _env_optional_float("LLM2_TEMPERATURE")
     )
     # plafond d'une tentative d'une cascade sum_LLM/sel_LLM, et pas d'allongement de
     # l'enveloppe par repli (voir ``cascade.LLMCascade`` et

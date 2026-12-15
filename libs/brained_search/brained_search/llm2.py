@@ -1,17 +1,21 @@
 """sel_LLM : petit modèle économique qui présélectionne les URL à scraper.
 
-Entrée : métadonnées de recherche uniquement (titre, extrait, URL, date,
-moteur) + le brief. Sortie : JSON contraint. Si sel_LLM est indisponible,
-qu'il rend un JSON invalide ou dépasse son délai, un **repli par règles**
-s'applique automatiquement (score BM25 titre+extrait contre le brief,
-fraîcheur, diversité de domaine, domaines inclus/exclus) — ce repli sert
-aussi de référence de comparaison.
+Entrée : le brief et une liste **numérotée** de candidats (une ligne par page :
+``[7] conseilutil.fr/machin | Titre | extrait``). Sortie : des **numéros**
+seulement (« 3, 7, 1 »), ce qui ne demande ni JSON ni schéma de réponse et
+reste compatible avec n'importe quel modèle. Un pré-filtre par règles (doublons
+d'URL, vidéos, spam, domaines exclus, quota par domaine) passe **avant** le
+modèle : un numéro rendu désigne toujours une page réelle.
 
-Détail important : les URL rendues par sel_LLM sont des *copies* de celles du
-moteur, souvent légèrement différentes (slash final, http/https, casse).
-Elles sont donc normalisées puis rattachées aux résultats réels ; celles qui
-ne correspondent à rien sont écartées, et la sélection est complétée par le
-repli par règles quand il en reste moins que demandé.
+Si sel_LLM est indisponible, sature (429), dépasse son délai ou rend une
+réponse sans numéro exploitable, le **repli par règles** s'applique
+automatiquement (score BM25 titre+extrait contre le brief, fraîcheur,
+diversité de domaine, domaines inclus/exclus) — ce repli sert aussi de
+référence de comparaison, et complète une sélection partielle.
+
+Un seul appel modèle est tenté par présélection (``max_attempts=1``) : la
+présélection n'est pas le lieu où l'on paie un repli de modèle, elle est
+bornée par le budget de l'étape et laisse les règles finir le travail.
 """
 
 from __future__ import annotations
@@ -20,16 +24,19 @@ import asyncio
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass
 from datetime import date
 from typing import Awaitable, Callable, Optional, cast
 from urllib.parse import urlsplit
 
+from .cache import TTLCache
 from .cascade import LLM_POOL, LLMCascade, is_async_callable
 from .categories import has_cjk
 from .config import DEFAULT_LLM_ATTEMPT_TIMEOUT_S, LLMCallable
 from .fusion import bm25_scores, freshness_bonus
 from .providers.base import SearchHit, normalize_url
+from .providers.blocklist import DomainBlocklist
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +56,9 @@ async def call_llm(
     prompt: str,
     timeout_s: float = DEFAULT_LLM_ATTEMPT_TIMEOUT_S,
     attempt_timeout_s: Optional[float] = None,
+    *,
+    max_attempts: Optional[int] = None,
+    **overrides,
 ) -> Optional[str]:
     """Appelle un callable LLM avec un timeout effectif.
 
@@ -57,6 +67,18 @@ async def call_llm(
     (:class:`~brained_search.cascade.LLMCascade`) — laissé à ``None``, la
     cascade applique son propre plafond. Le plan de recherche passe l'enveloppe
     entière pour que chaque modèle puisse rédiger un plan complet.
+
+    ``max_attempts`` borne le nombre de **modèles** essayés pour cet appel : la
+    présélection passe ``1`` (un 429, un délai ou une réponse vide ne déclenche
+    pas un second modèle, les règles finissent la sélection).
+
+    ``overrides`` sont des réglages de génération valables pour **cet appel
+    seulement** (``max_tokens``…), fusionnés par la cascade par-dessus ceux de
+    son preset : la présélection retire le plafond de sortie
+    (``max_tokens=None``, clé écartée par le client) sans changer les autres
+    appels du même modèle (plan de recherche, variantes de requêtes), qui
+    gardent le ``max_tokens`` du preset. Un callable simple (« prompt -> str »)
+    ne porte pas de réglages : les overrides y restent sans effet.
 
     Si le callable est une coroutine (asynchrone natif, ex. endpoint HTTP), il
     est awaité directement (annulable) ; sinon il tourne dans le pool dédié
@@ -68,7 +90,13 @@ async def call_llm(
         return None
     if isinstance(llm, LLMCascade):
         return await asyncio.wait_for(
-            llm(prompt, attempt_timeout_s=attempt_timeout_s), timeout=timeout_s
+            llm(
+                prompt,
+                attempt_timeout_s=attempt_timeout_s,
+                max_attempts=max_attempts,
+                **overrides,
+            ),
+            timeout=timeout_s,
         )
     if is_async_callable(llm):
         async_llm = cast(Callable[[str], Awaitable[str]], llm)
@@ -100,6 +128,42 @@ DEFAULT_LLM2_SIZE = "little"
 #: approximation que ``fusion.estimate_tokens``, côté budget de synthèse).
 CHARS_PER_TOKEN = 4
 
+#: Plafond de tokens de **la seule** réponse de présélection. ``None`` = aucun
+#: plafond (décision du propriétaire) : la réponse attendue est une liste de
+#: numéros, mais un plafond serré coupait les modèles à raisonnement avant le
+#: premier chiffre. ``None`` remplace donc le ``max_tokens`` du preset pour cet
+#: appel, et les clients retirent la clé au lieu de l'envoyer : les autres
+#: appels du même modèle (plan de recherche, variantes) gardent le leur.
+SELECT_MAX_TOKENS: Optional[int] = None
+
+#: Longueurs d'une ligne de candidat, en caractères : titre et extrait.
+SELECT_LINE_TITLE_CHARS = 80
+SELECT_LINE_SNIPPET_CHARS = 120
+
+#: Nombre de lignes de candidats envoyées au modèle, encadré : le classement
+#: par règles en propose toujours entre 16 et 20 (``k`` fois le facteur de
+#: taille, borné). Moins de 16 : le modèle ne voit pas la réserve ; plus de 20 :
+#: un petit modèle se perd et le prompt coûte plus qu'il ne rapporte.
+SELECT_MIN_CANDIDATES = 16
+SELECT_MAX_CANDIDATES = 20
+
+#: Pages gardées **par domaine** par le pré-filtre, avant tout appel au modèle.
+SELECT_CANDIDATES_PER_DOMAIN = 4
+
+#: Durée de vie et taille du cache des décisions de sel_LLM (voir
+#: :func:`_selection_cache`).
+SELECTION_CACHE_TTL_S = 15 * 60
+SELECTION_CACHE_SIZE = 512
+
+#: Valeur de ``reasoning`` qui demande explicitement **aucun** raisonnement :
+#: elle part en ``{"reasoning": {"enabled": false}}`` (syntaxe OpenRouter, pour
+#: les modèles dont le raisonnement est optionnel).
+DISABLED_REASONING = "disabled"
+
+#: Valeurs qui n'envoient **rien** (contrairement à ``disabled``, qui demande
+#: explicitement aucun raisonnement).
+NO_REASONING = ("", "off", "none")
+
 
 @dataclass(frozen=True)
 class SelLLMSettings:
@@ -111,18 +175,25 @@ class SelLLMSettings:
     reproduit exactement le comportement sans preset.
 
     ``system_prompt`` est placé **devant** le prompt de présélection, qui garde
-    ses instructions et son schéma JSON : un preset oriente le modèle (ton,
-    critères propres à un domaine), il ne remplace pas le contrat de sortie.
+    ses consignes et son contrat de sortie (des numéros) : un preset oriente le
+    modèle (ton, critères propres à un domaine), il ne remplace pas le contrat.
+    Le ``system_prompt`` d'un preset n'est **pas** envoyé par la présélection :
+    elle a sa propre consigne système (:data:`SELECTION_SYSTEM_PROMPT`).
     """
 
     #: Instructions ajoutées devant le prompt de présélection.
     system_prompt: str = ""
-    #: Niveau de raisonnement demandé au fournisseur (``low``, ``high``…).
+    #: Niveau de raisonnement demandé au fournisseur (``low``, ``high``…, ou
+    #: ``disabled`` pour demander explicitement aucun raisonnement).
     reasoning: str = ""
     #: Plafond approximatif de tokens d'entrée du prompt de présélection.
     max_input_tokens: int = 0
     #: Plafond de tokens de sortie envoyé au fournisseur à chaque appel.
     max_output_tokens: int = 0
+    #: Température de l'appel de **présélection** seulement (``None`` = rien
+    #: n'est envoyé, comportement par défaut). Un preset décrit un modèle : un
+    #: modèle à raisonnement n'accepte pas toujours la valeur par défaut.
+    temperature: Optional[float] = None
 
     def generation_kwargs(self) -> dict:
         """Paramètres de génération à passer au modèle, pour chaque appel.
@@ -132,10 +203,20 @@ class SelLLMSettings:
         ``reasoning_effort`` est le nom OpenAI-compatible ; un fournisseur qui
         l'ignore le laisse sans effet, un fournisseur qui le refuse fait échouer
         l'étape — la cascade essaie alors le modèle suivant.
+
+        ``reasoning: "disabled"`` n'est pas un niveau : c'est la demande
+        explicite « ne raisonne pas », qui part en
+        ``{"reasoning": {"enabled": false}}`` (syntaxe OpenRouter, pour les
+        modèles dont le raisonnement est optionnel). Un modèle qui ne connaît
+        pas ce champ le refuse : il faut alors ``off`` (rien n'est envoyé).
         """
         kwargs: dict = {}
-        if self.reasoning:
-            kwargs["reasoning_effort"] = self.reasoning
+        level = (self.reasoning or "").strip()
+        if level.lower() not in NO_REASONING:
+            if level.lower() == DISABLED_REASONING:
+                kwargs["reasoning"] = {"enabled": False}
+            else:
+                kwargs["reasoning_effort"] = level
         if self.max_output_tokens:
             kwargs["max_tokens"] = int(self.max_output_tokens)
         return kwargs
@@ -161,54 +242,31 @@ def candidate_factor(llm2_size: Optional[str]) -> int:
     return LLM2_CANDIDATE_FACTORS.get(key, LLM2_CANDIDATE_FACTORS[DEFAULT_LLM2_SIZE])
 
 
-LLM2_PROMPT = """You are a web source preselection assistant. You are given a brief
-and a list of search results (title, snippet, URL, date, engine).
-Brief:
-{brief}
-Current date: {today}.
-Criteria in order of priority:
+#: Consigne **système** de la présélection, envoyée telle quelle (en anglais :
+#: les petits modèles gratuits suivent mieux une consigne en anglais). Elle
+#: décrit la tâche, les critères et le contrat de sortie ; le preset de
+#: l'onglet n'ajoute rien ici — deux consignes concurrentes se contredisaient.
+SELECTION_SYSTEM_PROMPT = """You rank web search results for a search engine.
+Pick the results most likely to contain a direct, reliable answer to the query.
 
-Primary source (research article, official documentation, code repository,
-recognized organization) > specialized press > independent blog > vendor page.
-Reject promotional pages: product pages, comparisons written by a
-vendor, calls to sign up, affiliate. Reason: "promotional".
-At most 2 URLs from the same publisher, even under different domains (.ai/.cn/.io)
-— except on hosts that host independent documents: there, count
-github.com per owner and arxiv.org per article.
-If the brief is technical or scientific, keep at least one primary source
-(arXiv, documentation, GitHub) when there is one.
-Cover each language or keyword group present in the results.
-Rank {k_total} URLs in descending order; the first {k} will be read,
-the following serve as backup.
-Add for each URL "promo": 0-3 (0 = neutral, 3 = advertisement).
-Freshness is judged by comparing the date of
-each result to the current date: a result from several years ago is old,
-even if it remains relevant. Domains to exclude: {exclude_domains}.
-Preferred domains: {include_domains}.
+Prefer: primary or official sources, specialized and reputable sites, recent pages when the query is time-sensitive, pages in the query's language.
+Avoid: duplicates of the same content, SEO/listicle pages, videos, forums (unless the query asks for opinions), login or paywalled pages, results off-topic.
+Keep domain diversity: at most 2 results from the same domain.
 
-⚠️ NEVER select video content: exclude any video platform URL
-(youtube.com, youtu.be, vimeo.com, dailymotion.com, twitch.tv, etc.),
-any video file URL (.mp4, .webm, .mov, .m3u8, etc.) and any
-"watch"/"video"/"/shorts/" page. These contents are not usable as
-text: put them in "rejected" with the reason "video".
-Results:
+Output ONLY the numbers of the chosen results, best first, separated by commas.
+No words, no explanation, no JSON."""
+
+#: Message **utilisateur** : la demande, la date, le quota, la liste numérotée
+#: et le rappel du format de réponse. Aucun schéma de réponse n'est demandé
+#: (ni ``response_format`` ni JSON) : le modèle rend des numéros, ce que tous
+#: les modèles savent faire, et le parseur les reconnaît même dans une phrase.
+LLM2_PROMPT = """Query: {brief}
+Today: {today}
+Choose exactly {k} results.
+
 {hits}
-For EACH retained URL, fill in:
 
-score: rating from 0 to 10 (relevance to the brief and reliability of the domain);
-page_type: official (institution, organization, publisher documentation),
-press (news media), forum (discussion, user reviews),
-commercial (shop, comparison site, product page) or unknown;
-date: publication date YYYY-MM-DD, or null if none is given;
-reason: one sentence justifying the choice.
-
-Respond ONLY in valid JSON:
-{{"selected": [{{"url": "...", "score": 8, "page_type": "official",
-                "date": "2024-05-12", "reason": "..."}}],
- "rejected": [{{"url": "...", "reason": "..."}}]}}
-Select at most {k} URLs, the most useful and diverse.
-Copy the URL exactly as it appears above.
-"""
+Answer (numbers only):"""
 
 
 @dataclass
@@ -218,6 +276,19 @@ class URLSelection:
     selected: list[dict]
     rejected: list[dict]  # [{url, reason}]
     used_fallback: bool = False
+    #: Sélection relue dans le cache de présélection : aucun appel au modèle.
+    cached: bool = False
+    #: Pourquoi le modèle n'a pas fourni la sélection (``None`` = il l'a
+    #: fournie) : ``timeout``, ``rate_limited`` (429), ``error``, ``empty``
+    #: (réponse sans numéro) ou ``partial`` (moins de numéros que le quota).
+    fallback_reason: Optional[str] = None
+    #: Nombre de numéros exploitables rendus par le modèle (0 sans modèle) :
+    #: c'est la mesure du taux de repli, à côté de ``fallback_reason``.
+    model_count: int = 0
+    #: Part de la sélection du modèle qui figure aussi dans les ``k`` premières
+    #: URL des règles (``|modèle ∩ règles| / k``), ``None`` sans numéro rendu :
+    #: mesure de ce que le modèle apporte vraiment.
+    overlap_with_rules: Optional[float] = None
 
 
 def root_domain(url: str) -> str:
@@ -513,6 +584,60 @@ def _url_keys(url: str) -> tuple[str, str]:
     return norm, f"{host}{path}?{parts.query}".rstrip("?")
 
 
+#: Liste de blocage du dépôt (fermes de contenu, modifiable par
+#: ``BRAINED_BAIDU_BLOCK_DOMAINS`` / fichiers uBlacklist) : c'est elle qui sert
+#: de filtre « spam » au pré-filtre, plutôt qu'une seconde liste à maintenir.
+_SPAM_BLOCKLIST = DomainBlocklist()
+
+
+def is_spam_url(url: str) -> bool:
+    """Vrai pour un domaine de la liste de blocage du dépôt."""
+    return _SPAM_BLOCKLIST.blocks(url)
+
+
+def prefilter_candidates(
+    hits: list[SearchHit],
+    *,
+    include_domains: list[str] | None = None,
+    exclude_domains: list[str] | None = None,
+    max_per_domain: int = SELECT_CANDIDATES_PER_DOMAIN,
+) -> tuple[list[SearchHit], list[dict]]:
+    """Pré-filtre **par règles**, avant tout appel au modèle.
+
+    Doublons d'URL normalisée, vidéos, domaines de spam, domaines exclus et
+    quota par domaine sont écartés ici : le prompt ne porte que des candidats
+    exploitables, donc un numéro rendu par le modèle désigne toujours une page
+    réelle. L'ordre reçu (RRF des moteurs, du plus prometteur au moins
+    prometteur) est conservé : c'est lui qui numérote le prompt.
+    """
+    include_domains = include_domains or []
+    exclude_domains = exclude_domains or []
+    kept: list[SearchHit] = []
+    rejected: list[dict] = []
+    seen: set[str] = set()
+    per_domain: dict[str, int] = {}
+    for hit in hits:
+        # clé sans schéma ni ``www.`` : deux copies de la même page rendues par
+        # deux moteurs (http/https, slash final) ne comptent qu'une fois
+        key = _url_keys(hit.url)[1]
+        domain = root_domain(hit.url)
+        if key in seen:
+            rejected.append({"url": hit.url, "reason": "doublon d'URL"})
+        elif is_useless_url(hit.url):
+            rejected.append({"url": hit.url, "reason": "vidéo"})
+        elif is_spam_url(hit.url):
+            rejected.append({"url": hit.url, "reason": "spam"})
+        elif not _domain_allowed(hit.url, include_domains, exclude_domains):
+            rejected.append({"url": hit.url, "reason": "domaine exclu"})
+        elif per_domain.get(domain, 0) >= max_per_domain:
+            rejected.append({"url": hit.url, "reason": "quota domaine atteint"})
+        else:
+            seen.add(key)
+            per_domain[domain] = per_domain.get(domain, 0) + 1
+            kept.append(hit)
+    return kept, rejected
+
+
 def rule_based_select(
     hits: list[SearchHit],
     brief: str,
@@ -606,91 +731,136 @@ def _parse_payload(raw: str) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-_JSON_OBJECT = _parse_payload  # ancien nom interne, conservé
+# Un seul balayage des entiers de la réponse : c'est tout le contrat de sortie.
+_NUMBERS = re.compile(r"\d+")
 
 
-def parse_llm2_json(raw: str, k: int) -> URLSelection | None:
-    """Parse tolérant de la sortie JSON de sel_LLM (fences markdown, texte autour).
+#: Bloc de code (```` ``` ```` … ```` ``` ````) : un petit modèle enveloppe
+#: parfois sa liste dedans. Retiré avant de chercher les numéros, sinon une
+#: réponse vide y ressemble à un numéro.
+_CODE_FENCE = re.compile(r"```.*?(?:```|$)", re.DOTALL)
 
-    Les métadonnées demandées au modèle sont normalisées : note ramenée sur
-    0-10, type de page ramené à ``PAGE_TYPES``, date ramenée à ``AAAA-MM-JJ``.
-    Une valeur illisible devient ``None`` / ``unknown`` plutôt qu'une donnée
-    fausse présentée comme fiable.
+
+def parse_selection_numbers(raw: str, candidates: int) -> list[int]:
+    r"""Numéros retenus dans la réponse du modèle, dans l'ordre d'apparition.
+
+    La consigne demande des numéros nus (« 3, 7, 1 »), mais un petit modèle
+    répond aussi ```3, 7```, ``[3,7]``, ``{"keep":[3,7]}`` ou une phrase : les
+    blocs de code sont d'abord retirés, puis un seul motif ``\d+`` couvre ces
+    formes. On ne garde que 1..``candidates`` (un numéro hors liste ne désigne
+    rien), sans doublon, et **l'ordre de la réponse** est conservé : c'est le
+    classement du modèle, de la source la plus utile à la moins utile.
     """
-    parsed = _parse_payload(raw)
-    if parsed is None:
-        return None
-    selected = parsed.get("selected") or []
-    rejected = parsed.get("rejected") or []
-    if not isinstance(selected, list):
-        return None
-    sel = [
-        {
-            "url": str(s.get("url", "")),
-            "reason": str(s.get("reason", "")),
-            "score": normalize_score(s.get("score")),
-            "page_type": normalize_page_type(s.get("page_type")),
-            "date": normalize_date(s.get("date") or s.get("published")),
-        }
-        for s in selected
-        if isinstance(s, dict) and s.get("url")
-    ][:k]
-    rej = [
-        {"url": str(s.get("url", "")), "reason": str(s.get("reason", ""))}
-        for s in rejected
-        if isinstance(s, dict) and s.get("url")
-    ]
-    return URLSelection(selected=sel, rejected=rej)
+    kept: list[int] = []
+    seen: set[int] = set()
+    for token in _NUMBERS.findall(_CODE_FENCE.sub(" ", raw or "")):
+        number = int(token)
+        if 1 <= number <= candidates and number not in seen:
+            seen.add(number)
+            kept.append(number)
+    return kept
 
 
-def reconcile_urls(
-    selected: list[dict],
-    hits: list[SearchHit],
-    k: int,
-) -> tuple[list[dict], list[dict]]:
-    """Rattache les URL rendues par sel_LLM aux résultats réels du moteur.
+def candidate_line(url: str, title: str, snippet: str) -> str:
+    """Une ligne de candidat : ``conseilutil.fr/machin/truc | Titre | extrait``.
 
-    Retourne (retenues, écartées). Une URL inconnue du moteur est écartée avec
-    sa raison : sans ce filtre, une URL inventée serait scrapée, et une URL
-    seulement normalisée serait perdue (le bug « sel_LLM vide la sélection »).
-
-    La note, le type de page et la date rendus par sel_LLM suivent l'URL retenue ;
-    la date de publication du moteur sert de repli quand le modèle n'en donne
-    pas, et le type est déduit de l'URL s'il manque.
+    Le **domaine vient en tête**, sans schéma ni ``www.`` (le modèle n'en a pas
+    besoin, et le recopie mal quand on le lui donne) ; espaces réduits, titre
+    coupé à :data:`SELECT_LINE_TITLE_CHARS`, extrait à
+    :data:`SELECT_LINE_SNIPPET_CHARS`.
     """
-    by_key: dict[str, SearchHit] = {}
-    for known in hits:
-        for key in _url_keys(known.url):
-            by_key.setdefault(key, known)
-    kept: list[dict] = []
-    dropped: list[dict] = []
-    seen: set[str] = set()
-    for item in selected:
-        hit: Optional[SearchHit] = None
-        for key in _url_keys(item.get("url", "")):
-            hit = by_key.get(key)
-            if hit is not None:
-                break
-        if hit is None:
-            dropped.append(
-                {"url": item.get("url", ""), "reason": "URL inconnue du moteur"}
-            )
-            continue
-        if hit.url in seen:
-            continue
-        seen.add(hit.url)
-        kept.append(
-            {
-                "url": hit.url,
-                "reason": item.get("reason", ""),
-                "score": item.get("score"),
-                "page_type": item.get("page_type") or guess_page_type(hit.url),
-                "date": item.get("date") or normalize_date(hit.published),
-            }
+    parts = [_url_keys(url)[1]]
+    if " ".join(str(title or "").split()):
+        parts.append(" ".join(str(title).split())[:SELECT_LINE_TITLE_CHARS])
+    parts.append(" ".join(str(snippet or "").split())[:SELECT_LINE_SNIPPET_CHARS])
+    return " | ".join(parts)
+
+
+_SELECTION_CACHE: Optional[TTLCache] = None
+
+
+def _selection_cache() -> TTLCache:
+    """Cache mémoire des décisions de sel_LLM, créé au premier usage.
+
+    La clé est la liste **ordonnée** des URL candidates : deux recherches qui
+    rendent les mêmes hits dans le même ordre reçoivent la même sélection sans
+    second appel au modèle (TTL : :data:`SELECTION_CACHE_TTL_S`, borné en
+    entrées). ``url=""`` force le backend mémoire : ce cache est propre au
+    processus, il n'a rien à faire dans un Redis partagé.
+    """
+    global _SELECTION_CACHE
+    if _SELECTION_CACHE is None:
+        _SELECTION_CACHE = TTLCache(
+            "",
+            ttl_s=SELECTION_CACHE_TTL_S,
+            max_size=SELECTION_CACHE_SIZE,
+            prefix="brained_sel",
         )
-        if len(kept) >= k:
-            break
-    return kept, dropped
+    return _SELECTION_CACHE
+
+
+def _is_rate_limited(error: BaseException) -> bool:
+    """Vrai pour un 429 (modèle saturé), quelle que soit la bibliothèque HTTP.
+
+    Un client ``httpx`` porte ``response.status_code``, un client OpenAI lève un
+    message qui contient « 429 » : les deux formes sont reconnues, en suivant la
+    chaîne des causes.
+    """
+    seen: set[int] = set()
+    current: Optional[BaseException] = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if getattr(getattr(current, "response", None), "status_code", None) == 429:
+            return True
+        if "429" in str(current):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def overlap_with_rules(
+    chosen: list[dict], rules: list[dict], quota: int
+) -> Optional[float]:
+    """Part de la sélection du modèle déjà présente dans les règles (0-1).
+
+    ``None`` quand le modèle n'a rien rendu (aucun chevauchement à mesurer) ou
+    quand le quota est nul. Le dénominateur est le quota demandé, pas la taille
+    de la réponse : un modèle qui rend deux numéros sur douze ne peut pas
+    afficher un chevauchement de 1,0.
+    """
+    if not chosen or quota <= 0:
+        return None
+    rules_urls = {item["url"] for item in rules[:quota]}
+    model_urls = {item["url"] for item in chosen}
+    return round(len(model_urls & rules_urls) / quota, 2)
+
+
+def _ranked_candidates(
+    hits: list[SearchHit],
+    brief: str,
+    *,
+    include_domains: list[str],
+    exclude_domains: list[str],
+    freshness: str | None,
+) -> list[dict]:
+    """Candidats classés par les règles, du plus prometteur au moins prometteur.
+
+    ``rule_based_select`` avec le quota désactivé rend **tous** les candidats
+    (le pré-filtre a déjà appliqué le sien) : la numérotation du prompt et la
+    complétion suivent donc le même classement que le repli par règles. Les
+    métadonnées (note, type de page, date, raison) sont celles des règles, pour
+    tous les items retenus, que le modèle les ait choisis ou non.
+    """
+    ranked = rule_based_select(
+        hits,
+        brief,
+        max(1, len(hits)),
+        include_domains=include_domains,
+        exclude_domains=exclude_domains,
+        max_per_domain=max(1, len(hits)),
+        freshness=freshness,
+    )
+    return ranked.selected
 
 
 def fit_hits_to_budget(
@@ -701,8 +871,9 @@ def fit_hits_to_budget(
     """Candidats d'un prompt de présélection, ramenés à ``max_input_tokens``.
 
     ``render`` produit le prompt final pour une liste de candidats : le plafond
-    est mesuré sur ce prompt (gabarit, consignes et schéma JSON compris), pas
-    sur la seule liste, sinon un prompt déjà long dépassait le budget annoncé.
+    est mesuré sur ce prompt (gabarit, consignes et consigne de sortie
+    comprises), pas sur la seule liste, sinon un prompt déjà long dépassait le
+    budget annoncé.
     La coupe se fait **par la fin** : les résultats les mieux classés par le
     moteur restent dans le prompt. Le premier candidat reste toujours, sauf si
     les consignes seules dépassent le plafond : un prompt sans aucun candidat
@@ -739,114 +910,234 @@ async def select_urls(
     llm2_size: str | None = DEFAULT_LLM2_SIZE,
     system_prompt: str = "",
     max_input_tokens: int = 0,
+    temperature: Optional[float] = None,
 ) -> URLSelection:
-    """Présélection des URL : sel_LLM si disponible et valide, sinon repli règles.
+    """Présélection des URL : numéros rendus par sel_LLM, complétés par les règles.
 
-    Deux nombres sont demandés au modèle, et ils ne servent pas à la même
-    chose : ``k`` URL classées (les pages lues **plus** la réserve, soit
-    environ une fois et demie les pages lues) et ``read_count`` pages qui
-    seront lues en premier. Les suivantes sont la réserve : quand une page est
-    refusée (403, délai, page vide, habillage du site), c'est la suivante de
-    la réserve qui est lue, jusqu'à épuisement du budget de l'étape.
-    ``read_count`` absent vaut ``k`` (tout lire, pas de réserve).
+    Le modèle reçoit **une ligne numérotée par candidat** et une consigne :
+    « réponds uniquement par les numéros des ``k`` sources les plus utiles ».
+    ``k`` est le quota classé (les pages lues **plus** la réserve, soit environ
+    une fois et demie les pages lues) ; ``read_count`` n'est plus demandé au
+    modèle — les ``read_count`` premières URL rendues sont celles qui seront
+    lues, les suivantes la réserve. Le paramètre reste accepté pour l'appelant.
 
-    ``llm2_size`` choisit la taille du vivier de candidats envoyé au modèle
-    (:data:`LLM2_CANDIDATE_FACTORS`) : ``little`` garde 4 × ``k`` candidats,
-    ``medium`` en envoie 7 × ``k``. Le quota rendu, lui, ne change pas.
+    Quatre temps, dans cet ordre :
 
-    ``system_prompt`` (preset de l'onglet) est placé devant le prompt de
-    présélection, et ``max_input_tokens`` plafonne la taille du prompt final :
-    les derniers candidats sont alors retirés, jamais les instructions.
+    1. **pré-filtre par règles** (:func:`prefilter_candidates`) : doublons
+       d'URL, vidéos, spam, domaines exclus, quota par domaine — aucun modèle
+       n'est appelé pour écarter cela ;
+    2. **numérotation** dans l'ordre des règles (``_ranked_candidates``), du
+       plus prometteur au moins prometteur ;
+    3. **un seul appel modèle** (``max_attempts=1``, sans plafond de sortie ni
+       température imposée), relu du cache quand les mêmes candidats
+       reviennent ;
+    4. **complétion par les règles** du quota non rempli, et repli par règles
+       quand le modèle n'a rien rendu d'exploitable. ``fallback_reason`` et
+       ``model_count`` disent pourquoi, pour mesurer le taux de repli.
 
-    Dans les deux cas la sélection est *complétée* par le repli par règles
-    quand elle ne contient pas ``k`` URL exploitables : une réponse partielle
-    de sel_LLM ne doit pas faire perdre des pages pertinentes.
+    Le modèle reçoit deux messages : la consigne **système** fixe
+    (:data:`SELECTION_SYSTEM_PROMPT`) et le message utilisateur de
+    :data:`LLM2_PROMPT` (demande, date, quota, liste numérotée, rappel du
+    format). Le vivier fait entre :data:`SELECT_MIN_CANDIDATES` et
+    :data:`SELECT_MAX_CANDIDATES` lignes, dans l'ordre des règles ; ``llm2_size``
+    ne joue que dans cette bande (4 × ``k`` pour ``little``, 7 × ``k`` pour
+    ``medium``, puis bornage).
+
+    ``system_prompt`` (preset de l'onglet) n'est **pas** envoyé : cette méthode
+    a sa propre consigne système, et deux consignes concurrentes se
+    contredisaient. Le paramètre reste accepté pour l'appelant.
+
+    ``temperature`` est la température du preset pour **cet appel** seulement
+    (``None`` = rien n'est envoyé, et c'est le défaut) : un modèle à
+    raisonnement peut refuser celle du fournisseur. Absente, la valeur portée
+    par la cascade (``LLMCascade.selection_temperature``, posée par le pont
+    ktem depuis le preset) est utilisée.
+    ``max_input_tokens`` plafonne la taille du message utilisateur : les
+    derniers candidats sont alors retirés, jamais les consignes.
     """
     include_domains = include_domains or []
     exclude_domains = exclude_domains or []
-    system_prompt = (system_prompt or "").strip()
-    # pré-filtrage par règles commun aux deux voies
-    filtered = [
-        h for h in hits if _domain_allowed(h.url, include_domains, exclude_domains)
-    ]
-    rejected_rules = [
-        {"url": h.url, "reason": "domaine exclu"} for h in hits if h not in filtered
-    ]
-    if not filtered:
+    if (system_prompt or "").strip():
+        logger.info(
+            "sel_LLM : consigne de preset non envoyée (la présélection a sa "
+            "propre consigne système)"
+        )
+    quota = max(0, int(k))
+    filtered, rejected_rules = prefilter_candidates(
+        hits, include_domains=include_domains, exclude_domains=exclude_domains
+    )
+    if not filtered or quota <= 0:
         return URLSelection(selected=[], rejected=rejected_rules, used_fallback=True)
+    ranked = _ranked_candidates(
+        filtered,
+        brief,
+        include_domains=include_domains,
+        exclude_domains=exclude_domains,
+        freshness=freshness,
+    )
 
-    def _fallback(seen: set[str], quota: int) -> URLSelection:
+    def _fallback(seen: set[str], count: int) -> URLSelection:
+        """Repli (et complétion) par règles, sans aucun appel au modèle."""
         remaining = [h for h in filtered if h.url not in seen]
-        sel = rule_based_select(
+        return rule_based_select(
             remaining,
             brief,
-            max(0, quota),
+            max(0, count),
             include_domains=include_domains,
             exclude_domains=exclude_domains,
             max_per_domain=max_per_domain,
             freshness=freshness,
         )
+
+    if not (use_llm2 and llm2 is not None):
+        sel = _fallback(set(), quota)
+        sel.rejected.extend(rejected_rules)
         return sel
 
-    if use_llm2 and llm2 is not None:
-        factor = candidate_factor(llm2_size)
-        blocks = [
-            f"- url: {h.url}\n  titre: {h.title}\n  extrait: {h.snippet[:300]}\n"
-            f"  date: {h.published or 'inconnue'}  moteur: {h.engine}"
-            for h in filtered[: k * factor]
-        ]
-        # ``k`` (pages lues) et ``k_total`` (URL classées) : le modèle reçoit
-        # ``factor`` fois le quota comme choix (4 × pour un petit modèle, 7 ×
-        # pour un modèle moyen), mais ne rend que le quota, ordonné.
-        reads = int(read_count) if read_count is not None else int(k)
-
-        def _render(blocks_: list[str]) -> str:
-            """Prompt complet pour un vivier donné (mesure du budget comprise)."""
-            prompt = LLM2_PROMPT.format(
-                brief=brief,
-                hits="\n".join(blocks_),
-                k=max(1, reads),
-                k_total=max(1, min(len(filtered), k)),
-                today=today_iso(),
-                include_domains=include_domains,
-                exclude_domains=exclude_domains,
+    def _from_ranked(
+        chosen: list[dict],
+        *,
+        cached: bool,
+        model_count: int,
+        reason: Optional[str],
+        overlap: Optional[float] = None,
+    ) -> URLSelection:
+        """Sélection bâtie sur des candidats classés, puis complétée par les règles."""
+        sel = URLSelection(
+            selected=list(chosen),
+            rejected=list(rejected_rules),
+            used_fallback=len(chosen) < quota,
+            cached=cached,
+            fallback_reason=reason,
+            model_count=model_count,
+            overlap_with_rules=overlap,
+        )
+        if len(sel.selected) < quota:
+            extra = _fallback(
+                {item["url"] for item in sel.selected}, quota - len(sel.selected)
             )
-            return f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
+            if extra.selected:
+                sel.selected.extend(extra.selected)
+                sel.rejected.extend(extra.rejected)
+                sel.used_fallback = True
+        return sel
 
-        fitted = fit_hits_to_budget(blocks, _render, max_input_tokens)
-        if len(fitted) < len(blocks):
-            logger.info(
-                "sel_LLM : vivier ramené de %d à %d candidats (plafond de %d "
-                "tokens d'entrée)",
-                len(blocks),
-                len(fitted),
-                int(max_input_tokens),
+    hits_by_url = {hit.url: hit for hit in filtered}
+    # vivier borné (16 à 20 lignes) : au-delà, un petit modèle se perd
+    pool_size = min(
+        max(max(1, quota) * candidate_factor(llm2_size), SELECT_MIN_CANDIDATES),
+        SELECT_MAX_CANDIDATES,
+    )
+    entries = [
+        (info, hits_by_url[info["url"]])
+        for info in ranked[:pool_size]
+        if info["url"] in hits_by_url
+    ]
+
+    def _render(blocks_: list[str]) -> str:
+        """Message utilisateur complet pour un vivier (mesure du budget comprise)."""
+        return LLM2_PROMPT.format(
+            brief=brief,
+            today=today_iso(),
+            hits="\n".join(
+                f"[{index}] {line}" for index, line in enumerate(blocks_, 1)
+            ),
+            k=quota,
+        )
+
+    blocks = [
+        candidate_line(hit.url, hit.title, hit.snippet) for _info, hit in entries
+    ]
+    fitted = fit_hits_to_budget(blocks, _render, max_input_tokens)
+    if len(fitted) < len(blocks):
+        logger.info(
+            "sel_LLM : vivier ramené de %d à %d candidats (plafond de %d "
+            "tokens d'entrée)",
+            len(blocks),
+            len(fitted),
+            int(max_input_tokens),
+        )
+    candidates = entries[: len(fitted)]
+    keys = [_url_keys(info["url"])[1] for info, _hit in candidates]
+    by_key = {key: info for key, (info, _hit) in zip(keys, candidates)}
+
+    # le prompt demande « Choose exactly K results » : un même vivier ne donne
+    # pas la même réponse pour un autre quota, ni pour une autre requête
+    cache_token = [brief, int(quota), *keys]
+    cached_keys = _selection_cache().get("sel_urls", cache_token)
+    if isinstance(cached_keys, list) and cached_keys:
+        picked = [by_key[key] for key in cached_keys if key in by_key]
+        if picked:
+            logger.info("sel_LLM : sélection relue du cache (%d URL)", len(picked))
+            return _from_ranked(
+                picked,
+                cached=True,
+                model_count=len(picked),
+                reason="partial" if len(picked) < quota else None,
+                overlap=overlap_with_rules(picked, _fallback(set(), quota).selected, quota),
             )
-        prompt = _render(fitted)
-        try:
-            raw = await call_llm(llm2, prompt, llm2_timeout_s)
-            sel = parse_llm2_json(raw or "", k)
-            if sel is not None and sel.selected:
-                kept, dropped = reconcile_urls(sel.selected, filtered, k)
-                sel.selected = kept
-                sel.rejected.extend(dropped)
-                sel.rejected.extend(rejected_rules)
-                if len(kept) < k:
-                    # sel_LLM n'a pas rempli le quota (URL inconnues, JSON
-                    # partiel) : compléter par les règles
-                    extra = _fallback({s["url"] for s in kept}, k - len(kept))
-                    if extra.selected:
-                        sel.selected.extend(extra.selected)
-                        sel.rejected.extend(extra.rejected)
-                        sel.used_fallback = True
-                return sel
-            logger.info("sel_LLM: sortie JSON invalide, repli par règles")
-        except asyncio.TimeoutError:
-            logger.info("sel_LLM: délai dépassé, repli par règles")
-        except Exception as e:
-            logger.info("sel_LLM: erreur (%s), repli par règles", e)
-    sel = _fallback(set(), k)
-    sel.rejected.extend(rejected_rules)
+
+    prompt = _render(fitted)
+    if temperature is None:
+        # preset porté par la cascade du pont ktem (le pont le pose à la
+        # construction : la présélection n'a pas d'autre canal jusqu'ici)
+        temperature = getattr(llm2, "selection_temperature", None)
+    reason: Optional[str] = None
+    numbers: list[int] = []
+    started = time.monotonic()
+    try:
+        raw = await call_llm(
+            llm2,
+            prompt,
+            llm2_timeout_s,
+            max_attempts=1,
+            system=SELECTION_SYSTEM_PROMPT,
+            max_tokens=SELECT_MAX_TOKENS,
+            temperature=temperature,
+        )
+    except asyncio.TimeoutError:
+        reason = "timeout"
+        logger.info("sel_LLM: délai dépassé, repli par règles")
+    except Exception as e:  # 429, 5xx, modèle retiré…
+        reason = "rate_limited" if _is_rate_limited(e) else "error"
+        logger.info("sel_LLM: erreur (%s), repli par règles", e)
+    else:
+        numbers = parse_selection_numbers(raw or "", len(candidates))
+        if not numbers:
+            reason = "empty"
+            logger.info("sel_LLM: réponse sans numéro exploitable, repli par règles")
+    elapsed = time.monotonic() - started
+
+    if numbers:
+        chosen = [candidates[number - 1][0] for number in numbers]
+        sel = _from_ranked(
+            chosen,
+            cached=False,
+            model_count=len(numbers),
+            reason=None if len(numbers) >= quota else "partial",
+            overlap=overlap_with_rules(
+                chosen, _fallback(set(), quota).selected, quota
+            ),
+        )
+        _selection_cache().set(
+            "sel_urls", cache_token, [keys[number - 1] for number in numbers]
+        )
+    else:
+        sel = _fallback(set(), quota)
+        sel.rejected.extend(rejected_rules)
+        sel.fallback_reason = reason
+    # une ligne par appel : ce qu'il faut pour mesurer le taux de repli et ce
+    # que le modèle apporte par rapport aux règles
+    logger.info(
+        "sel_LLM : %d numéros retenus, repli=%s (%s), chevauchement règles=%s, %.2f s",
+        sel.model_count,
+        sel.used_fallback,
+        sel.fallback_reason or "-",
+        "-"
+        if sel.overlap_with_rules is None
+        else f"{sel.overlap_with_rules:.2f}",
+        elapsed,
+    )
     return sel
 
 

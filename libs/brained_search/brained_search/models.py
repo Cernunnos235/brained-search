@@ -442,6 +442,16 @@ class SearchOptions(BaseModel):
             "chaque appel (0 : valeur du modèle)"
         ),
     )
+    llm2_temperature: Optional[float] = Field(
+        None,
+        ge=0,
+        le=2,
+        description=(
+            "Température de l'appel de **présélection** de sel_LLM seulement, "
+            "envoyée telles quelles au fournisseur ; None : aucun réglage "
+            "envoyé, 0 : réponse déterministe"
+        ),
+    )
     use_cache: bool = Field(
         True, description="Réutilise les caches de recherche et de pages"
     )

@@ -3204,6 +3204,7 @@ class BrainedSearchPage(BasePage):
                 llm2_reasoning=sel_preset.normalized_reasoning or None,
                 llm2_max_input_tokens=sel_preset.max_input_tokens,
                 llm2_max_output_tokens=sel_preset.max_output_tokens,
+                llm2_temperature=sel_preset.temperature,
                 results_per_query=int(results_per_query),
                 query_variants=int(query_variants),
                 rag_top_k=int(rag_top_k),

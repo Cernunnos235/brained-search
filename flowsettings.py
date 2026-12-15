@@ -224,40 +224,44 @@ _OPENROUTER_LLM1_FALLBACK2_MODEL = config(
     default="nvidia/nemotron-3.5-super-vl:free",
 )
 # LLM2 (présélection des URL de la recherche unifiée) : modèle OpenRouter
-# dédié, puis deux replis en cascade chez le même fournisseur. Choisi par
-# l'utilisateur (2026-12-11) : `meta/muse-ember-1.1:free`, repli
-# `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`.
+# dédié, puis deux replis en cascade chez le même fournisseur. Depuis le
+# 2026-12-14 le défaut est `liquid/lfm-3-1.7b:free` — 1,7 B, sans niveau de
+# raisonnement à demander (preset `lfm-3-1.7b` : consigne de brièveté et
+# 4 000 jetons de sortie) —, et `meta/muse-ember-1.1:free` devient son premier
+# repli.
 #
 # ⚠️ **Les deux sont des raisonneurs**, et c'est mesuré sur le prompt réel de
 # présélection (24 candidats, 6 215 caractères) :
 #
-# | modèle | réglage | délai | sortie | JSON |
+# | modèle | réglage | délai | sortie | réponse |
 # |---|---|---|---|---|
 # | muse-ember | `max_tokens` 900 | 3,3 s | 900 (898 de raisonnement) | **vide** |
 # | muse-ember | `max_tokens` 2 500 | 6,9 s | 2 500 (2 498) | **vide** |
-# | muse-ember | `max_tokens` 8 000 | 14,9 s | 5 162 (4 029) | **valide, 8 URL** |
+# | muse-ember | `max_tokens` 8 000 | 14,9 s | 5 162 (4 029) | valide, 8 URL |
 # | muse-ember | `reasoning.effort=low`, 1 500 | 10,0 s | 1 500 (845) | tronqué |
 # | nano-omni | `max_tokens` 3 000 | 29,4 s | 3 000 (3 000) | **vide** |
 #
 # Conséquence à connaître : le raisonnement est **obligatoire** chez muse-ember
 # (un `reasoning.enabled=false` rend `400 « Reasoning is mandatory for this
-# endpoint »`) et il consomme tout le plafond de sortie avant d'écrire la
-# première accolade. La présélection n'a donc de réponse qu'avec un plafond de
-# sortie large (~6 000 jetons, preset `medium-reasoning` ou `medium`), et elle
-# coûte alors ~15 s — que la part « select » de la deadline doit laisser passer
-# (2,5 s à 25 s d'échéance, 7,5 s à 75 s) : en dessous, sel_LLM expire et la
-# sélection est rendue par les règles (route `llm+rules` / `rules` dans la
-# trace). Le repli `liquid/lfm-3-1.7b:free` (petit, rapide, 8 192 jetons durs)
-# reste la chaîne OpenRouter du rôle, donc le dernier recours.
+# endpoint »`) et il consomme tout le plafond de sortie avant la première
+# ligne utile. Depuis que la présélection répond par des **numéros** (plus de
+# JSON), c'est `nvidia/nemotron-3.5-super-vl:free` qui présélectionne : mesuré
+# à ~0,9 s avec `reasoning: {"enabled": false}` (preset actif
+# `lfm-3-1.7b`, dont seul le raisonnement a changé). Il vient de la chaîne
+# OpenRouter du rôle, pas du pool ktem, et la présélection ne tente **qu'un**
+# modèle (`max_attempts=1`) : l'ordre de la chaîne est donc l'ordre d'essai
+# réel. `meta/muse-ember-1.1:free` (raisonneur, raisonnement obligatoire) est
+# le premier repli, `liquid/lfm-3-1.7b:free` (11 à 26 s) le dernier — réservé
+# aux autres outils, qui n'ont pas le budget d'étape de `fast_search`.
 _OPENROUTER_LLM2_MODEL = config(
-    "OPENROUTER_LLM2_MODEL", default="meta/muse-ember-1.1:free"
+    "OPENROUTER_LLM2_MODEL", default="nvidia/nemotron-3.5-super-vl:free"
 )
 _OPENROUTER_LLM2_FALLBACK1_MODEL = config(
     "OPENROUTER_LLM2_FALLBACK1_MODEL",
-    default="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    default="meta/muse-ember-1.1:free",
 )
 _OPENROUTER_LLM2_FALLBACK2_MODEL = config(
-    "OPENROUTER_LLM2_FALLBACK2_MODEL", default="nvidia/nemotron-3.5-super-vl:free"
+    "OPENROUTER_LLM2_FALLBACK2_MODEL", default="liquid/lfm-3-1.7b:free"
 )
 _OPENROUTER_EMBEDDINGS_MODEL = config(
     "OPENROUTER_EMBEDDINGS_MODEL",
@@ -866,9 +870,10 @@ KH_LLM1_OPENROUTER_CHAIN = [
     _OPENROUTER_LLM1_FALLBACK1_MODEL,
     _OPENROUTER_LLM1_FALLBACK2_MODEL,
 ]
-# LLM2 : le petit modèle OpenRouter reste le défaut ; Gemini n'est qu'une
-# entrée du pool, à choisir dans l'onglet (même quota gratuit de 20 requêtes par
-# jour et par modèle).
+# LLM2 : `nvidia/nemotron-3.5-super-vl:free` présélectionne (~0,9 s sur le
+# prompt « numéros », raisonnement désactivé par le preset) ; Gemini n'est
+# qu'une entrée du pool, à choisir dans l'onglet (même quota gratuit de 20
+# requêtes par jour et par modèle).
 KH_LLM2_DEFAULT = _p("or", _OPENROUTER_LLM2_MODEL)
 KH_LLM2_OPENROUTER_CHAIN = [
     _OPENROUTER_LLM2_MODEL,

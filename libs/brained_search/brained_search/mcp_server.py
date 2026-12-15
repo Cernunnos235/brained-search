@@ -175,11 +175,11 @@ def env_value(
 #: interface — jamais un paramètre d'outil : un agent qui demandait 45 s alors
 #: que son transport coupait à 30 s ne recevait rien du tout.
 #:
-#: Les plateformes clientes coupent souvent à 30 s : 25 s laissent 5 s pour la
+#: Les plateformes clientes coupent souvent à 30 s : 27 s laissent 3 s pour la
 #: sérialisation et le transport, donc le pipeline s'arrête avant et la réponse
 #: — partielle comprise — a le temps de partir. Un client qui accepte plus long
 #: se règle côté humain (``BRAINED_MCP_DEADLINE_S=87``), pas côté agent.
-DEFAULT_MCP_DEADLINE_S = 25.0
+DEFAULT_MCP_DEADLINE_S = 27.0
 
 #: Budget de l'outil ``brained_search`` (synthèse sum_LLM). Il suit le même
 #: plafond d'instance par défaut — mieux vaut une synthèse partielle rendue
@@ -199,7 +199,7 @@ MCP_ARGUMENTS_ERROR_CODE = "invalid_arguments"
 
 
 def mcp_deadline_s(environ: Optional[Mapping[str, str]] = None) -> float:
-    """Deadline des outils MCP (25 s, ou ``BRAINED_MCP_DEADLINE_S``).
+    """Deadline des outils MCP (27 s, ou ``BRAINED_MCP_DEADLINE_S``).
 
     Réglage d'instance : aucun paramètre d'outil ne la change, un agent ne peut
     donc pas demander un budget que son transport ne tiendra pas.
@@ -1474,7 +1474,7 @@ def create_server(
         {category_sources}
                 Others ({other_categories}): `settings` lists their sources.
 
-                Defaults: 8 URLs read, 32 passages, and the instance deadline (25 s by
+                Defaults: 8 URLs read, 32 passages, and the instance deadline (27 s by
                 default, set by the human — not a tool argument). A slow source is cut and
                 named in partial_errors; you get what was found.
 
@@ -1625,7 +1625,7 @@ def create_server(
         {category_sources}
                 Others ({other_categories}): `settings` lists their sources.
 
-                Defaults: 8 URLs read, 26 passages, and the instance deadline (25 s by
+                Defaults: 8 URLs read, 26 passages, and the instance deadline (27 s by
                 default, set by the human — not a tool argument). Slow sources are cut and
                 reported in partial_errors; you get what was found.
 
@@ -2877,18 +2877,34 @@ def _openai_compatible_llm(prefix: str) -> Optional[Callable[[str], Awaitable[st
         env_value(f"{prefix}_TIMEOUT_S", default=str(DEFAULT_LLM_ATTEMPT_TIMEOUT_S))
     )
 
-    async def _call(prompt: str) -> str:
+    async def _call(prompt: str, **overrides) -> str:
         import httpx
 
+        # réglages de génération de l'appel, fusionnés dans le corps JSON : ils
+        # ne concernent que cet appel (la présélection retire le plafond de
+        # sortie et la température de son preset, la synthèse et le plan gardent
+        # les leurs). Une valeur ``None`` **écarte** la clé : « pas de plafond »
+        # veut dire « rien d'envoyé », pas ``max_tokens: null``. ``system``
+        # devient un vrai message système devant le message utilisateur.
+        messages = [{"role": "user", "content": prompt}]
+        system = overrides.pop("system", None)
+        if system:
+            messages.insert(0, {"role": "system", "content": str(system)})
+        body = {
+            "model": model,
+            "messages": messages,
+            "temperature": 0,
+        }
+        for key, value in overrides.items():
+            if value is None:
+                body.pop(key, None)
+            else:
+                body[key] = value
         async with httpx.AsyncClient(timeout=timeout_s) as client:
             resp = await client.post(
                 f"{base_url}/chat/completions",
                 headers={"Authorization": f"Bearer {api_key}"},
-                json={
-                    "model": model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0,
-                },
+                json=body,
             )
             resp.raise_for_status()
             data = resp.json()
@@ -2928,18 +2944,34 @@ def _provider_llm(
         env_value("LLM_FALLBACK_TIMEOUT_S", default=str(DEFAULT_LLM_ATTEMPT_TIMEOUT_S))
     )
 
-    async def _call(prompt: str) -> str:
+    async def _call(prompt: str, **overrides) -> str:
         import httpx
 
+        # réglages de génération de l'appel, fusionnés dans le corps JSON : ils
+        # ne concernent que cet appel (la présélection retire le plafond de
+        # sortie et la température de son preset, la synthèse et le plan gardent
+        # les leurs). Une valeur ``None`` **écarte** la clé : « pas de plafond »
+        # veut dire « rien d'envoyé », pas ``max_tokens: null``. ``system``
+        # devient un vrai message système devant le message utilisateur.
+        messages = [{"role": "user", "content": prompt}]
+        system = overrides.pop("system", None)
+        if system:
+            messages.insert(0, {"role": "system", "content": str(system)})
+        body = {
+            "model": model,
+            "messages": messages,
+            "temperature": 0,
+        }
+        for key, value in overrides.items():
+            if value is None:
+                body.pop(key, None)
+            else:
+                body[key] = value
         async with httpx.AsyncClient(timeout=timeout_s) as client:
             resp = await client.post(
                 f"{base_url}/chat/completions",
                 headers={"Authorization": f"Bearer {api_key}"},
-                json={
-                    "model": model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0,
-                },
+                json=body,
             )
             resp.raise_for_status()
             data = resp.json()

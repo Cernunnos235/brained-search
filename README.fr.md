@@ -100,7 +100,7 @@ brief + ensembles de mots-clés ─┬─► RAG    (1 requête / ensemble, BM25
 
 | Profil (outil)        | URL max | Passages | Tokens | Délai | Variantes  | Second tour | Synthèse sum_LLM | Ensembles de mots-clés |
 | --------------------- | ------- | -------- | ------ | ----- | ---------- | ----------- | ---------------- | ---------------------- |
-| `fast_search`         | 4       | 28       | 45 k   | 29 s  | figées à 0 | décoché     | non (extraits)   | 3                      |
+| `fast_search`         | 4       | 28       | 45 k   | 27 s  | figées à 0 | décoché     | non (extraits)   | 3                      |
 | `brained_search`      | 8       | 40       | 60 k   | 87 s  | figées à 0 | libre       | oui              | 3                      |
 | `deep_brained_search` | 15      | 80       | 120 k  | 159 s | 3          | forcé       | oui              | 5                      |
 
@@ -112,12 +112,13 @@ les trois chemins partagent les mêmes valeurs par défaut sans que l'interface
 change le comportement du MCP.
 
 `fast_search` plafonne en plus **chaque étape** (`PROFILES["fast"]["stage_caps"]` :
-recherche Web 10,5 s, présélection sel_LLM 7,5 s, scraping 10 s). Sans ces quotas, une
+recherche Web 8,5 s, présélection sel_LLM 6 s, scraping 12,5 s). Sans ces quotas, une
 seule étape lente (instance SearXNG à ses 25 s de délai avec reprises, page qui
-ne répond pas) consommait la deadline de 29 s : les étapes suivantes ne
+ne répond pas) consommait la deadline de 27 s : les étapes suivantes ne
 recevaient plus rien et l'appel rendait **zéro** passage à l'échéance, juste
-quand un client à 30 s de timeout coupe. Les trois quotas tiennent en 28 s, ce
-qui laisse 1 s de marge sous la coupure du client (sérialisation, transport). Le
+quand un client à 30 s de timeout coupe. Les trois quotas font exactement ces
+27 s (la lecture prend le reste), ce qui laisse 3 s de marge sous la coupure du
+client (sérialisation, transport). Le
 travail déjà fait est conservé : une branche ou une page coupée ne jette plus ce
 que l'autre a rendu.
 

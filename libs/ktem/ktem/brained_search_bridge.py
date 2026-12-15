@@ -115,7 +115,11 @@ FALLBACK_MODELS = {
 # serveur MCP autonome et l'interface acceptent donc les mêmes.
 
 
-def _cascade(chain: list[tuple[str, object]], generation: Optional[dict] = None):
+def _cascade(
+    chain: list[tuple[str, object]],
+    generation: Optional[dict] = None,
+    selection_temperature: Optional[float] = None,
+):
     """Cascade des modèles de ``chain``, essayés dans l'ordre, ou None.
 
     Chaque tentative est plafonnée par ``BRAINED_LLM_ATTEMPT_TIMEOUT_S`` (15 s) :
@@ -126,18 +130,63 @@ def _cascade(chain: list[tuple[str, object]], generation: Optional[dict] = None)
     ``generation`` (preset de sel_LLM : niveau de raisonnement, plafond de
     sortie) est passé **à chaque** modèle de la chaîne : un repli doit recevoir
     les mêmes réglages que le modèle demandé, sinon le repli répondait avec
-    d'autres paramètres que ceux du preset.
+    d'autres paramètres que ceux du preset. Il voyage sur la cascade
+    (``LLMCascade.generation``) et un appel peut le remplacer ponctuellement
+    (``**overrides`` : la présélection retire le plafond de sortie du preset
+    pour son seul appel, sans changer le plan de recherche ni les variantes).
+
+    Une valeur ``None`` dans les overrides **écarte la clé** : le client ktem
+    filtre les ``None`` de ses propres attributs puis applique les kwargs tels
+    quels (``prepare_params``), donc c'est ici que « pas de plafond » devient
+    « pas de clé envoyée ».
+
+    ``system`` (override) devient un vrai **message système** : la présélection
+    envoie sa consigne à part du message utilisateur. Un fournisseur qui
+    n'accepte que du texte (modèles locaux) reçoit la même consigne collée
+    devant le prompt — un seul repli, journalisé.
     """
     if not chain:
         return None
 
     def _step(llm):
-        def _call(prompt: str) -> str:
-            return llm(prompt, **(generation or {})).text
+        def _call(prompt: str, **overrides) -> str:
+            params = {
+                key: value for key, value in overrides.items() if value is not None
+            }
+            # ``openai.Completions.create`` n'accepte que des paramètres typés
+            # (``temperature``, ``max_tokens``, ``reasoning_effort``…) : la
+            # syntaxe OpenRouter ``reasoning`` passe par ``extra_body``, que le
+            # client fusionne dans le corps JSON. ``reasoning_effort``, lui, est
+            # typé et part directement.
+            reasoning = params.pop("reasoning", None)
+            if reasoning is not None:
+                extra = dict(params.get("extra_body") or {})
+                extra["reasoning"] = reasoning
+                params["extra_body"] = extra
+            system = str(params.pop("system", "") or "").strip()
+            if not system:
+                return llm(prompt, **params).text
+            from kotaemon.base import HumanMessage, SystemMessage
+
+            messages = [SystemMessage(content=system), HumanMessage(content=prompt)]
+            try:
+                return llm(messages, **params).text
+            except TypeError as e:  # fournisseur texte seulement
+                logger.info(
+                    "modèle sans message système (%s), consigne collée au prompt", e
+                )
+                # même raison pour ``extra_body`` : un modèle local ne connaît
+                # ni le client OpenAI ni la syntaxe OpenRouter
+                params.pop("extra_body", None)
+                return llm(f"{system}\n\n{prompt}", **params).text
 
         return _call
 
-    return LLMCascade([(label, _step(llm)) for label, llm in chain])
+    return LLMCascade(
+        [(label, _step(llm)) for label, llm in chain],
+        generation=dict(generation or {}),
+        selection_temperature=selection_temperature,
+    )
 
 
 def _provider_client(provider: str, model: str):
@@ -314,7 +363,11 @@ def _llm_callable(
         logger.info("chaîne %s : %s", role, " -> ".join(label for label, _ in chain))
     elif generation:
         logger.info("chaîne %s : %s %s", role, chain[0][0], generation)
-    return _cascade(chain, generation)
+    return _cascade(
+        chain,
+        generation,
+        selection_temperature=getattr(sel, "temperature", None) if sel else None,
+    )
 
 
 class KtemRAGBackend:
@@ -742,6 +795,69 @@ def _memory_embedder():
         return None, ""
 
 
+def sel_llm_preset() -> object:
+    """Preset de sel_LLM en vigueur (celui du fichier), ou ``None``.
+
+    Lu à chaque construction d'orchestrateur : c'est le seul endroit où ces
+    réglages se règlent, l'onglet n'en choisit qu'un.
+    """
+    try:
+        from ktem.sel_llm_presets import get_preset, load_presets
+
+        presets, default_name, problems = load_presets()
+        if problems:
+            logger.warning("presets de sel_LLM : %s", "; ".join(problems))
+        return get_preset(presets, default_name)
+    except Exception as exc:  # un preset illisible ne casse pas la recherche
+        logger.warning("preset de sel_LLM indisponible (%s) : défauts du modèle", exc)
+        return None
+
+
+def sel_llm_settings():
+    """Réglages d'appel du preset en vigueur, ou ``None`` (rien n'est envoyé)."""
+    try:
+        from ktem.sel_llm_presets import settings_of
+
+        preset = sel_llm_preset()
+        return settings_of(preset) if preset is not None else None
+    except Exception as exc:  # noqa: BLE001 - défauts du modèle
+        logger.warning("réglages du preset de sel_LLM indisponibles (%s)", exc)
+        return None
+
+
+def sel_llm_preset_settings() -> dict:
+    """Réglages d'appel de sel_LLM : le **preset par défaut** du fichier.
+
+    ``saves/sel_LLM/presets.json`` est le seul endroit où ces réglages se
+    règlent — l'onglet n'en choisit qu'un. Les surfaces qui n'ont pas de
+    formulaire (serveur MCP hébergé, agents du chat) prennent donc ce preset,
+    au lieu d'en dupliquer les valeurs en variables d'environnement
+    (``BRAINED_LLM2_REASONING`` & co., qui ne servent plus qu'au serveur
+    autonome ``python -m brained_search.mcp_server``, lequel ne peut pas lire
+    un fichier de ktem).
+    """
+    empty = {
+        "llm2_size": "little",
+        "llm2_system_prompt": "",
+        "llm2_reasoning": "",
+        "llm2_max_input_tokens": 0,
+        "llm2_max_output_tokens": 0,
+        "llm2_temperature": None,
+    }
+    preset = sel_llm_preset()
+    if preset is None:
+        return empty
+    return {
+        "llm2_size": preset.size,
+        "llm2_system_prompt": preset.system_prompt,
+        "llm2_reasoning": preset.normalized_reasoning,
+        "llm2_max_input_tokens": preset.max_input_tokens,
+        "llm2_max_output_tokens": preset.max_output_tokens,
+        # température de l'appel de présélection (None : rien n'est envoyé)
+        "llm2_temperature": preset.temperature,
+    }
+
+
 def build_orchestrator(app, user_id) -> UnifiedSearchOrchestrator:
     """Construit l'orchestrateur pour un utilisateur donné de l'app ktem.
 
@@ -771,13 +887,23 @@ def build_orchestrator(app, user_id) -> UnifiedSearchOrchestrator:
         category_providers=category_settings["providers"],
         searxng_url=provider_config.searxng_url,
         searxng_timeout_s=provider_config.searxng_timeout_s,
+        # réglages d'appel de sel_LLM : le preset par défaut du fichier
+        # (``saves/sel_LLM/presets.json``), pas une copie en variables
+        # d'environnement. L'onglet, lui, transmet le preset qu'il a choisi
+        # dans la requête, qui l'emporte (``opts.llm2_*``).
+        **sel_llm_preset_settings(),
         llm1=_llm_callable(
             _env_str("LLM1_NAME", getattr(flowsettings, "KH_LLM1_DEFAULT", "")) or None,
             "llm1",
         ),
+        # le preset doit voyager avec la cascade **par défaut** aussi : la
+        # résolution par requête (``llm_resolver``) ne reçoit le preset que
+        # lorsqu'un ``llm2_name`` est demandé, ce que le serveur MCP ne fait
+        # jamais — sans cela la présélection partait sans `reasoning`
         llm2=_llm_callable(
             _env_str("LLM2_NAME", getattr(flowsettings, "KH_LLM2_DEFAULT", "")) or None,
             "llm2",
+            sel=sel_llm_settings(),
         ),
         llm_resolver=_llm_callable,
         claim_verifier=_make_verifier(),
@@ -1317,6 +1443,10 @@ def configuration_fingerprint() -> str:
         "category_settings": load_category_settings(),
         "profiles": PROFILES,
         "llm_names": _configured_llm_names(),
+        # le preset de sel_LLM fait partie de la construction : en changer
+        # change l'orchestrateur, donc l'empreinte (sinon un preset modifié
+        # attendait la fin du TTL)
+        "sel_llm_preset": sel_llm_preset_settings(),
         # même valeur effective que BrainedSearchConfig.searxng_url
         "searxng_url": _env_str("SEARXNG_URL", "") or "http://searxng:8080",
     }
