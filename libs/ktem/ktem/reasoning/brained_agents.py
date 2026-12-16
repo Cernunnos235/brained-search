@@ -1290,7 +1290,9 @@ class AgentRapidePipeline(_MCPAgent):
     def get_info(cls) -> dict:
         return {
             "id": "agent_rapide",
-            "name": "Chat agent with quick search",
+            # nom affiché dans le sélecteur « Agent » du chat : court, il
+            # décrit ce que fait l'agent (conversation + recherche rapide)
+            "name": "Chat and search",
             "description": (
                 "MCP tool client: for any factual question it calls fast_search "
                 "(4 URLs, 25 s, up to 3 keyword sets) over the indexed documents "
@@ -1774,7 +1776,8 @@ class AgentPluginPipeline(_MCPAgent):
     def get_info(cls) -> dict:
         return {
             "id": "agent_plugin",
-            "name": "Créateur de plugins",
+            # nom affiché dans le sélecteur « Agent » du chat
+            "name": "plugin creator",
             "description": (
                 "Plugin-creation assistant: system prompt "
                 "plugin-agent-system-prompt.md, answering through the MCP tools "

@@ -53,7 +53,7 @@ class LLMManagement(BasePage):
                         # un défaut par rôle : les trois agents du chat n'ont
                         # pas le même arbitrage latence / qualité / coût.
                         self.edit_default = gr.Checkbox(
-                            label="Chat agent with quick search",
+                            label="Chat and search",
                             info=(
                                 "Also the model of every component without a "
                                 "model of its own (Simple QA, ReAct, ReWOO, "
@@ -66,7 +66,7 @@ class LLMManagement(BasePage):
                             info=(
                                 "Used when the deep research agent has no model "
                                 "of its own. Unchecked: same LLM as the chat "
-                                "agent with quick search."
+                                "Chat and search agent."
                             ),
                         )
                         self.edit_default_optimization = gr.Checkbox(
@@ -74,7 +74,7 @@ class LLMManagement(BasePage):
                             info=(
                                 "Used when the optimization agent has no model "
                                 "of its own. Unchecked: same LLM as the chat "
-                                "agent with quick search."
+                                "Chat and search agent."
                             ),
                         )
                         self.edit_name = gr.Textbox(
@@ -141,7 +141,7 @@ class LLMManagement(BasePage):
                         info="Specification of the LLM in YAML format",
                     )
                     self.default = gr.Checkbox(
-                        label="Set as default — Chat agent with quick search",
+                        label="Set as default — Chat and search",
                         info=(
                             "Also the model of every component without a model of "
                             "its own. The other two defaults (deep research, "

@@ -111,6 +111,30 @@ def test_the_full_ui_builds():
         "brained_search",
         "deep_brained_search",
     )
+    # formule de recherche : seuls le champ de requête, les pastilles de
+    # sources, le profil et le bouton d'action restent hors accordéon
+    assert app.brained_search_page.run_btn.elem_id == "search-run-btn"
+    settings_column = [
+        block
+        for block in demo.blocks.values()
+        if getattr(block, "elem_id", None) == "search-settings-col"
+    ][0]
+    children = [type(child).__name__ for child in settings_column.children]
+    # le bouton d'action vient avant tout accordéon (champ de requête,
+    # pastilles de sources et profil forment le formulaire visible)
+    assert "Button" in children
+    assert children.index("Button") < children.index("Accordion")
+    # les réglages avancés sont regroupés : sept blocs, plus une quinzaine
+    assert children.count("Accordion") == 7
+    # chat : plus de case « Suggest chat », la langue vient de Settings et les
+    # trois collections partagent un accordéon
+    assert not hasattr(app.chat_page.chat_control, "cb_suggest_chat")
+    assert not hasattr(app.chat_page, "language")
+    assert app.chat_page.citation is not None
+    assert app.chat_page.use_mindmap_check is not None
+    accordion_ids = {getattr(block, "elem_id", None) for block in demo.blocks.values()}
+    assert "collections-accordion" in accordion_ids
+    assert "chat-save-button" in accordion_ids
     # 19 sorties de « Run search » : les 18 précédentes plus le `search_id` de
     # la recherche, qui rattache l'avis 👍/👎 à sa ligne de journal
     run_outputs = [

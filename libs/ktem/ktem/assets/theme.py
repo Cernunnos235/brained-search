@@ -177,8 +177,15 @@ class Kotaemon(Soft):
     Public version: https://huggingface.co/spaces/lone17/kotaemon
 
     Visual direction: dark "scientific research console" — Inter for the UI,
-    Space Grotesk for the wordmark and large headings (loaded via @import in
-    assets/css/main.css), IBM Plex Mono for metadata and technical states.
+    Space Grotesk for the wordmark and large headings, IBM Plex Mono for
+    metadata and technical states. Les trois familles sont **embarquées**
+    (`.woff2` dans `assets/fonts`, déclarées en `@font-face` par
+    `assets/css/main.css`) : plus aucun `@import` vers Google Fonts, donc plus
+    de repli sur les polices système dans un déploiement isolé.
+
+    Les clés de couleur ci-dessous restent les valeurs par défaut de Gradio
+    (repli si la feuille ne charge pas) : les valeurs effectives sont dérivées
+    des jetons `--brained-*` par `assets/css/main.css`.
     """
 
     def __init__(
@@ -191,7 +198,7 @@ class Kotaemon(Soft):
         radius_size: sizes.Size | str = sizes.radius_sm,
         text_size: sizes.Size | str = sizes.text_md,
         font: fonts.Font | str | Iterable[fonts.Font | str] = (
-            fonts.GoogleFont("Inter", weights=(400, 500, 600, 700)),
+            "Inter",
             "ui-sans-serif",
             "system-ui",
             "-apple-system",
@@ -199,7 +206,7 @@ class Kotaemon(Soft):
             "sans-serif",
         ),
         font_mono: fonts.Font | str | Iterable[fonts.Font | str] = (
-            fonts.GoogleFont("IBM Plex Mono", weights=(400, 500, 600)),
+            "IBM Plex Mono",
             "ui-monospace",
             "SFMono-Regular",
             "Menlo",
@@ -210,9 +217,9 @@ class Kotaemon(Soft):
         # ``fonts.GoogleFont`` ne produit qu'un ``@import`` vers Google Fonts :
         # sur une installation isolée (Docker sans accès Internet) le
         # téléchargement échoue sans erreur et ce sont les familles système
-        # listées ensuite qui s'appliquent. Elles sont donc obligatoires, et
-        # tout ajout de police locale doit passer par un ``@font-face`` dans
-        # ``assets/css/main.css`` (chemin autorisé par ``ALLOWED_PATHS``).
+        # listées ensuite qui s'appliquent. Les familles sont donc nommées ici
+        # seulement, et servies par les ``@font-face`` de ``assets/css/main.css``
+        # (fichiers de ``assets/fonts``, chemin autorisé par ``ALLOWED_PATHS``).
         super().__init__(
             primary_hue=primary_hue,
             secondary_hue=secondary_hue,

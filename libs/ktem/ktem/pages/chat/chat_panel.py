@@ -46,15 +46,19 @@ class ChatPanel(BasePage):
                 show_label=False,
                 elem_id="chat-input",
             )
+            # Pictogrammes dessinés par le CSS (`main.css`, masques SVG) : le
+            # libellé reste dans le bouton pour les lecteurs d'écran, il est
+            # simplement masqué à l'affichage. Les glyphes Unicode ▶ / ⏹
+            # n'ont pas le même dessin d'un système à l'autre.
             self.btn_start = gr.Button(
-                value="▶",
+                value="Send",
                 variant="primary",
                 scale=0,
                 min_width=48,
                 elem_id="chat-start-btn",
             )
             self.btn_stop = gr.Button(
-                value="⏹",
+                value="Stop",
                 variant="stop",
                 scale=0,
                 min_width=48,

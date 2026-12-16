@@ -56,6 +56,9 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+import gradio as gr
+from ktem.utils.status import StatusMarkdown
+
 logger = logging.getLogger(__name__)
 
 # Clés dont la valeur est un secret, quelle que soit la partie exportée.
@@ -266,8 +269,7 @@ def clean_name(raw) -> str:
         )
     if ".." in value or "/" in value or "\\" in value:
         raise SaveError(
-            f"Save name refused: `{value}` (no “..” or path separator)"
-            "chemin)."
+            f"Save name refused: `{value}` (no “..” or path separator)" "chemin)."
         )
     if not _NAME_PATTERN.match(value):
         raise SaveError(
@@ -836,7 +838,7 @@ def add_export_control(
 
     with gr.Row():
         button = gr.Button(label, size="sm", scale=0)
-        status = gr.Markdown()
+        status = StatusMarkdown()
 
     def _save():
         path = save_part(filename, part, dump())

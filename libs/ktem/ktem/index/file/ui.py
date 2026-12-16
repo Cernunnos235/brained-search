@@ -16,6 +16,7 @@ from ktem.app import BasePage
 from ktem.db.engine import engine
 from ktem.saves import dump_index_sources, save_part, saved_message
 from ktem.utils.render import Render
+from ktem.utils.status import StatusMarkdown
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from theflow.settings import settings as flowsettings
@@ -269,7 +270,7 @@ class FileIndexPage(BasePage):
         # documents indexés de **tous** les index de l'application.
         with gr.Row():
             self.btn_files_save = gr.Button("Save indexed documents to file", size="sm")
-        self.files_save_status = gr.Markdown()
+        self.files_save_status = StatusMarkdown()
         self.btn_files_save.click(
             lambda: saved_message(
                 save_part("files.json", "Files", dump_index_sources(self._app))
@@ -1598,9 +1599,11 @@ class FileIndexPage(BasePage):
                     file_id_to_name.get(file_id, "-") for file_id in item["files"]
                 ]
                 item["files"] = ", ".join(
-                    f"'{it[:MAX_FILENAME_LENGTH]}..'"
-                    if len(it) > MAX_FILENAME_LENGTH
-                    else f"'{it}'"
+                    (
+                        f"'{it[:MAX_FILENAME_LENGTH]}..'"
+                        if len(it) > MAX_FILENAME_LENGTH
+                        else f"'{it}'"
+                    )
                     for it in file_names
                 )
                 item_count = len(file_names)

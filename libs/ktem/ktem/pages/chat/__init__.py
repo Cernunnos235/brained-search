@@ -17,6 +17,7 @@ from ktem.reasoning.prompt_optimization.suggest_conversation_name import (
 from ktem.reasoning.prompt_optimization.suggest_followup_chat import (
     SuggestFollowupQuesPipeline,
 )
+from ktem.utils.status import StatusMarkdown
 from plotly.io import from_json
 from sqlmodel import Session, select
 from theflow.settings import settings as flowsettings
@@ -252,9 +253,9 @@ class ChatPage(BasePage):
                 # Agent + model selectors at the top-left, above the file
                 # collection accordions (elem_id used by the CSS grid).
                 with gr.Row(elem_id="agent-model-row"):
-                    reasoning_setting = (
-                        self._app.default_settings.reasoning.settings["use"]
-                    )
+                    reasoning_setting = self._app.default_settings.reasoning.settings[
+                        "use"
+                    ]
                     model_setting = self._app.default_settings.reasoning.options[
                         "simple"
                     ].settings["llm"]
@@ -272,48 +273,81 @@ class ChatPage(BasePage):
                         visible=not KH_DEMO_MODE and not KH_SSO_ENABLED,
                     )
 
-                for index_id, index in enumerate(self._app.index_manager.indices):
-                    index.selector = None
-                    index_ui = index.get_selector_component_ui()
-                    if not index_ui:
-                        # the index doesn't have a selector UI component
-                        continue
+                # « Chat settings » (citation + mindmap) passe sous l'agent et le
+                # modèle : la colonne centrale ne garde que la conversation.
+                with gr.Accordion(
+                    label="Chat settings",
+                    elem_id="chat-settings-expand",
+                    open=False,
+                    visible=not KH_DEMO_MODE,
+                ) as self.chat_settings:
+                    citation_setting = self._app.default_settings.reasoning.options[
+                        "simple"
+                    ].settings["highlight_citation"]
+                    self.citation = gr.Dropdown(
+                        label="Citations",
+                        choices=citation_setting.choices,
+                        value=citation_setting.value,
+                        interactive=True,
+                        elem_id="citation-dropdown",
+                    )
+                    # mindmap désactivée par défaut
+                    self.use_mindmap = gr.State(value=False)
+                    self.use_mindmap_check = gr.Checkbox(
+                        label="Mindmap (off)",
+                        container=False,
+                        elem_id="use-mindmap-checkbox",
+                        value=False,
+                    )
 
-                    index_ui.unrender()  # need to rerender later within Accordion
-                    is_first_index = index_id == 0
-                    index_name = index.name
+                # Les trois collections (File, GraphRAG, LightRAG) vivent dans un
+                # seul accordéon : la colonne de gauche n'empile plus une
+                # section par index.
+                with gr.Accordion(
+                    label="Collections", open=True, elem_id="collections-accordion"
+                ):
+                    for index_id, index in enumerate(self._app.index_manager.indices):
+                        index.selector = None
+                        index_ui = index.get_selector_component_ui()
+                        if not index_ui:
+                            # the index doesn't have a selector UI component
+                            continue
 
-                    if KH_DEMO_MODE and is_first_index:
-                        index_name = "Select from Paper Collection"
+                        index_ui.unrender()  # need to rerender later within Accordion
+                        is_first_index = index_id == 0
+                        index_name = index.name
 
-                    with gr.Accordion(
-                        label=index_name,
-                        open=is_first_index,
-                        elem_id=f"index-{index_id}",
-                    ):
-                        index_ui.render()
-                        gr_index = index_ui.as_gradio_component()
+                        if KH_DEMO_MODE and is_first_index:
+                            index_name = "Select from Paper Collection"
 
-                        # get the file selector choices for the first index
-                        if index_id == 0:
-                            self.first_selector_choices = index_ui.selector_choices
-                            self.first_indexing_url_fn = None
+                        with gr.Accordion(
+                            label=index_name,
+                            open=is_first_index,
+                            elem_id=f"index-{index_id}",
+                        ):
+                            index_ui.render()
+                            gr_index = index_ui.as_gradio_component()
 
-                        if gr_index:
-                            if isinstance(gr_index, list):
-                                index.selector = tuple(
-                                    range(
-                                        len(self._indices_input),
-                                        len(self._indices_input) + len(gr_index),
+                            # get the file selector choices for the first index
+                            if index_id == 0:
+                                self.first_selector_choices = index_ui.selector_choices
+                                self.first_indexing_url_fn = None
+
+                            if gr_index:
+                                if isinstance(gr_index, list):
+                                    index.selector = tuple(
+                                        range(
+                                            len(self._indices_input),
+                                            len(self._indices_input) + len(gr_index),
+                                        )
                                     )
-                                )
-                                index.default_selector = index_ui.default()
-                                self._indices_input.extend(gr_index)
-                            else:
-                                index.selector = len(self._indices_input)
-                                index.default_selector = index_ui.default()
-                                self._indices_input.append(gr_index)
-                        setattr(self, f"_index_{index.id}", index_ui)
+                                    index.default_selector = index_ui.default()
+                                    self._indices_input.extend(gr_index)
+                                else:
+                                    index.selector = len(self._indices_input)
+                                    index.default_selector = index_ui.default()
+                                    self._indices_input.append(gr_index)
+                            setattr(self, f"_index_{index.id}", index_ui)
 
                 self.chat_suggestion = ChatSuggestion(self._app)
 
@@ -323,7 +357,7 @@ class ChatPage(BasePage):
                     )
 
                     with gr.Accordion(label=quick_upload_label) as _:
-                        self.quick_file_upload_status = gr.Markdown()
+                        self.quick_file_upload_status = StatusMarkdown()
                         if not KH_DEMO_MODE:
                             self.quick_file_upload = File(
                                 file_types=list(KH_DEFAULT_FILE_EXTRACTORS.keys()),
@@ -359,48 +393,6 @@ class ChatPage(BasePage):
                     self.paper_list = PaperListPage(self._app)
 
                 self.chat_panel = ChatPanel(self._app)
-
-                with gr.Accordion(
-                    label="Chat settings",
-                    elem_id="chat-settings-expand",
-                    open=True,
-                    visible=not KH_DEMO_MODE,
-                ) as self.chat_settings:
-                    with gr.Row(elem_id="quick-setting-labels"):
-                        gr.HTML("Language")
-
-                    with gr.Row():
-                        language_setting = (
-                            self._app.default_settings.reasoning.settings["lang"]
-                        )
-                        citation_setting = self._app.default_settings.reasoning.options[
-                            "simple"
-                        ].settings["highlight_citation"]
-
-                        self.language = gr.Dropdown(
-                            choices=language_setting.choices,
-                            value=language_setting.value,
-                            container=False,
-                            show_label=False,
-                        )
-
-                        self.citation = gr.Dropdown(
-                            choices=citation_setting.choices,
-                            value=citation_setting.value,
-                            container=False,
-                            show_label=False,
-                            interactive=True,
-                            elem_id="citation-dropdown",
-                        )
-
-                        # mindmap désactivée par défaut
-                        self.use_mindmap = gr.State(value=False)
-                        self.use_mindmap_check = gr.Checkbox(
-                            label="Mindmap (off)",
-                            container=False,
-                            elem_id="use-mindmap-checkbox",
-                            value=False,
-                        )
 
             with gr.Column(
                 scale=INFO_PANEL_SCALES[False], elem_id="chat-info-panel"
@@ -477,7 +469,6 @@ class ChatPage(BasePage):
                     self.model_type,
                     self.use_mindmap,
                     self.citation,
-                    self.language,
                     self.state_chat,
                     self._command_state,
                     self._app.user_id,
@@ -530,7 +521,6 @@ class ChatPage(BasePage):
             "fn": self.suggest_chat_conv,
             "inputs": [
                 self._app.settings_state,
-                self.language,
                 self.chat_panel.chatbot,
                 self._use_suggestion,
             ],
@@ -847,25 +837,6 @@ class ChatPage(BasePage):
             show_progress="hidden",
         )
 
-        def toggle_chat_suggestion(current_state):
-            return current_state, gr.update(visible=current_state)
-
-        def raise_error_on_state(state):
-            if not state:
-                raise ValueError("Chat suggestion disabled")
-
-        self.chat_control.cb_suggest_chat.change(
-            fn=toggle_chat_suggestion,
-            inputs=[self.chat_control.cb_suggest_chat],
-            outputs=[self._use_suggestion, self.followup_questions_ui],
-            show_progress="hidden",
-        ).then(
-            fn=raise_error_on_state,
-            inputs=[self._use_suggestion],
-            show_progress="hidden",
-        ).success(
-            **onSuggestChatEvent
-        )
         self.chat_control.conversation_id.change(
             lambda: gr.update(visible=False),
             outputs=self.plot_panel,
@@ -1097,7 +1068,6 @@ class ChatPage(BasePage):
                 fn=self.chat_control.toggle_demo_login_visibility,
                 inputs=[self._user_api_key],
                 outputs=[
-                    self.chat_control.cb_suggest_chat,
                     self.chat_control.btn_new,
                     self.chat_control.btn_demo_logout,
                     self.chat_control.btn_demo_login,
@@ -1259,9 +1229,9 @@ class ChatPage(BasePage):
             settings["reasoning.options.simple.create_mindmap"] = session_use_mindmap
 
         if session_use_citation not in (DEFAULT_SETTING, None):
-            settings[
-                "reasoning.options.simple.highlight_citation"
-            ] = session_use_citation
+            settings["reasoning.options.simple.highlight_citation"] = (
+                session_use_citation
+            )
 
         if session_language not in (DEFAULT_SETTING, None):
             settings["reasoning.lang"] = session_language
@@ -1335,7 +1305,6 @@ class ChatPage(BasePage):
         llm_type,
         use_mind_map,
         use_citation,
-        language,
         chat_state,
         command_state,
         user_id,
@@ -1345,6 +1314,11 @@ class ChatPage(BasePage):
         """Chat function"""
         display_input, chat_output = chat_history[-1]
         chat_history = chat_history[:-1]
+
+        # La langue de réponse est un réglage (Settings → Reasoning settings) :
+        # le chat n'a plus son propre sélecteur, la valeur choisie ailleurs
+        # s'applique ici sans redémarrage.
+        language = settings.get("reasoning.lang", DEFAULT_SETTING)
 
         # if chat_input is empty, assume regen mode
         if chat_output:
@@ -1486,15 +1460,10 @@ class ChatPage(BasePage):
     def suggest_chat_conv(
         self,
         settings,
-        session_language,
         chat_history,
         use_suggestion,
     ):
-        target_language = (
-            session_language
-            if session_language not in (DEFAULT_SETTING, None)
-            else settings["reasoning.lang"]
-        )
+        target_language = settings.get("reasoning.lang", DEFAULT_SETTING)
         if use_suggestion:
             suggest_pipeline = SuggestFollowupQuesPipeline()
             suggest_pipeline.lang = SUPPORTED_LANGUAGE_MAP.get(

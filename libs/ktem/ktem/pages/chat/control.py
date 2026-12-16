@@ -5,6 +5,7 @@ from copy import deepcopy
 import gradio as gr
 from ktem.app import BasePage
 from ktem.db.models import Conversation, User, engine
+from ktem.utils.status import StatusMarkdown
 from sqlmodel import Session, or_, select
 
 import flowsettings
@@ -99,16 +100,11 @@ class ConversationControl(BasePage):
             elem_id="conversation-dropdown",
         )
 
+        # La colonne de gauche est courte : le partage, les trois icônes de
+        # conversation et la sauvegarde sur fichier tiennent sur une seule
+        # rangée. « Suggest chat » a été retiré (il ne reste que le réglage
+        # d'environnement ``KH_FEATURE_CHAT_SUGGESTION``).
         with gr.Row() as self._new_delete:
-            self.cb_suggest_chat = gr.Checkbox(
-                value=False,
-                label="Suggest chat",
-                min_width=10,
-                scale=6,
-                elem_id="suggest-chat-checkbox",
-                container=False,
-                visible=not KH_DEMO_MODE,
-            )
             self.cb_is_public = gr.Checkbox(
                 value=False,
                 label="Share this conversation",
@@ -142,6 +138,17 @@ class ConversationControl(BasePage):
                     size="sm",
                     elem_classes=["no-background", "body-text-color"],
                     elem_id="new-conv-button",
+                )
+                # Sauvegarde de la partie « Chat » (export, jamais relu) :
+                # toutes les conversations de l'utilisateur — messages,
+                # réglages du chat, dates. Le fichier est réécrit à chaque
+                # clic. Placée à côté des trois icônes de conversation.
+                self.btn_chat_save = gr.Button(
+                    "Save preset to file",
+                    min_width=10,
+                    scale=2,
+                    size="sm",
+                    elem_id="chat-save-button",
                 )
             else:
                 self.btn_new = gr.Button(
@@ -198,26 +205,22 @@ class ConversationControl(BasePage):
                 visible=False,
             )
 
-        # Sauvegarde de la partie « Chat » (export, jamais relu) : toutes
-        # les conversations de l'utilisateur — messages, réglages du chat,
-        # dates. Le fichier est réécrit à chaque clic.
-        with gr.Row():
-            self.btn_chat_save = gr.Button("Save conversations to file", size="sm")
-        self.chat_save_status = gr.Markdown()
+        if not KH_DEMO_MODE:
+            self.chat_save_status = StatusMarkdown()
 
-        def _save_conversations(user_id):
-            from ktem.saves import dump_conversations, save_part, saved_message
+            def _save_conversations(user_id):
+                from ktem.saves import dump_conversations, save_part, saved_message
 
-            return saved_message(
-                save_part("chat.json", "Chat", dump_conversations(user_id))
+                return saved_message(
+                    save_part("chat.json", "Chat", dump_conversations(user_id))
+                )
+
+            self.btn_chat_save.click(
+                _save_conversations,
+                inputs=[self._app.user_id],
+                outputs=[self.chat_save_status],
+                show_progress="hidden",
             )
-
-        self.btn_chat_save.click(
-            _save_conversations,
-            inputs=[self._app.user_id],
-            outputs=[self.chat_save_status],
-            show_progress="hidden",
-        )
 
     def load_chat_history(self, user_id):
         """Reload chat history"""
@@ -468,16 +471,17 @@ class ConversationControl(BasePage):
         except (ImportError, AssertionError):
             user = None
 
+        # trois sorties : le bouton « nouvelle conversation », puis
+        # l'inscription et la déconnexion (la case « Suggest chat » n'existe
+        # plus, l'état vient du réglage KH_FEATURE_CHAT_SUGGESTION)
         if user:  # or user_api_key:
             return [
-                gr.update(visible=True),
                 gr.update(visible=True),
                 gr.update(visible=True),
                 gr.update(visible=False),
             ]
         else:
             return [
-                gr.update(visible=False),
                 gr.update(visible=False),
                 gr.update(visible=False),
                 gr.update(visible=True),

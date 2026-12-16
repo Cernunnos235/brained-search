@@ -32,6 +32,7 @@ from ktem.mcp.ui import MCPManagement
 from ktem.rerankings.ui import RerankingManagement
 from ktem.saves import add_export_control, save_part, saved_message_many
 from ktem.utils import plugins as plugins_api
+from ktem.utils.status import StatusMarkdown
 from sqlmodel import Session, select
 
 from .user import UserManagement
@@ -183,7 +184,7 @@ class ResourcesTab(BasePage):
         with gr.Row():
             self.btn_categories_apply = gr.Button("Save categories", variant="primary")
             self.btn_categories_reset = gr.Button("Restore default engines")
-        self.category_status = gr.Markdown()
+        self.category_status = StatusMarkdown()
         # Sauvegarde de la partie « Categories » (export, jamais relu) :
         # listes de moteurs et plugins de fournisseurs.
         add_export_control(
@@ -278,7 +279,7 @@ class ResourcesTab(BasePage):
             gr.Markdown("⚠️ " + " | ".join(str(item) for item in state["errors"]))
         if state.get("mcp"):
             gr.Markdown(f"*{state['mcp']}*")
-        self.plugins_status = gr.Markdown()
+        self.plugins_status = StatusMarkdown()
 
         self.plugin_select = gr.Dropdown(
             label="Plugin",
@@ -302,9 +303,7 @@ class ResourcesTab(BasePage):
             self.btn_plugin_enable_disk = gr.Button(
                 "Enable on disk only", size="sm", scale=0
             )
-            self.btn_plugin_unlist = gr.Button(
-                "Remove from list", size="sm", scale=0
-            )
+            self.btn_plugin_unlist = gr.Button("Remove from list", size="sm", scale=0)
         gr.Markdown(
             "*“Enable” performs both required actions: `enabled = true` **and** addition to the persisted allowlist. “Enable on disk only” does not touch the list: the plugin therefore stays inactive for search.*"
         )
@@ -337,15 +336,13 @@ class ResourcesTab(BasePage):
                 )
                 self.btn_url_plugin_test = gr.Button("Tester", size="sm")
                 self.btn_url_plugin_activate = gr.Button("Enable", size="sm")
-            self.url_plugin_status = gr.Markdown()
+            self.url_plugin_status = StatusMarkdown()
 
             gr.Markdown(
                 "*Drafts*: the current definition (validated URL, derived name, manifest and configuration) is saved under `saves/plugin_drafts/` — **nothing is installed**, no code runs and the allowlist is untouched. Review, compare, then “Install this draft” (disabled) or “Create” once the definition suits you."
             )
             with gr.Row():
-                self.btn_url_plugin_draft_save = gr.Button(
-                    "Save draft", size="sm"
-                )
+                self.btn_url_plugin_draft_save = gr.Button("Save draft", size="sm")
                 self.chk_url_plugin_draft_overwrite = gr.Checkbox(
                     label="Overwrite draft with the same name",
                     value=False,
@@ -365,14 +362,12 @@ class ResourcesTab(BasePage):
                     interactive=True,
                     scale=2,
                 )
-                self.btn_url_plugin_draft_load = gr.Button(
-                    "Load into form", size="sm"
-                )
+                self.btn_url_plugin_draft_load = gr.Button("Load into form", size="sm")
                 self.btn_url_plugin_draft_install = gr.Button(
                     "Install this draft (disabled)", size="sm"
                 )
                 self.btn_url_plugin_draft_refresh = gr.Button("Refresh", size="sm")
-            self.url_plugin_draft_status = gr.Markdown()
+            self.url_plugin_draft_status = StatusMarkdown()
 
         with gr.Accordion("Configuration (config.toml)", open=False):
             gr.Markdown(
@@ -399,9 +394,7 @@ class ResourcesTab(BasePage):
                 )
             with gr.Row():
                 self.plugin_profiles = gr.Textbox(
-                    label=(
-                        "profiles (comma-separated: fast, balanced, extended)"
-                    ),
+                    label=("profiles (comma-separated: fast, balanced, extended)"),
                     value=", ".join(
                         first_plugin.get("profiles") or plugins_api.PIPELINE_PROFILES
                     ),
@@ -421,7 +414,7 @@ class ResourcesTab(BasePage):
                 self.btn_plugin_config_save = gr.Button(
                     "Save configuration", size="sm", variant="primary"
                 )
-            self.plugin_config_status = gr.Markdown()
+            self.plugin_config_status = StatusMarkdown()
 
         with gr.Accordion("Files (working copy)", open=False):
             gr.Markdown(
@@ -446,7 +439,7 @@ class ResourcesTab(BasePage):
                 self.btn_plugin_file_save = gr.Button(
                     "Save file", size="sm", variant="primary"
                 )
-            self.plugin_files_status = gr.Markdown()
+            self.plugin_files_status = StatusMarkdown()
 
         with gr.Accordion("Validate and test (activation unchanged)", open=False):
             gr.Markdown(
@@ -460,12 +453,8 @@ class ResourcesTab(BasePage):
                 lines=2,
             )
             self.plugin_test_keywords = gr.Textbox(
-                label=(
-                    "Keyword sets (one per line, terms separated by commas)"
-                ),
-                value=(
-                    "python 3.14 release notes\npython 3.14 changelog"
-                ),
+                label=("Keyword sets (one per line, terms separated by commas)"),
+                value=("python 3.14 release notes\npython 3.14 changelog"),
                 lines=2,
             )
             self.plugin_test_languages = gr.Textbox(
@@ -525,7 +514,7 @@ class ResourcesTab(BasePage):
                 label="I understand that this replaces the executed files",
                 value=False,
             )
-            self.plugin_versions_status = gr.Markdown()
+            self.plugin_versions_status = StatusMarkdown()
 
         with gr.Accordion("Import / export", open=False):
             gr.Markdown(
@@ -548,14 +537,16 @@ class ResourcesTab(BasePage):
                     label="Replace plugin with the same name",
                     value=False,
                 )
-            self.plugin_import_status = gr.Markdown()
+            self.plugin_import_status = StatusMarkdown()
 
         with gr.Accordion("Create a plugin skeleton", open=False):
             gr.Markdown(
                 "Creates `manifest.json`, `plugin.py`, `config.toml` and `README.md` with neutral values; edit them afterwards. For a simple web source, prefer “Create a plugin from a URL”."
             )
             with gr.Row():
-                self.new_plugin_name = gr.Textbox(label="Name", placeholder="mon_plugin")
+                self.new_plugin_name = gr.Textbox(
+                    label="Name", placeholder="mon_plugin"
+                )
                 self.new_plugin_target = gr.Dropdown(
                     label="Target",
                     choices=list(plugins_api.TARGETS),
@@ -575,7 +566,7 @@ class ResourcesTab(BasePage):
                     ),
                 )
             self.btn_plugin_create = gr.Button("Create", size="sm", variant="primary")
-            self.plugin_create_status = gr.Markdown()
+            self.plugin_create_status = StatusMarkdown()
 
         with gr.Accordion("Plugin download page", open=False):
             gr.Markdown(
@@ -597,7 +588,7 @@ class ResourcesTab(BasePage):
                     "Shown only; the app does not fetch it. Download the ZIP, then use “Import a plugin archive” above."
                 ),
             )
-            self.plugins_download_status = gr.Markdown()
+            self.plugins_download_status = StatusMarkdown()
 
         # Export de la vue d'ensemble (jamais relu) : racine, allowlist et
         # métadonnées de chaque plugin.
@@ -729,9 +720,7 @@ class ResourcesTab(BasePage):
         if not name:
             return "Select a plugin first."
         if not confirmed:
-            return (
-                "⚠️ Tick the trust checkbox first: enabling a plugin runs its Python code in the search process."
-            )
+            return "⚠️ Tick the trust checkbox first: enabling a plugin runs its Python code in the search process."
         root = self._plugin_root_value()
         state = plugins_api.safe_dashboard_state()
         allowlist = list(state["allowlist"])
@@ -772,9 +761,7 @@ class ResourcesTab(BasePage):
         if errors:
             message += "\n\n⚠️ " + "; ".join(errors)
         message += "\n\n**Hosted MCP status**: " + self._restart_hosted_mcp()
-        message += (
-            "\n\n*The direct call from “Unified search” is independent of the MCP restart: it uses the same pipeline services.*"
-        )
+        message += "\n\n*The direct call from “Unified search” is independent of the MCP restart: it uses the same pipeline services.*"
         return message
 
     def enable_plugin_on_disk(self, name):
@@ -888,9 +875,7 @@ class ResourcesTab(BasePage):
         if not name or not filename:
             return "Select a plugin and a file first."
         if not confirmed:
-            return (
-                "⚠️ Tick “I have read this file” first: writing `plugin.py` changes the code that will run."
-            )
+            return "⚠️ Tick “I have read this file” first: writing `plugin.py` changes the code that will run."
         try:
             plugins_api.write_plugin_file(
                 self._plugin_root_value(), name, filename, content or ""
@@ -1040,9 +1025,7 @@ class ResourcesTab(BasePage):
             "unknown",
         )
         network = (
-            " ; network **granted for this test only**"
-            if bool(allow_network)
-            else ""
+            " ; network **granted for this test only**" if bool(allow_network) else ""
         )
         return (
             f"Authorization token for **{name}** (valid once, expires at "
@@ -1152,13 +1135,9 @@ class ResourcesTab(BasePage):
         if not name:
             return "Select a plugin first."
         if not version:
-            return (
-                "Choose a version first (or “Return to working files”)."
-            )
+            return "Choose a version first (or “Return to working files”)."
         if not confirmed:
-            return (
-                "⚠️ Tick the confirmation first: the loader will run the selected version."
-            )
+            return "⚠️ Tick the confirmation first: the loader will run the selected version."
         try:
             plugins_api.activate_version(self._plugin_root_value(), name, version)
         except Exception as exc:  # noqa: BLE001
@@ -1169,9 +1148,7 @@ class ResourcesTab(BasePage):
         if not name:
             return "Select a plugin first."
         if not confirmed:
-            return (
-                "⚠️ Tick the confirmation first: the loader will run the working files instead of the active snapshot."
-            )
+            return "⚠️ Tick the confirmation first: the loader will run the working files instead of the active snapshot."
         try:
             plugins_api.activate_version(self._plugin_root_value(), name, None)
         except Exception as exc:  # noqa: BLE001
@@ -1522,7 +1499,7 @@ class ResourcesTab(BasePage):
         with gr.Row():
             self.btn_mcp_tools_apply = gr.Button("Apply", variant="primary")
             self.btn_mcp_tools_all = gr.Button("Enable all")
-        self.mcp_tools_status = gr.Markdown()
+        self.mcp_tools_status = StatusMarkdown()
 
         # Sauvegardes de la partie « MCP tools » (exports, jamais relus) :
         # la sélection d'un côté, un fichier par outil — avec leurs
@@ -1545,7 +1522,7 @@ class ResourcesTab(BasePage):
             self.btn_tool_files_save = gr.Button(
                 "Save each tool (with its settings) to its file", size="sm", scale=0
             )
-        self.tool_files_status = gr.Markdown()
+        self.tool_files_status = StatusMarkdown()
 
     def save_tool_files(self):
         """Un fichier par outil (exports) : coche, libellé, réglages en vigueur.

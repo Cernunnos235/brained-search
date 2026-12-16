@@ -35,6 +35,7 @@ from brained_search.llm_providers import (
     test_connection,
     update_provider,
 )
+from ktem.utils.status import StatusMarkdown
 
 logger = logging.getLogger(__name__)
 
@@ -264,7 +265,7 @@ def _provider_card(provider_id: str, entry: Mapping[str, Any]) -> None:
         save_models = gr.Button("Save models", size="sm")
         with gr.Row():
             test = gr.Button("Test connection", size="sm")
-        message = gr.Markdown()
+        message = StatusMarkdown()
         save_models.click(
             lambda rows, pid=provider_id: _save_models(pid, rows),
             inputs=[models],
@@ -344,7 +345,7 @@ def build_providers_section() -> None:
                 placeholder="mistral-small-latest, qwen4:8b",
             )
             add_btn = gr.Button("Add", size="sm")
-            add_message = gr.Markdown()
+            add_message = StatusMarkdown()
             add_btn.click(
                 _add_new_provider,
                 inputs=[new_id, new_label, new_base, new_key_env, new_models],

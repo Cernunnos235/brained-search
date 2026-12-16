@@ -63,7 +63,9 @@ function run() {
     setting_tab_nav_bar.appendChild(setting_close_button);
   }
 
-  let default_conv_column_min_width = "min(260px, 100%)";
+  // la colonne de gauche porte les conversations, l'agent, le modèle, les
+  // collections et les réglages du chat : 320 px (voir main.css)
+  let default_conv_column_min_width = "min(320px, 100%)";
   conv_column.style.minWidth = default_conv_column_min_width;
 
   globalThis.toggleChatColumn = () => {
@@ -80,16 +82,8 @@ function run() {
 
   chat_column.insertBefore(chat_expand_button, chat_column.firstChild);
 
-  // move use mind-map checkbox
-  let mindmap_checkbox = document.getElementById("use-mindmap-checkbox");
-  let citation_dropdown = document.getElementById("citation-dropdown");
-  let chat_setting_panel = document.getElementById("chat-settings-expand");
-  chat_setting_panel.insertBefore(
-    mindmap_checkbox,
-    chat_setting_panel.childNodes[2]
-  );
-  chat_setting_panel.insertBefore(citation_dropdown, mindmap_checkbox);
-
+  // « Chat settings » (citations, mindmap) vit dans la colonne de gauche, avec
+  // ses libellés : plus rien à déplacer dans le panneau central
   // move share conv checkbox
   let report_div = document.querySelector(
     "#report-accordion > div:nth-child(3) > div:nth-child(1)"
@@ -98,16 +92,6 @@ function run() {
   if (share_conv_checkbox) {
     report_div.insertBefore(share_conv_checkbox, report_div.querySelector("button"));
   }
-
-  // create slider toggle
-  const is_public_checkbox = document.getElementById("suggest-chat-checkbox");
-  const label_element = is_public_checkbox.getElementsByTagName("label")[0];
-  const checkbox_span = is_public_checkbox.getElementsByTagName("span")[0];
-  new_div = document.createElement("div");
-
-  label_element.classList.add("switch");
-  is_public_checkbox.appendChild(checkbox_span);
-  label_element.appendChild(new_div);
 
   // clpse
   globalThis.clpseFn = (id) => {

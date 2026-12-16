@@ -47,6 +47,11 @@ class BaseApp:
         dir_assets = Path(__file__).parent / "assets"
         with (dir_assets / "css" / "main.css").open() as fi:
             self._css = fi.read()
+            # Les polices embarquées sont servies par la route /file= de Gradio :
+            # le préfixe dépend du montage (mode démo sous /app), comme pour
+            # pdf_viewer.js. Un chemin relatif ne marcherait pas : la feuille
+            # est inlinée dans la page.
+            self._css = self._css.replace("GR_FILE_ROOT_PATH", BASE_PATH)
         with (dir_assets / "js" / "main.js").open() as fi:
             self._js = fi.read()
             self._js = self._js.replace("KH_APP_VERSION", self.app_version)
@@ -127,10 +132,10 @@ class BaseApp:
             if "reasoning" in functionality:
                 for rid, rdec in functionality["reasoning"].items():
                     unique_rid = f"{extension_declaration['id']}/{rid}"
-                    self.default_settings.reasoning.options[
-                        unique_rid
-                    ] = BaseSettingGroup(
-                        settings=rdec["settings"],
+                    self.default_settings.reasoning.options[unique_rid] = (
+                        BaseSettingGroup(
+                            settings=rdec["settings"],
+                        )
                     )
 
     def declare_event(self, name: str):
