@@ -274,6 +274,17 @@ Quatre constats de cette passe :
 - **Le jeton n'est jamais sur la ligne de commande** : le helper éphémère lit
   `github-token/github-token` (§8.7).
 
+### Sauvegarde locale du 2026-12-16 (41ᵉ passe — sauvegarde seule, aucun push)
+
+| Étape          | Résultat                                                                                                                                                                                                                                                                                            |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| état de départ | arbre **propre** sur `feat/providers-ui` (= `0906b08`, à jour avec `origin`) : **rien à commiter**, seul `Nouveau dossier/` reste non suivi (choix du §40) ; deux branches locales en avance, `feat/saves-named-store` (+1, `742f8ac`) et `patch/plugins-bridge-allowlist` (+2, `e5000e9`) |
+| archive locale | `~/brained-search-sauv-20261216.zip` — 33 Mo, 4 278 fichiers, arbre de travail entier moins `.git/`, `.venv/`, `__pycache__/` et `ktem_app_data/huggingface/` (cache de modèles de 759 Mo, retéléchargeable) ; `unzip -t` sans erreur                                                       |
+| colis git      | `~/brained-search-20261216.bundle` — `git bundle create --all` (15 Mo), vérifié par `git bundle verify` (« historique complet ») : les commits non poussés des deux branches sont donc sauvegardés hors de `.git/`                                                                                  |
+| publication    | **aucun push** (demandé) : les deux branches en avance restent locales, `feat/providers-ui` n'avait rien à envoyer                                                                                                                                                                                 |
+
+Deux points à retenir : le cache `ktem_app_data/huggingface/` (759 Mo) n'entre plus dans l'archive — sinon elle passe de 33 Mo à 997 Mo pour des poids reproductibles ; et `1.md`/`4.md` n'ont pas bougé, faute de modification de code dans cette passe (le document d'état reste `1.md`, `4.md` vivant hors arbre dans `Nouveau dossier/`).
+
 ---
 
 ## 8.7 Où stocker les jetons (jamais dans le dépôt)
