@@ -285,6 +285,20 @@ Quatre constats de cette passe :
 
 Deux points à retenir : le cache `ktem_app_data/huggingface/` (759 Mo) n'entre plus dans l'archive — sinon elle passe de 33 Mo à 997 Mo pour des poids reproductibles ; et `1.md`/`4.md` n'ont pas bougé, faute de modification de code dans cette passe (le document d'état reste `1.md`, `4.md` vivant hors arbre dans `Nouveau dossier/`).
 
+### Sauvegarde et mise en ligne du 2026-12-18 (42ᵉ passe)
+
+| Étape             | Résultat                                                                                                                                                                                                                                                                                                                                                                              |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| état de départ    | `feat/providers-ui` = `5f6bba9`, à jour avec `origin` ; quatre fichiers modifiés (le serveur MCP et trois tests), `Nouveau dossier/` toujours non suivi (choix du §40)                                                                                                                                                                                                                  |
+| sauvegarde locale | commit **`399c2cc`** — `fast_search` n'expose plus que l'intention de recherche (17 → 6 paramètres) et la réponse MCP perd `trace`, `request`, `quote` et l'`answer` d'une recherche brute (**−28 %** sur 26 extraits) ; aucun autre fichier de code touché                                                                                                                          |
+| tests             | relancés **avant** la sauvegarde : **1 334** `libs/brained_search` (1 échec antérieur à HEAD, `test_pipeline::ClaimVerificationTests::test_only_real_supporting_evidence_is_kept`, vérifié par `git stash`) et **540** `libs/ktem/ktem_tests`                                                                                                                                          |
+| publication       | `git push origin feat/providers-ui` → `+ 5f6bba9...399c2cc` ; `refs/heads/feat/providers-ui` distant vérifié à `399c2cc`. Authentification par helper éphémère lisant `github-token/github-token` — le jeton ne passe pas sur la ligne de commande (§8.7)                                                                                                                                |
+| hors dépôt        | `4.md` mis à jour (en-tête daté + §4.59, mesures comprises) dans `Nouveau dossier/` : toujours non suivi, et donc **non sauvegardé par le commit** — c'est le seul travail de cette passe qui vit uniquement sur le disque local                                                                                                                                                        |
+
+Cette section est commitée **après** `399c2cc`, sur la même branche : la révision
+publiée du fichier ne la contient pas encore, exactement comme les sections
+précédentes.
+
 ---
 
 ## 8.7 Où stocker les jetons (jamais dans le dépôt)
