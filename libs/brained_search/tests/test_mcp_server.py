@@ -370,7 +370,11 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(body["partial"])
         self.assertEqual([p["id"] for p in body["passages"]], ["w1"])
         self.assertEqual(body["partial_errors"][0]["stage"], "deadline")
-        self.assertIn("already read", body["answer"])
+        # recherche brute : pas de texte de réponse ni de doublons, la raison
+        # d'une liste vide est dans ``partial_errors``
+        self.assertNotIn("answer", body)
+        self.assertNotIn("trace", body)
+        self.assertNotIn("quote", body["passages"][0])
 
     async def test_hard_guard_keeps_parallel_extracts(self):
         """La garde d'échéance rend aussi les extraits Parallel déjà reçus.
@@ -507,7 +511,11 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         raw_request = orchestrator.raw_requests[0]
         self.assertEqual(raw_request.sources, ["rag", "web"])
         self.assertEqual(raw_request.profile, "fast", "profil fast par défaut")
-        self.assertIn("raw ok", str(result))
+        body = json.loads(result[0].text)
+        self.assertIn("passages", body)
+        self.assertNotIn(
+            "answer", body, "recherche brute : les passages sont la réponse"
+        )
 
         web_only = _FakeOrchestrator()
         server = create_server(web_only)
@@ -605,6 +613,88 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         payload = json.loads((await server.call_tool("settings", {}))[0].text)
         for setting in hidden:
             self.assertNotIn(setting, payload["advanced_parameters"], setting)
+
+    async def test_fast_search_schema_is_the_search_intent(self):
+        """``fast_search`` n'expose que l'intention de recherche.
+
+        Les interrupteurs de fournisseurs (Decodo, ReefAPI, Bright Data,
+        LangSearch, AnySearch, Parallel, Keenable, SerpApi) et le réglage
+        d'usage se règlent dans le GUI : les exposer payait leur description à
+        chaque ``tools/list`` et laissait un modèle croire qu'il devait choisir
+        un fournisseur. ``brained_search`` et ``deep_brained_search`` gardent
+        les paramètres avancés, documentés à la demande par ``settings``.
+        """
+        server = create_server(_FakeOrchestrator())
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        self.assertEqual(
+            sorted(tools["fast_search"].inputSchema["properties"]),
+            [
+                "brief",
+                "collections",
+                "exclude_domains",
+                "include_domains",
+                "keyword_sets",
+                "max_urls",
+            ],
+        )
+        for name in ("brained_search", "deep_brained_search"):
+            self.assertIn("quota_mode", tools[name].inputSchema["properties"], name)
+
+    async def test_result_payload_drops_debug_and_duplicates(self):
+        """La réponse ne porte ni trace, ni écho de la requête, ni doublon.
+
+        Mesuré sur ``fast_search`` (26 extraits) : ``answer`` recopiait en texte
+        les passages, ``quote`` répétait les 300 premiers caractères de
+        ``text``, ``trace`` et ``request`` sont les données de debug de l'onglet
+        « Unified search ». ``search_id`` reste : c'est lui qui ouvre
+        ``get_source``.
+        """
+
+        class _Rich(_FakeOrchestrator):
+            def _result(self, answer: str):
+                from brained_search.models import Passage, SearchResult, Trace
+
+                return SearchResult(
+                    search_id="abc123",
+                    answer=answer,
+                    passages=[
+                        Passage(
+                            id="w1",
+                            kind="web",
+                            text="un extrait complet",
+                            quote="un extrait",
+                            source="https://a.example/page",
+                            url="https://a.example/page",
+                        )
+                    ],
+                    trace=Trace(queries=["rag"]),
+                    request={"profile": "fast", "raw": True},
+                )
+
+            async def research(self, request):
+                self.requests.append(request)
+                return self._result("synthèse")
+
+            async def research_raw(self, request):
+                self.raw_requests.append(request)
+                return self._result("liste textuelle des extraits")
+
+        server = create_server(_Rich())
+        arguments = {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]}
+        for tool_name in ("fast_search", "brained_search"):
+            body = json.loads((await server.call_tool(tool_name, arguments))[0].text)
+            self.assertEqual(body["search_id"], "abc123", tool_name)
+            self.assertEqual(body["passages"][0]["text"], "un extrait complet")
+            self.assertNotIn("quote", body["passages"][0], tool_name)
+            self.assertNotIn("trace", body, tool_name)
+            self.assertNotIn("request", body, tool_name)
+        # une synthèse reste une réponse : seul le chemin brut la retire
+        raw = json.loads((await server.call_tool("fast_search", arguments))[0].text)
+        self.assertNotIn("answer", raw)
+        synthesised = json.loads(
+            (await server.call_tool("brained_search", arguments))[0].text
+        )
+        self.assertEqual(synthesised["answer"], "synthèse")
 
     async def test_rag_search_results_served_by_get_source(self):
         orchestrator = _FakeOrchestrator(_RecordingBackend())
@@ -741,7 +831,10 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
             for advanced in ("langsearch_enabled", "use_reranker", "use_cache"):
                 self.assertNotIn(advanced, description, name)
                 if advanced == "langsearch_enabled":
-                    self.assertIn(advanced, properties, name)
+                    # ``fast_search`` ne l'accepte plus (schéma d'intention seule,
+                    # voir ``test_fast_search_schema_is_the_search_intent``)
+                    if name != "fast_search":
+                        self.assertIn(advanced, properties, name)
         self.assertNotIn("verify_citations", tools["brained_search"].description or "")
 
         settings_description = tools["settings"].description or ""

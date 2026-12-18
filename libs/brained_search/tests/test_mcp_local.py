@@ -92,8 +92,11 @@ class CallTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(orchestrator.requests), 1)
         self.assertEqual(orchestrator.requests[0].keyword_sets, [["searxng"]])
         payload = json.loads(result.text)
-        self.assertIn("answer", payload)
+        # recherche brute : les passages sont la réponse, sans texte recopié,
+        # sans trace ni écho de la requête (voir mcp_server.llm_payload)
         self.assertIn("passages", payload)
+        self.assertNotIn("answer", payload)
+        self.assertNotIn("trace", payload)
 
     async def test_result_is_the_text_a_client_receives(self):
         server = create_server(_FakeOrchestrator())
