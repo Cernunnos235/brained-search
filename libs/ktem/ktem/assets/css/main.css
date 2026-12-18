@@ -1,7 +1,323 @@
-@import url("https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap");
+/* ===========================================================================
+   Brained Search — feuille de style unique.
 
+   Trois passes ont cohabité ici (base Kotaemon, géométrie, console
+   « scientifique ») avec deux jeux de variables et des rayons en dur. Ce fichier
+   est désormais organisé en couches, de haut en bas :
+
+     0. polices embarquées      @font-face, fichiers locaux (aucun CDN) ;
+     1. jetons                  --brained-* : palette, rayons, polices ;
+     2. variables Gradio        dérivées des jetons (aucun doublon de règle) ;
+     3. base et atomes de mise en page (héritage Kotaemon, nettoyé) ;
+     4. barre supérieure, surfaces, champs, boutons, badges, tableaux ;
+     5. onglet Search, onglet Chat ;
+     6. animations.
+
+   Règles du fichier :
+   - aucune couleur littérale hors des blocs de jetons (:root / body.dark) ;
+   - trois rayons seulement : panneaux et champs, boutons et badges,
+     pilules (chips) ;
+   - `!important` réservé aux propriétés que Gradio écrit en style inline
+     (dimensions et flex des colonnes), jamais pour une couleur ou un rayon.
+--------------------------------------------------------------------------- */
+
+/* --- 0. polices embarquées ------------------------------------------------ */
+/* Servies depuis `libs/ktem/ktem/assets/fonts` (chemin autorisé par
+   ALLOWED_PATHS) : une installation sans accès Internet garde son identité
+   visuelle. Sous-ensemble « latin » de Google Fonts, qui couvre le français
+   (U+0000-00FF) ; les autres écritures retombent sur les familles système
+   listées dans les piles de polices des jetons.
+
+   `GR_FILE_ROOT_PATH` est remplacé au démarrage par `BASE_PATH`
+   (`ktem/app.py`), comme pour le lecteur PDF : la feuille est inlinée dans la
+   page, donc un chemin relatif pointerait sur la racine du site.
+
+   Une instance statique par graisse, pas la police variable : Google renvoie
+   la même URL pour 400/500/600/700 d'une famille variable, et déclarer une
+   plage sur un fichier qui ne la porte pas rendrait toutes les graisses
+   identiques. Neuf fichiers, 168 Ko au total. */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("GR_FILE_ROOT_PATH/file=libs/ktem/ktem/assets/fonts/inter-400.woff2")
+    format("woff2");
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("GR_FILE_ROOT_PATH/file=libs/ktem/ktem/assets/fonts/inter-500.woff2")
+    format("woff2");
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("GR_FILE_ROOT_PATH/file=libs/ktem/ktem/assets/fonts/inter-600.woff2")
+    format("woff2");
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("GR_FILE_ROOT_PATH/file=libs/ktem/ktem/assets/fonts/inter-700.woff2")
+    format("woff2");
+}
+
+@font-face {
+  font-family: "Space Grotesk";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("GR_FILE_ROOT_PATH/file=libs/ktem/ktem/assets/fonts/space-grotesk-600.woff2")
+    format("woff2");
+}
+
+@font-face {
+  font-family: "Space Grotesk";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("GR_FILE_ROOT_PATH/file=libs/ktem/ktem/assets/fonts/space-grotesk-700.woff2")
+    format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("GR_FILE_ROOT_PATH/file=libs/ktem/ktem/assets/fonts/ibm-plex-mono-400.woff2")
+    format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("GR_FILE_ROOT_PATH/file=libs/ktem/ktem/assets/fonts/ibm-plex-mono-500.woff2")
+    format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("GR_FILE_ROOT_PATH/file=libs/ktem/ktem/assets/fonts/ibm-plex-mono-600.woff2")
+    format("woff2");
+}
+
+/* --- 1. jetons ------------------------------------------------------------ */
 :root {
+  /* palette claire */
+  --brained-bg: #f6f8fb;
+  --brained-panel: #ffffff;
+  --brained-panel-hover: #eef2f7;
+  --brained-border: #c7d3e0;
+  --brained-text: #16202e;
+  --brained-muted: #64788c;
+  --brained-accent: #1ba6bd;
+  --brained-on-accent: #ffffff;
+  --brained-accent-soft: rgba(27, 166, 189, 0.1);
+  --brained-accent-ring: rgba(27, 166, 189, 0.16);
+  --brained-success: #0f9f6e;
+  --brained-warning: #b26a00;
+  --brained-error: #c22f2f;
+  --brained-bar-bg: rgba(246, 248, 251, 0.9);
+
+  /* échelle de rayons : trois valeurs, pas une de plus */
+  --brained-radius-panel: 6px; /* panneaux, cartes, champs, tableaux */
+  --brained-radius-control: 4px; /* boutons, badges, cases */
+  --brained-radius-pill: 999px; /* chips et pilules uniquement */
+
+  /* polices */
+  --brained-font-ui: "Inter", ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", sans-serif;
+  --brained-font-display: "Space Grotesk", "Inter", ui-sans-serif, system-ui,
+    sans-serif;
+  --brained-font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo,
+    Consolas, monospace;
+
+  /* hauteur utile sous la barre supérieure */
   --main-area-height: calc(100vh - 110px);
+
+  /* pictogrammes des boutons du chat : masques, donc la couleur vient du
+     bouton (`currentColor`) et suit les deux modes */
+  --brained-icon-send: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 12h15'/%3E%3Cpath d='M13 6l6 6-6 6'/%3E%3C/svg%3E");
+  --brained-icon-stop: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='6' y='6' width='12' height='12' rx='1.5' fill='black'/%3E%3C/svg%3E");
+}
+
+body.dark {
+  /* palette sombre */
+  --brained-bg: #070b12;
+  --brained-panel: #0d1420;
+  --brained-panel-hover: #111c2b;
+  --brained-border: #1d2a3b;
+  --brained-text: #e6edf5;
+  --brained-muted: #8fa3b8;
+  --brained-accent: #49d6e8;
+  --brained-on-accent: #061015;
+  --brained-accent-soft: rgba(73, 214, 232, 0.08);
+  --brained-accent-ring: rgba(73, 214, 232, 0.1);
+  --brained-success: #35d399;
+  --brained-warning: #f2b544;
+  --brained-error: #f87171;
+  --brained-bar-bg: rgba(7, 11, 18, 0.9);
+
+  /* faint top glow, the only decorative effect */
+  background-image: radial-gradient(
+    circle at 50% -20%,
+    #102637 0%,
+    transparent 38%
+  );
+}
+
+/* --- 2. variables Gradio dérivées des jetons ------------------------------ */
+/* Déclarées sur `body` et non sur `:root` : une valeur `var()` est résolue sur
+   l'élément qui la déclare, donc c'est ici que la palette de `body.dark`
+   s'applique. Ces variables remplacent les anciennes règles de doublon
+   (`textarea`, `input`, `select`, boutons primaires…) plus bas : Gradio les lit
+   déjà partout. */
+body,
+body.dark {
+  /* texte et fonds */
+  --body-background-fill: var(--brained-bg);
+  --body-text-color: var(--brained-text);
+  --body-text-color-subdued: var(--brained-muted);
+  --background-fill-primary: var(--brained-panel);
+  --background-fill-secondary: var(--brained-panel-hover);
+  --border-color-primary: var(--brained-border);
+  --border-color-accent: var(--brained-accent);
+  --color-accent: var(--brained-accent);
+  --color-accent-soft: var(--brained-accent-soft);
+  --link-text-color: var(--brained-accent);
+  --link-text-color-hover: var(--brained-accent);
+  --link-text-color-active: var(--brained-accent);
+  --link-text-color-visited: var(--brained-accent);
+  --font: var(--brained-font-ui);
+  --font-mono: var(--brained-font-mono);
+  --code-background-fill: var(--brained-panel-hover);
+
+  /* rayons : une seule échelle pour tout Gradio */
+  --radius-xxs: 2px;
+  --radius-xs: 2px;
+  --radius-sm: var(--brained-radius-control);
+  --radius-md: var(--brained-radius-panel);
+  --radius-lg: var(--brained-radius-panel);
+  --radius-xl: var(--brained-radius-panel);
+  --radius-xxl: var(--brained-radius-panel);
+  --input-radius: var(--brained-radius-panel);
+  --block-radius: var(--brained-radius-panel);
+  --container-radius: var(--brained-radius-panel);
+  --embed-radius: var(--brained-radius-panel);
+  --table-radius: var(--brained-radius-panel);
+  --button-small-radius: var(--brained-radius-control);
+  --button-large-radius: var(--brained-radius-control);
+  --checkbox-border-radius: var(--brained-radius-control);
+  --block-label-radius: var(--brained-radius-control);
+  --block-label-right-radius: var(--brained-radius-control);
+
+  /* mise en page : les conteneurs restent plats (seules les cartes de contenu
+     sont encadrées, voir `.brained-card`), les panneaux de composant le sont */
+  --block-background-fill: transparent;
+  --block-border-width: 0;
+  --block-border-color: transparent;
+  --block-shadow: none;
+  --panel-background-fill: var(--brained-panel);
+  --panel-border-color: var(--brained-border);
+  --panel-border-width: 1px;
+  --block-label-background-fill: var(--brained-panel);
+  --block-label-text-color: var(--brained-muted);
+  --block-label-border-width: 0;
+  --block-title-background-fill: transparent;
+  --block-title-text-color: var(--brained-text);
+  --block-title-border-width: 0;
+  --accordion-text-color: var(--brained-text);
+
+  /* champs : le thème Gradio part sans bordure (`--input-border-width: 0px`),
+     c'est donc ici que le filet des champs est décidé — un seul endroit pour
+     les deux modes */
+  --input-border-width: 1px;
+  --input-background-fill: var(--brained-panel);
+  --input-background-fill-focus: var(--brained-panel);
+  --input-background-fill-hover: var(--brained-panel);
+  --input-border-color: var(--brained-border);
+  --input-border-color-hover: var(--brained-muted);
+  --input-border-color-focus: var(--brained-accent);
+  --input-placeholder-color: var(--brained-muted);
+  --input-shadow: none;
+  --input-shadow-focus: 0 0 0 3px var(--brained-accent-ring);
+
+  /* cases, curseurs, chargement */
+  --checkbox-background-color: var(--brained-panel);
+  --checkbox-background-color-hover: var(--brained-panel);
+  --checkbox-border-color: var(--brained-border);
+  --checkbox-border-color-hover: var(--brained-muted);
+  --checkbox-border-color-focus: var(--brained-accent);
+  --checkbox-background-color-selected: var(--brained-accent);
+  --checkbox-border-color-selected: var(--brained-accent);
+  --checkbox-label-background-fill: transparent;
+  --checkbox-label-background-fill-hover: var(--brained-panel-hover);
+  --checkbox-label-background-fill-selected: var(--brained-accent-soft);
+  --checkbox-label-border-color: transparent;
+  --checkbox-label-border-color-hover: transparent;
+  --checkbox-label-shadow: none;
+  --slider-color: var(--brained-accent);
+  --loader-color: var(--brained-accent);
+
+  /* boutons : action = accent plat, secondaire = contour discret */
+  --button-primary-background-fill: var(--brained-accent);
+  --button-primary-background-fill-hover: var(--brained-accent);
+  --button-primary-border-color: var(--brained-accent);
+  --button-primary-border-color-hover: var(--brained-accent);
+  --button-primary-text-color: var(--brained-on-accent);
+  --button-primary-text-color-hover: var(--brained-on-accent);
+  --button-secondary-background-fill: transparent;
+  --button-secondary-background-fill-hover: var(--brained-panel-hover);
+  --button-secondary-border-color: var(--brained-border);
+  --button-secondary-border-color-hover: var(--brained-muted);
+  --button-secondary-text-color: var(--brained-text);
+  --button-secondary-text-color-hover: var(--brained-text);
+  --button-cancel-background-fill: var(--brained-error);
+  --button-cancel-background-fill-hover: var(--brained-error);
+  --button-cancel-border-color: var(--brained-error);
+  --button-cancel-text-color: var(--brained-on-accent);
+  --button-shadow: none;
+  --button-shadow-hover: none;
+  --button-shadow-active: none;
+  --button-transition: background-color 150ms ease, border-color 150ms ease,
+    color 150ms ease;
+
+  /* tableaux */
+  --table-border-color: var(--brained-border);
+  --table-even-background-fill: transparent;
+  --table-odd-background-fill: var(--brained-panel-hover);
+  --table-row-focus: var(--brained-accent-soft);
+  --stat-background-fill: var(--brained-panel-hover);
+
+  /* erreurs */
+  --error-background-fill: transparent;
+  --error-border-color: var(--brained-error);
+  --error-text-color: var(--brained-error);
+  --error-icon-color: var(--brained-error);
+}
+
+/* --- 3. base et atomes de mise en page ------------------------------------ */
+body {
+  background-color: var(--brained-bg);
+  color: var(--brained-text);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
 /* no footer */
@@ -9,59 +325,87 @@ footer {
   display: none !important;
 }
 
-/* customize scrollbar */
-::-webkit-scrollbar {
-  background: var(--background-fill-primary);
-}
-::-webkit-scrollbar-thumb {
-  background-color: var(--border-color-primary);
-  border: 4px solid transparent;
-  border-radius: 100px;
-  background-clip: content-box;
-}
-::-webkit-scrollbar-corner {
-  background: var(--background-fill-primary);
-}
-
 .gradio-container {
   max-width: 100% !important;
-  /* overflow: scroll !important;
-  height: 100% !important; */
 }
 
-/* styling for header bar */
-.header-bar {
-  background-color: transparent;
-  margin: 0px 0px 20px;
-  overflow-x: scroll;
-  display: block !important;
-  text-wrap: nowrap;
-  border: none;
+h1,
+h2,
+h3,
+h4 {
+  font-family: var(--brained-font-display);
+  font-weight: 600;
+  letter-spacing: -0.015em;
 }
-.header-bar button.selected {
-  border: none;
 
-  /* an alternative header bar style with rounded background */
-  /* background-color: var(--background-fill-primary);
+/* libellés de blocs et d'onglets : gras et espacés, sans grossir la police
+   (la densité des réglages doit tenir) */
+.block-label,
+.block-label span,
+.tab-nav button {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* focus clavier : lisible dans les deux modes, sur les champs comme ailleurs */
+.gradio-container input:focus-visible,
+.gradio-container textarea:focus-visible,
+.gradio-container select:focus-visible {
+  outline: 2px solid var(--brained-accent);
+  outline-offset: 1px;
+}
+
+/* traces, JSON et extraits techniques : la monospace du thème, partout */
+pre,
+code,
+kbd,
+samp {
+  font-family: var(--brained-font-mono);
+}
+
+/* chiffres alignés verticalement (tableaux, compteurs, latences, traces) */
+.gradio-container table,
+.gradio-container .table-wrap td,
+.gradio-container .table-wrap th,
+pre,
+code,
+.stat,
+.json-holder,
+.json-holder * {
+  font-variant-numeric: tabular-nums;
+}
+
+/* accordéons (sources, réglages repliés) : titre net, même poids que les
+   libellés de blocs */
+details > summary,
+.gradio-container .label-wrap {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+/* l'onglet actif est souligné d'un filet d'accent au lieu d'être encadré : la
+   ligne de base des libellés reste alignée, l'œil suit un seul repère */
+.tab-nav button.selected {
+  box-shadow: inset 0 -2px 0 var(--brained-accent);
+}
+
+/* customize scrollbar */
+::-webkit-scrollbar {
+  background: var(--brained-bg);
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--brained-border);
   border: 4px solid transparent;
-  border-radius: var(--radius-lg);
-  background-clip: padding-box; */
+  border-radius: var(--brained-radius-pill);
+  background-clip: content-box;
 }
 
-/* selected buttons have highlighted text */
-button.selected {
-  color: var(--block-label-text-color);
-  font-weight: bold;
+::-webkit-scrollbar-corner {
+  background: var(--brained-bg);
 }
 
-.message-row.bubble.bot-row{
-  overflow-x: auto;
-}
-
-.flex-wrap.bot {
-  overflow-x: inherit;
-}
-
+/* onglets pleine page */
 #chat-tab,
 #indices-tab,
 #settings-tab,
@@ -71,58 +415,18 @@ button.selected {
   border: none !important;
 }
 
+/* les vues denses ne doivent pas s'étaler */
 #help-tab,
 #settings-tab {
-  /* text-dense view should not be wide for readability */
   max-width: max(56vw, 900px) !important;
   margin: 0 auto !important;
 }
 
 .indices-tab,
 #resources-tab {
-  /* Other view should not be too wide */
   border: none !important;
   max-width: max(70vw, 1200px) !important;
   margin: 0 auto !important;
-}
-
-#main-chat-bot {
-  background: var(--background-fill-primary);
-  flex: auto;
-}
-
-#chat-area {
-  height: var(--main-area-height) !important;
-  column-gap: 2px !important;
-}
-
-#chat-info-panel {
-  max-height: var(--main-area-height) !important;
-  overflow: auto !important;
-  transition: all 0.4s;
-}
-
-body.dark #chat-info-panel figure>img{
-  filter: invert(100%);
-}
-
-#conv-settings-panel {
-  max-height: var(--main-area-height) !important;
-  flex-wrap: unset;
-  overflow-y: scroll !important;
-  position: sticky;
-  column-gap: 2px !important;
-  scrollbar-width: none;
-  /* Firefox */
-  -ms-overflow-style: none;
-  /* Internet Explorer 10+ */
-  transition: all 0.3s;
-}
-
-#conv-settings-panel::-webkit-scrollbar {
-  /* WebKit */
-  width: 0;
-  height: 0;
 }
 
 td {
@@ -140,13 +444,12 @@ td {
 
 mark {
   /* accent du thème, pas un vert en dur : le surlignage suit clair/sombre */
-  background-color: var(--color-accent-soft);
-  color: var(--body-text-color);
+  background-color: var(--brained-accent-soft);
+  color: var(--brained-text);
 }
 
-/* clpse */
 .clpse {
-  background-color: var(--background-fill-secondary);
+  background-color: var(--brained-panel-hover);
   font-weight: bold;
   cursor: pointer;
   padding: 3px;
@@ -156,32 +459,27 @@ mark {
   outline: none;
 }
 
-/* for setting transparent background for elements */
 .no-background {
   background-color: transparent;
   border: none;
 }
 
-/* for setting bold text for elements */
 .bold-text {
   font-weight: bold;
 }
 
-/* for setting highlighted text for elements */
 .body-text-color {
-  color: var(--body-text-color);
+  color: var(--brained-text);
 }
 
-/* for setting right-aligned buttons */
 .right-button {
   min-width: 200px !important;
   width: fit-content;
   padding-left: 20px;
   padding-right: 20px;
-  margin: 0px 0px 0px auto;
+  margin: 0 0 0 auto;
 }
 
-/* for setting height limit for buttons */
 .cap-button-height {
   max-height: 42px;
 }
@@ -191,7 +489,7 @@ mark {
   display: none !important;
 }
 
-/* Show sort button only in File list*/
+/* Show sort button only in File list */
 #file_list_view .sort-button {
   display: block !important;
 }
@@ -208,16 +506,15 @@ mark {
   right: 15px;
 }
 
-/* prevent overflow of html info panel */
-#html-info-panel {
-  overflow-x: auto !important;
-}
-
 #chat-expand-button {
   position: absolute;
   top: 6px;
   right: -10px;
   z-index: 1;
+}
+
+#html-info-panel {
+  overflow-x: auto !important;
 }
 
 #save-setting-btn {
@@ -226,30 +523,17 @@ mark {
   min-width: 100px !important;
 }
 
-#quick-setting-labels {
-  margin-top: 5px;
-  margin-bottom: -10px;
-}
-
+/* « Chat settings » (citations, mindmap) est un accordéon de la colonne de
+   gauche : les deux champs s'empilent normalement. */
+#citation-dropdown,
 #use-mindmap-checkbox {
-  position: absolute;
-  width: 110px;
-  top: 10px;
-  right: 25px;
-}
-
-#citation-dropdown {
-  width: min(25%, 100px);
-  position: absolute;
-  top: 2px;
-  left: 120px;
-  height: 35px;
+  width: 100%;
 }
 
 #quick-url textarea {
   resize: none;
   background: transparent;
-  margin-top: 0px;
+  margin-top: 0;
 }
 
 #quick-url textarea::placeholder {
@@ -260,8 +544,9 @@ mark {
   height: 110px;
 }
 
+/* icônes des boutons : la couleur du texte, donc lisible en clair et en sombre */
 span.icon {
-  color: #cecece;
+  color: var(--brained-muted);
 }
 
 .upload-button {
@@ -284,8 +569,7 @@ pdfjs-viewer-element {
   height: 100dvh;
 }
 
-/* Modal styles */
-
+/* Modal */
 .modal {
   display: none;
   position: relative;
@@ -295,22 +579,23 @@ pdfjs-viewer-element {
   width: 100%;
   height: 85dvh;
   overflow: hidden;
-  background-color: rgba(0, 0, 0, 0.4);
+  background-color: color-mix(in srgb, var(--brained-bg) 60%, transparent);
 }
 
 .modal-header {
-  padding: 0px 10px
+  padding: 0 10px;
 }
 
 .modal-content {
-  background-color: #fefefe;
+  background-color: var(--brained-panel);
+  color: var(--brained-text);
   height: 100%;
   display: flex;
   flex-direction: column;
 }
 
 .close {
-  color: #aaa;
+  color: var(--brained-muted);
   align-self: flex-end;
   font-size: 28px;
   font-weight: bold;
@@ -318,7 +603,7 @@ pdfjs-viewer-element {
 
 .close:hover,
 .close:focus {
-  color: black;
+  color: var(--brained-text);
   text-decoration: none;
   cursor: pointer;
 }
@@ -328,336 +613,22 @@ pdfjs-viewer-element {
   overflow: hidden;
 }
 
-/* Switch checkbox styles */
-
-/* #is-public-checkbox {
-  position: relative;
-  top: 4px;
-} */
-
-#suggest-chat-checkbox {
-  position: relative;
-  top: 4px;
-}
-
-.switch input {
-  position: absolute;
-  opacity: 0;
-}
-
-.switch {
-  display: inline-block;
-  /* 1 */
-  height: 1em;
-  width: 2em;
-  background: var(--border-color-primary);
-  border-radius: 1em;
-  position: relative;
-  top: 2px;
-  margin-right: 1em;
-}
-
-.switch div {
-  height: 1em;
-  width: 1em;
-  border-radius: 1em;
-  background: #FFF;
-  box-shadow: 0 0.1em 0.3em rgba(0, 0, 0, 0.3);
-  -webkit-transition: all 300ms;
-  -moz-transition: all 300ms;
-  transition: all 300ms;
-}
-
-.switch input:checked+div {
-  -webkit-transform: translate3d(100%, 0, 0);
-  -moz-transform: translate3d(100%, 0, 0);
-  transform: translate3d(100%, 0, 0);
-  background: var(--background-fill-primary);
-}
-
-.switch:has(> input:checked) {
-  background: var(--color-accent);
-}
-
-/* Bot animation */
-
-.message.bot {
-  animation: fadein 1.0s ease-in-out forwards;
-}
-
-details.evidence {
-  animation: fadein 0.3s ease-in-out forwards;
-}
-
-@keyframes fadein {
-  0% {
-    opacity: 0;
-  }
-
-  100% {
-    opacity: 100%;
-  }
-}
-
-.message a.citation {
-  color: var(--link-text-color);
-  text-decoration: none;
-}
-
-/* pop-up for file tag in chat input*/
+/* pop-up for file tag in chat input */
 .tribute-container ul {
-  background-color: var(--background-fill-primary) !important;
-  color: var(--body-text-color) !important;
-  font-family: var(--font);
+  background-color: var(--brained-panel) !important;
+  color: var(--brained-text) !important;
+  font-family: var(--brained-font-ui);
   font-size: var(--text-md);
 }
 
 .tribute-container li.highlight {
-  background-color: var(--border-color-primary) !important;
+  background-color: var(--brained-border) !important;
 }
 
-/* a fix for flickering background in Gradio DataFrame */
-tbody:not(.row_odd) {
-  background: var(--table-even-background-fill);
-}
-
-#chat-suggestion {
-  max-height: 350px;
-}
-
-#chat-suggestion table {
-  overflow: hidden;
-}
-
-#chat-suggestion table thead {
-  display: none;
-}
-
-#paper-suggestion table {
-  overflow: hidden;
-}
-
-svg.markmap {
-  width: 100%;
-  height: 100%;
-  font-family: var(--font);
-  font-size: 15px;
-}
-
-div.markmap {
-  height: 400px;
-}
-
-#google-login {
-  max-width: 450px;
-}
-
-#user-api-key-wrapper {
-  max-width: 450px;
-}
-
-#login-row {
-  display: grid;
-  place-items: center;
-}
-
-/* Boutons d'envoi (start) et d'arrêt (stop) du chat : carrés, mêmes dimensions */
-#chat-start-btn,
-#chat-stop-btn {
-  width: 46px;
-  min-width: 46px !important;
-  max-width: 46px;
-  height: 46px;
-  min-height: 46px;
-  padding: 0;
-  flex-grow: 0;
-  align-self: center;
-  font-size: 18px;
-  line-height: 46px;
-  border-radius: var(--radius-lg);
-}
-
-/* Couleurs des deux boutons : sobres, sans rouge ni accent vif. ▶ prend l'encre
-   du texte (surface pleine, glyphe inversé) ; ⏹ reste un contour, pour que
-   « arrêter » ne soit pas plus voyant que « lancer ». Les deux passent par les
-   variables du thème, donc le contraste tient dans les deux modes. */
-#chat-start-btn {
-  background: var(--body-text-color) !important;
-  border: 1px solid var(--body-text-color) !important;
-  color: var(--body-background-fill) !important;
-}
-
-#chat-start-btn:hover {
-  background: var(--body-text-color-subdued) !important;
-  border-color: var(--body-text-color-subdued) !important;
-}
-
-#chat-stop-btn {
-  background: transparent !important;
-  border: 1px solid var(--border-color-primary) !important;
-  color: var(--body-text-color-subdued) !important;
-}
-
-#chat-stop-btn:hover {
-  background: var(--background-fill-secondary) !important;
-  border-color: var(--body-text-color-subdued) !important;
-  color: var(--body-text-color) !important;
-}
-
-/* ---------------------------------------------------------------------------
-   Rendu sobre et géométrique : des repères nets, pas de néon.
-
-   Aucune couleur littérale n'entre ici. Le basculement clair/sombre se fait par
-   la classe `dark` du `body` (main.js) : une valeur en dur casserait l'un des
-   deux modes. Les accents viennent donc du thème (`assets/theme.py`).
---------------------------------------------------------------------------- */
-body {
-  -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
-}
-
-h1,
-h2,
-h3,
-h4 {
-  font-weight: 600;
-  letter-spacing: -0.015em;
-}
-
-/* libellés de blocs et de sous-onglets : gras et espacés, pour structurer
-   l'écran sans agrandir la police (la densité des réglages doit rester) */
-.block-label,
-.block-label span,
-.tab-nav button {
-  font-weight: 600;
-  letter-spacing: 0.02em;
-}
-
-/* focus clavier : le thème pose une bordure de focus de la couleur du fond des
-   champs, donc invisible ; un liseré d'accent le rend perceptible partout */
-.gradio-container input:focus-visible,
-.gradio-container textarea:focus-visible,
-.gradio-container select:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-}
-
-/* tableaux (résultats de recherche, listes de réglages) : en-têtes du même
-   poids que les libellés de blocs */
-.gradio-container table thead th {
-  font-weight: 600;
-  letter-spacing: 0.02em;
-}
-
-/* ---------------------------------------------------------------------------
-   Boutons, onglets et surfaces : géométrie nette, contraste tenu.
-
-   Même règle que le bloc précédent — uniquement des variables du thème, donc un
-   seul jeu de règles pour le clair et le sombre. Les `elem_id` (boutons de chat,
-   barre d'en-tête, « Save & Close ») gardent leurs règles dédiées plus haut :
-   rien ici ne les cible.
---------------------------------------------------------------------------- */
-.gradio-container button {
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  transition: background-color 0.15s ease, border-color 0.15s ease,
-    color 0.15s ease;
-}
-
-/* l'onglet actif est souligné d'un filet d'accent au lieu d'être encadré : la
-   ligne de base des libellés reste alignée, l'œil suit un seul repère */
-.tab-nav button.selected {
-  box-shadow: inset 0 -2px 0 var(--color-accent);
-}
-
-/* traces, JSON et extraits techniques : la monospace du thème, partout */
-pre,
-code,
-kbd,
-samp {
-  font-family: var(--font-mono);
-}
-
-/* accordéons (sources, réglages repliés) : titre net, même poids que les
-   libellés de blocs */
-details > summary {
-  font-weight: 600;
-  letter-spacing: 0.01em;
-}
-
-/* tableaux : en-tête sur le fond secondaire et filet bas, pour séparer
-   l'en-tête des données dans les deux modes */
-.gradio-container table thead th {
-  background: var(--background-fill-secondary);
-  border-bottom: 1px solid var(--border-color-primary);
-}
-
-/* barres de défilement : angle vif, comme le reste des surfaces */
-::-webkit-scrollbar-thumb {
-  border-radius: var(--radius-sm);
-}
-
-/* ---------------------------------------------------------------------------
-   Brained — "scientific research console" skin (GUI redesign).
-
-   Palette variables switch with the `dark` class on <body> (main.js theme
-   toggle), so both light and dark modes keep working; no rule below forces a
-   hardcoded color outside :root / body.dark. The cyan accent is reserved for
-   active elements, citations, focus rings and the primary action. Primary
-   buttons are flat (no green-blue gradient). Selectors target our own
-   elem_id / elem_classes wherever possible; Gradio 4.39 classes (.tab-nav,
-   .message-row, .block) are used only where they already were.
---------------------------------------------------------------------------- */
-:root {
-  --brained-bg: #f6f8fb;
-  --brained-panel: #ffffff;
-  --brained-panel-hover: #eef2f7;
-  --brained-border: #c7d3e0;
-  --brained-text: #16202e;
-  --brained-muted: #64788c;
-  --brained-accent: #1ba6bd;
-  --brained-on-accent: #ffffff;
-  --brained-accent-soft: rgba(27, 166, 189, 0.1);
-  --brained-accent-ring: rgba(27, 166, 189, 0.16);
-  --brained-success: #10b981;
-  --brained-error: #ef4444;
-  --brained-font-display: "Space Grotesk", "Inter", ui-sans-serif, system-ui,
-    sans-serif;
-}
-
-body.dark {
-  --brained-bg: #070b12;
-  --brained-panel: #0d1420;
-  --brained-panel-hover: #111c2b;
-  --brained-border: #1d2a3b;
-  --brained-text: #e6edf5;
-  --brained-muted: #8fa3b8;
-  --brained-accent: #49d6e8;
-  --brained-on-accent: #061015;
-  --brained-accent-soft: rgba(73, 214, 232, 0.08);
-  --brained-accent-ring: rgba(73, 214, 232, 0.1);
-  --brained-success: #35d399;
-  --brained-error: #f87171;
-  /* faint top glow, the only decorative effect */
-  background-image: radial-gradient(
-    circle at 50% -20%,
-    #102637 0%,
-    transparent 38%
-  );
-}
-
-body {
-  background-color: var(--brained-bg);
-  color: var(--brained-text);
-}
-
-/* wordmark + large headings */
-h1,
-h2 {
-  font-family: var(--brained-font-display);
-}
-
-/* --- compact top bar: brand left, nav center, status/theme right ----------- */
+/* --- 4. barre supérieure --------------------------------------------------- */
+/* marque à gauche, onglets au centre, version et bascule de thème à droite
+   (main.js déplace la barre d'onglets, injecte la marque et y remonte le
+   bouton de thème) */
 .header-bar {
   position: sticky;
   top: 0;
@@ -673,21 +644,11 @@ h2 {
   border: none;
   border-bottom: 1px solid var(--brained-border) !important;
   border-radius: 0 !important;
-}
-
-body.dark .header-bar {
-  background: rgba(7, 11, 18, 0.9) !important;
+  background: var(--brained-bar-bg) !important;
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
 }
 
-body:not(.dark) .header-bar {
-  background: rgba(246, 248, 251, 0.9) !important;
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-}
-
-/* brand injected by main.js as first child of the tab nav */
 .header-bar .brand {
   display: flex;
   flex-direction: column;
@@ -706,7 +667,7 @@ body:not(.dark) .header-bar {
 }
 
 .header-bar .brand .brand-sub {
-  font-family: var(--font-mono);
+  font-family: var(--brained-font-mono);
   font-size: 9.5px;
   letter-spacing: 0.24em;
   color: var(--brained-muted);
@@ -714,11 +675,12 @@ body:not(.dark) .header-bar {
 
 .header-bar button {
   border: none !important;
-  border-radius: 8px !important;
+  border-radius: var(--brained-radius-control) !important;
   background: transparent !important;
   color: var(--brained-muted) !important;
   padding: 6px 12px;
-  transition: background 150ms ease, color 150ms ease;
+  font-weight: 600;
+  transition: background-color 150ms ease, color 150ms ease;
 }
 
 .header-bar button:hover {
@@ -734,10 +696,9 @@ body:not(.dark) .header-bar {
   font-weight: 650;
 }
 
-/* right side of the bar: system status + theme toggle (moved here by main.js) */
 .header-bar .header-version {
   margin: 0 10px 0 auto;
-  font-family: var(--font-mono);
+  font-family: var(--brained-font-mono);
   font-size: 11px;
   color: var(--brained-muted);
   white-space: nowrap;
@@ -749,42 +710,52 @@ body:not(.dark) .header-bar {
   flex: 0 0 auto;
 }
 
-/* --- surfaces: panels with a hairline border ------------------------------ */
-.gradio-container .block,
-.gradio-container .form {
+/* --- 5. surfaces : mise en page plate, cartes de contenu encadrées -------- */
+/* Gradio pose `.block` sur tous les conteneurs, y compris les colonnes et les
+   corps d'accordéon : le fond et le filet viennent des variables dérivées
+   ci-dessus (plats). Une carte de contenu s'annonce par `.brained-card`. */
+.gradio-container .brained-card {
   background: var(--brained-panel);
-  border: 1px solid var(--brained-border) !important;
-  border-radius: 10px;
+  border: 1px solid var(--brained-border);
+  border-radius: var(--brained-radius-panel);
 }
 
-.gradio-container .block:hover {
-  border-color: var(--brained-muted);
+/* les tableaux sont des cartes : filet et fond, sans toucher aux lignes */
+.gradio-container .table-wrap {
+  background: var(--brained-panel);
+  border: 1px solid var(--brained-border);
+  border-radius: var(--brained-radius-panel);
 }
 
-/* --- inputs: rounded, accent focus ring ----------------------------------- */
-.gradio-container textarea,
-.gradio-container input[type="text"],
-.gradio-container select {
-  border: 1px solid var(--brained-border) !important;
-  border-radius: 10px !important;
-  background: var(--brained-panel) !important;
-  color: var(--brained-text) !important;
+/* l'en-tête de tableau reste séparé des données dans les deux modes */
+.gradio-container table thead th {
+  background: var(--brained-panel-hover);
+  border-bottom: 1px solid var(--brained-border);
 }
 
-.gradio-container textarea:focus,
-.gradio-container input[type="text"]:focus,
-.gradio-container select:focus {
-  border-color: var(--brained-accent) !important;
-  box-shadow: 0 0 0 3px var(--brained-accent-ring) !important;
+/* le survol ne change la bordure que sur les éléments réellement interactifs :
+   champs, lignes de tableau, en-tête d'accordéon. Un conteneur de mise en page
+   ne réagit pas au pointeur. */
+.gradio-container .table-wrap tbody tr:hover {
+  background: var(--brained-panel-hover);
 }
 
-/* --- flat cyan primary button (no gradient) -------------------------------- */
+.gradio-container .label-wrap:hover {
+  color: var(--brained-text);
+}
+
+/* --- 6. boutons : action en accent plat, le reste en contour -------------- */
+/* Les couleurs et la transition viennent des variables ; il ne reste ici que
+   ce que Gradio n'expose pas : le liseré de focus clavier et l'absence de
+   dégradé. */
+.gradio-container button {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
 button.primary,
 .gradio-button.primary {
-  background: var(--brained-accent) !important;
-  color: var(--brained-on-accent) !important;
-  border: none !important;
-  border-radius: 9px !important;
+  border: 1px solid var(--brained-accent) !important;
   font-weight: 650 !important;
 }
 
@@ -793,7 +764,54 @@ button.primary:hover,
   filter: brightness(1.08);
 }
 
-/* --- search page: hero, big input, source chips, results grid -------------- */
+/* --- 7. badges de statut --------------------------------------------------- */
+/* Remplacent les emojis ✅ ❌ ⚠️ 🔁 des bandeaux : pastille de 6 px + libellé
+   monospace en capitales. Le balisage est produit par
+   `ktem/utils/status.py`, la couleur par le modificateur. */
+.brained-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 6px;
+  padding: 1px 8px 1px 7px;
+  border: 1px solid var(--brained-border);
+  border-radius: var(--brained-radius-control);
+  background: var(--brained-panel);
+  font-family: var(--brained-font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  line-height: 1.6;
+  text-transform: uppercase;
+  vertical-align: baseline;
+  white-space: nowrap;
+}
+
+.brained-badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.brained-badge--ok {
+  color: var(--brained-success);
+}
+
+.brained-badge--error {
+  color: var(--brained-error);
+}
+
+.brained-badge--warn {
+  color: var(--brained-warning);
+}
+
+.brained-badge--run {
+  color: var(--brained-accent);
+}
+
+/* --- 8. onglet Search ----------------------------------------------------- */
 #search-hero {
   margin-bottom: 4px;
 }
@@ -805,10 +823,15 @@ button.primary:hover,
   margin: 0 0 4px;
 }
 
-#search-hero p {
+#search-hero p,
+#search-hero-sub p {
   color: var(--brained-muted);
   font-size: 15px;
   margin: 0;
+}
+
+#search-hero-sub {
+  margin-bottom: 10px;
 }
 
 /* the query box: 60-64px tall, prominent */
@@ -817,7 +840,29 @@ button.primary:hover,
   font-size: 15px;
 }
 
-/* "Documents + Web" as a discrete segmented control */
+/* the action sits right under the query box, full width, and is the only
+   primary button of the left column */
+#search-run-btn {
+  min-height: 44px !important;
+  font-size: 15px !important;
+}
+
+/* saisie column: wide enough for a slider row, narrow enough to leave the
+   answer the larger half of the page (30 %, capped at 440 px) */
+#search-settings-col {
+  flex: 0 0 30% !important;
+  max-width: 440px;
+  min-width: 300px;
+}
+
+@media (max-width: 1200px) {
+  #search-settings-col {
+    flex: 1 1 100% !important;
+    max-width: none;
+  }
+}
+
+/* "Documents + Web" as a discrete segmented control: the only pills of the UI */
 #search-sources {
   border: none !important;
   background: transparent !important;
@@ -836,15 +881,14 @@ button.primary:hover,
   align-items: center;
   gap: 6px;
   border: 1px solid var(--brained-border);
-  border-radius: 999px;
+  border-radius: var(--brained-radius-pill);
   padding: 3px 12px;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--brained-muted);
   background: var(--brained-panel);
   cursor: pointer;
-  transition: border-color 150ms ease, color 150ms ease,
-    background 150ms ease;
+  transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
 }
 
 #search-sources .wrap label:hover {
@@ -858,7 +902,7 @@ button.primary:hover,
   background: var(--brained-accent-soft);
 }
 
-/* results: wide center column for the answer, ~380px right column of proofs */
+/* results: wide center column for the answer, 380px right column of proofs */
 .search-results-row {
   align-items: flex-start;
 }
@@ -871,37 +915,72 @@ button.primary:hover,
   flex: 0 0 380px !important;
   max-width: 380px;
   min-width: 0;
-  border-left: 1px solid var(--brained-border);
-  padding-left: 16px;
+  background: var(--brained-panel);
+  border: 1px solid var(--brained-border);
+  border-radius: var(--brained-radius-panel);
+  padding: 12px 14px;
 }
 
 @media (max-width: 1100px) {
   #search-evidence-panel {
     flex: 1 1 100% !important;
     max-width: none;
-    border-left: none;
-    padding-left: 0;
   }
 }
 
-/* --- chat layout: 260px conversations, ~850px reading, retractable right --- */
+/* --- 9. onglet Chat ------------------------------------------------------- */
+/* colonne de gauche : conversations, agent/modèle, réglages, collections */
 #conv-settings-panel {
-  flex: 0 0 260px !important;
-  max-width: 260px;
+  flex: 0 0 320px !important;
+  max-width: 320px;
   min-width: 0;
+  max-height: var(--main-area-height) !important;
+  flex-wrap: unset;
+  overflow-y: auto !important;
+  position: sticky;
+  column-gap: 2px !important;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  transition: flex-grow 200ms ease;
 }
 
+#conv-settings-panel::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+#main-chat-bot {
+  background: var(--brained-panel);
+  flex: auto;
+}
+
+/* zone de lecture : base 0 pour que la rangée (flex-wrap) garde les trois
+   colonnes sur une ligne */
 #chat-area {
-  max-width: 880px;
-  width: 100%;
-  margin: 0 auto;
-  min-width: 0;
+  flex: 1 1 0% !important;
+  max-width: none;
+  width: auto !important;
+  min-width: 0 !important;
+  margin: 0;
+  height: var(--main-area-height) !important;
+  column-gap: 2px !important;
 }
 
 #chat-info-panel {
-  flex: 0 0 340px !important;
-  max-width: 340px;
+  flex: 0 0 320px !important;
+  max-width: 320px;
   min-width: 0;
+  max-height: var(--main-area-height) !important;
+  overflow: auto !important;
+  background: var(--brained-panel);
+  border: 1px solid var(--brained-border);
+  border-radius: var(--brained-radius-panel);
+  padding: 10px 12px;
+  transition: all 0.4s;
+}
+
+body.dark #chat-info-panel figure > img {
+  filter: invert(100%);
 }
 
 /* input cartouche: one rounded card holding the textarea + send/stop buttons */
@@ -909,7 +988,7 @@ button.primary:hover,
   align-items: center;
   gap: 6px;
   border: 1px solid var(--brained-border);
-  border-radius: 12px;
+  border-radius: var(--brained-radius-panel);
   background: var(--brained-panel);
   padding: 6px 8px;
 }
@@ -931,7 +1010,7 @@ button.primary:hover,
   background: var(--brained-panel-hover);
   border: 1px solid var(--brained-border);
   color: var(--brained-text);
-  border-radius: 12px;
+  border-radius: var(--brained-radius-panel);
   max-width: 82%;
 }
 
@@ -944,16 +1023,131 @@ button.primary:hover,
 /* citations: cyan, monospace, clearly visible */
 .message a.citation {
   color: var(--brained-accent) !important;
-  font-family: var(--font-mono);
+  font-family: var(--brained-font-mono);
   font-size: 0.85em;
   text-decoration: none;
 }
 
-/* metadata / technical states in monospace */
-.stat,
-.block-label span,
-.tab-nav button {
-  letter-spacing: 0.02em;
+/* Boutons d'envoi (start) et d'arrêt (stop) du chat : carrés, mêmes
+   dimensions, pictogramme en masque (aucun glyphe Unicode, dont le rendu varie
+   selon l'OS ; la couleur suit le bouton). */
+#chat-start-btn,
+#chat-stop-btn {
+  width: 46px;
+  min-width: 46px !important;
+  max-width: 46px;
+  height: 46px;
+  min-height: 46px;
+  padding: 0;
+  flex-grow: 0;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0;
+  line-height: 0;
+  border-radius: var(--brained-radius-control);
+}
+
+#chat-start-btn::before,
+#chat-stop-btn::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  background-color: currentColor;
+  -webkit-mask: var(--brained-icon-send) center / 16px 16px no-repeat;
+  mask: var(--brained-icon-send) center / 16px 16px no-repeat;
+}
+
+/* envoi : accent plein, pictogramme dans la couleur du fond de l'accent */
+#chat-start-btn {
+  background: var(--brained-accent) !important;
+  border: 1px solid var(--brained-accent) !important;
+  color: var(--brained-on-accent) !important;
+}
+
+#chat-start-btn:hover {
+  filter: brightness(1.08);
+}
+
+/* arrêt : contour discret, « arrêter » ne doit pas être plus voyant */
+#chat-stop-btn {
+  background: transparent !important;
+  border: 1px solid var(--brained-border) !important;
+  color: var(--brained-muted) !important;
+}
+
+#chat-stop-btn::before {
+  -webkit-mask: var(--brained-icon-stop) center / 14px 14px no-repeat;
+  mask: var(--brained-icon-stop) center / 14px 14px no-repeat;
+}
+
+#chat-stop-btn:hover {
+  background: var(--brained-panel-hover) !important;
+  border-color: var(--brained-muted) !important;
+  color: var(--brained-text) !important;
+}
+
+#chat-suggestion {
+  max-height: 350px;
+}
+
+#chat-suggestion table {
+  overflow: hidden;
+}
+
+#chat-suggestion table thead {
+  display: none;
+}
+
+#paper-suggestion table {
+  overflow: hidden;
+}
+
+svg.markmap {
+  width: 100%;
+  height: 100%;
+  font-family: var(--brained-font-ui);
+  font-size: 15px;
+}
+
+div.markmap {
+  height: 400px;
+}
+
+#google-login,
+#user-api-key-wrapper {
+  max-width: 450px;
+}
+
+#login-row {
+  display: grid;
+  place-items: center;
+}
+
+/* a fix for flickering background in Gradio DataFrame */
+tbody:not(.row_odd) {
+  background: var(--table-even-background-fill);
+}
+
+/* --- 10. animations ------------------------------------------------------- */
+/* Sèches : une réponse qui s'affiche en 150 ms, pas en une seconde. */
+.message.bot {
+  animation: fadein 150ms ease-out forwards;
+}
+
+details.evidence {
+  animation: fadein 120ms ease-out forwards;
+}
+
+@keyframes fadein {
+  0% {
+    opacity: 0;
+  }
+
+  100% {
+    opacity: 1;
+  }
 }
 
 /* respect reduced-motion preferences */

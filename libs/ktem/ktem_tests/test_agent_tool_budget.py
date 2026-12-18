@@ -15,7 +15,7 @@ from brained_search.mcp_local import ToolSpec
 from ktem.brained_search_tools import ChatToolbox
 from ktem.reasoning import brained_agents as ba
 
-from kotaemon.base import LLMInterface
+from kotaemon.base import LLMInterface, SystemMessage
 
 SETTINGS = {
     "reasoning.lang": "fr",
@@ -171,3 +171,49 @@ def test_fallback_prompt_reads_config_and_names_experiments():
     assert "cannot read the live" not in prompt
     # les outils réels sont nommés, sans outil « feedback »
     assert "feedback" not in prompt
+
+
+# ---------------------------------------------------------------------------
+# État de session : le bloc rappelé ne touche ni les budgets ni le chat
+# ---------------------------------------------------------------------------
+def _history(size: int = 3) -> list[tuple[str, str]]:
+    return [(f"question {index}", f"réponse {index}") for index in range(size)]
+
+
+def test_the_session_block_does_not_change_the_tool_budget(monkeypatch):
+    """Un bloc système en plus, un seul, et exactement les mêmes tours d'outils."""
+    llm = ToolUntilAskedStopLLM()
+    pipeline, _, _ = agent_with(monkeypatch, ba.AgentOptimisationPipeline, llm)
+
+    chat_text_with_history = "".join(
+        document.content
+        for document in pipeline.stream("question", "budget", _history())
+        if document.channel == "chat" and document.content
+    )
+
+    assert bound_tool_turns(llm) == ba.OPTIMIZER_TOOL_BUDGET == 14
+    assert len(llm.calls) == ba.OPTIMIZER_TOOL_BUDGET + 1
+    for entry in llm.calls:
+        systems = [
+            item for item in entry["messages"] if isinstance(item, SystemMessage)
+        ]
+        assert len(systems) == 1
+        assert "## Session state" in systems[0].content
+    # le texte de chat porte la réponse puis le rappel d'appels, jamais l'état
+    assert chat_text_with_history.startswith("The final answer.")
+    assert "Session state" not in chat_text_with_history
+
+
+def test_the_session_block_never_reaches_the_chat_channel(monkeypatch):
+    """L'état est du contexte système : il ne s'affiche jamais dans la réponse."""
+    llm = ToolUntilAskedStopLLM()
+    pipeline, _, _ = agent_with(monkeypatch, ba.AgentRapidePipeline, llm)
+
+    documents = list(pipeline.stream("question", "chat", _history()))
+
+    chat = "".join(d.content for d in documents if d.channel == "chat" and d.content)
+    info = "".join(d.content for d in documents if d.channel == "info" and d.content)
+    assert chat.startswith("The final answer.")
+    assert "Session state" not in chat
+    assert "Session state" not in info
+    assert bound_tool_turns(llm) == ba.MAX_TOOL_STEPS == 6

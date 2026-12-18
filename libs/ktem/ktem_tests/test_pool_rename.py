@@ -117,5 +117,5 @@ def test_flowsettings_pools_use_precise_model_names():
 
 
 def test_first_agent_name():
-    """Le premier agent s'appelle « Chat agent with quick search »."""
-    assert AgentRapidePipeline.get_info()["name"] == "Chat agent with quick search"
+    """Le premier agent s'appelle « Chat and search »."""
+    assert AgentRapidePipeline.get_info()["name"] == "Chat and search"

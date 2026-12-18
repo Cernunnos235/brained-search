@@ -62,9 +62,11 @@ Un seul serveur, trois modes de service choisis au lancement (`app.py:17-32`,
 | `libs/ktem/ktem/pages/resources/__init__.py`           | 1943   | onglet Resources : Index Collections, LLMs, Embeddings, Rerankings, Categories, Plugins, MCP … |
 | `libs/ktem/ktem/pages/chat/`                           | 2255   | onglet Chat (panneau, contrôles, suggestions, rapport)                                         |
 | `libs/ktem/ktem/pages/setup.py`, `login.py`, `help.py` | 699    | premier démarrage, connexion, aide                                                             |
-| `libs/ktem/ktem/assets/css/main.css`                   | 596    | styles, classes utilitaires, `--main-area-height`, repères géométriques                        |
+| `libs/ktem/ktem/assets/css/main.css`                   | 1110   | **feuille unique** : `@font-face`, jetons `--brained-*`, variables Gradio dérivées, atomes, composants, pages |
 | `libs/ktem/ktem/assets/js/main.js`                     | 355    | déplacement de boutons dans le DOM, globals appelés depuis Python (`toggleChatColumn`, …), thème persistant |
-| `libs/ktem/ktem/assets/theme.py`                       | 191    | `KotaemonTheme` (dérivé de `gradio.themes.Soft`) : polices, palette, rayons, clair + sombre    |
+| `libs/ktem/ktem/assets/theme.py`                       | 195    | `KotaemonTheme` (dérivé de `gradio.themes.Soft`) : familles locales, palette, rayons, clair + sombre |
+| `libs/ktem/ktem/assets/fonts/`                         | 9 fichiers | `.woff2` embarqués (Inter 400/500/600/700, Space Grotesk 600/700, IBM Plex Mono 400/500/600), servis par `/file=` |
+| `libs/ktem/ktem/utils/status.py`                       | 82     | `StatusMarkdown` : remplace ✅/❌/⚠️/🔁 par les badges `.brained-badge` **au rendu**            |
 | `libs/ktem/ktem/settings.py`                           | 166    | `SettingItem` / `BaseSettingGroup` : le contrat de données des réglages                        |
 | `flowsettings.py`                                      | 971    | valeurs `KH_*` lues à l'import : nom, docstrings, réglages exposés                             |
 | `libs/ktem/ktem_tests/test_app_ui_builds.py`           | 119    | **construit toute l'UI** et vérifie que les contrôles existent et sont câblés                  |
@@ -132,7 +134,7 @@ adressent directement. Consommés par le JS (vérifié par `grep` sur
 `info-expand`, `chat-expand-button`, `main-chat-bot`, `conv-settings-panel`,
 `settings-tab` (`.tab-nav`), `save-setting-btn`, `use-mindmap-checkbox`,
 `citation-dropdown`, `chat-settings-expand`, `is-public-checkbox`,
-`suggest-chat-checkbox`, `clpse-btn-*`, `chat-input`, `toggle-dark-button`. Consommés par le CSS :
+`clpse-btn-*`, `chat-input`, `toggle-dark-button`. Consommés par le CSS :
 `chat-tab`, `indices-tab`, `settings-tab`, `help-tab`, `resources-tab`,
 `login-tab`, `file_list_view`, `toggle-dark-button`, `save-setting-btn`, etc.
 
@@ -291,13 +293,15 @@ avec le `RuntimeError`, c'est le garde-fou.
 
 `pages/brained_search.py` fait 3268 lignes pour un seul écran. Structure :
 
-- **colonne de saisie (`scale=1`)** : brief, mots-clés, plan auto (sel_LLM),
-  sources, profil, collections, sum_LLM/sel_LLM, preset sel_LLM, replis de LLM,
-  puis une pile d'accordéons — `Limits & budget`, `Web sources & scraping`,
-  `SearXNG engines`, `LangSearch`, `AnySearch`, `Parallel (no key, no quota)`,
-  `Decodo`, `Bright Data SERP`,
-  `ReefAPI`, `Answer quality`, `Plugins`, `Interroger un plugin directement`,
-  `Export`, `Save & load the settings` ;
+- **colonne de saisie (`scale=2`, `#search-settings-col`)** : hors accordéon, la
+  barre de recherche seulement — brief, pastilles de sources, profil et bouton
+  `#search-run-btn` ; puis **sept** blocs repliés — `Search plan — queries and
+  documents` (mots-clés, plan auto sel_LLM, collections), `Models (LLM)`
+  (sum_LLM/sel_LLM, preset sel_LLM, replis), `Limits, budget & web scraping`,
+  `Engines, providers & quota` (SearXNG, LangSearch, AnySearch, Parallel,
+  « How much do you search? », Decodo, Keenable, Bright Data, ReefAPI en
+  sections `###`), `Plugins & direct query`, `Answer quality & export`,
+  `Save & load the settings` ;
 - **colonne de résultats (`scale=2`)** : statut, réponse, affirmations, sources,
   passages, URL rejetées, contradictions, informations manquantes, trace,
   exports, puis les accordéons de résultat.
@@ -360,8 +364,24 @@ Autres points durs de cette page :
   `no-background`, `body-text-color`, `cap-button-height`, `unset-overflow`.
 - **`elem_id`** : kebab-case, stable, et référencé dans `main.css`/`main.js`
   quand il y en a besoin.
-- **Messages** : rendre un `str` dans un `gr.Markdown` dédié, avec le préfixe
-  `✅` / `❌` / `⚠️` / `🔁` déjà utilisé partout. `gr.Info` / `gr.Warning` pour un
+- **Sous-classe de composant** : Gradio dérive le composant Svelte de
+  `get_block_name()` (`nom_de_classe.lower()`). Une sous-classe **doit** la
+  surcharger (et `get_block_class()`) pour rendre le nom du composant d'origine
+  — sinon la configuration envoie un type inconnu du front-end et la page reste
+  sur « Chargement… » sans erreur serveur (voir `utils/status.py`).
+- **Messages** : rendre un `str` dans un composant **`StatusMarkdown`**
+  (`ktem/utils/status.py`) dès que c'est un statut, avec le préfixe `✅` / `❌` /
+  `⚠️` / `🔁` déjà utilisé partout : le composant affiche un badge (pastille +
+  libellé monospace), la chaîne garde son emoji pour les journaux, les exports
+  et les tests. Un `gr.Markdown` nu n'affiche que l'emoji.
+- **CSS** : aucune couleur ni rayon en dur hors des blocs de jetons. Trois
+  rayons seulement (`--brained-radius-panel` 6 px, `--brained-radius-control`
+  4 px, `--brained-radius-pill` 999 px, réservé aux chips) ; les variables
+  Gradio sont dérivées des `--brained-*` dans le bloc `body, body.dark`.
+  `!important` ne sert qu'aux propriétés que Gradio écrit en style inline.
+- **Polices** : les familles sont embarquées (`assets/fonts`, `@font-face` dans
+  `main.css`). Ne pas réintroduire `fonts.GoogleFont` : sans Internet, il ne
+  produit qu'un `@import` qui échoue en silence. `gr.Info` / `gr.Warning` pour un
   retour transitoire (sauvegarde, mot de passe), pas pour un résultat de calcul.
 - **Simplicité d'abord** : l'application vise des particuliers qui ne veulent pas
   configurer (`1.md`, préambule). Une nouvelle case à cocher ou un nouveau champ

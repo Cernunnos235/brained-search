@@ -228,12 +228,18 @@ def _same_lever(entry: dict[str, Any], profile: str, lever: str, value: Any) -> 
     )
 
 
-def _first_non_concluant(entry: dict[str, Any]) -> bool:
-    """Homogénéise les verdicts : v2 le porte dans l'objet ``verdict``."""
+def _verdict_name(entry: dict[str, Any]) -> str:
+    """Verdict d'un effet, quelle que soit sa forme : chaîne (``compare_benchmarks``
+    ferme l'effet) ou objet ``{global, card}`` (``experiment``)."""
     verdict = entry.get("verdict")
     if isinstance(verdict, dict):
-        return str(verdict.get("global") or "") == "non concluant"
-    return str(verdict or "") == "non concluant"
+        return str(verdict.get("global") or "")
+    return str(verdict or "")
+
+
+def _first_non_concluant(entry: dict[str, Any]) -> bool:
+    """Homogénéise les verdicts : v2 le porte dans l'objet ``verdict``."""
+    return _verdict_name(entry) == "non concluant"
 
 
 def past_experiments(
@@ -281,8 +287,8 @@ def past_experiments(
     aggregates: dict[str, Any] = {}
     for key, bucket in buckets.items():
         ordered = bucket[: int(limit)]
-        gains = sum(1 for item in ordered if item.get("verdict") == "gain")
-        regressions = sum(1 for item in ordered if item.get("verdict") == "regression")
+        gains = sum(1 for item in ordered if _verdict_name(item) == "gain")
+        regressions = sum(1 for item in ordered if _verdict_name(item) == "regression")
         inconclusives = sum(1 for item in ordered if _first_non_concluant(item))
         rolled_back = sum(1 for item in ordered if item.get("rolled_back"))
         aggregate = {
@@ -805,9 +811,7 @@ def _validate(profile: str, changes: dict[str, Any]) -> tuple[str, dict, list[st
     for name, value in changes.items():
         name = str(name)
         if name in settings_reference.CODE_ONLY_KEYS:
-            refused.append(
-                f"{name}: not modifiable — the step split lives in the code"
-            )
+            refused.append(f"{name}: not modifiable — the step split lives in the code")
             continue
         rule = PROFILE_OVERRIDE_KEYS.get(name)
         if rule is None:
@@ -1209,8 +1213,15 @@ _APP: dict[str, Any] = {"app": None, "user_id": None}
 MAX_BENCH_CASES = 20
 MAX_BENCH_REPETITIONS = 3
 MAX_BENCH_SECONDS = 600.0
-DEFAULT_BENCH_CASES = 5
+#: Un banc manuel par défaut prend 8 cas : c'est le minimum de décision du
+#: socle, sinon la comparaison rend « non concluant » avant même de mesurer.
+DEFAULT_BENCH_CASES = benchmark.MIN_DECISION_CASES
 DEFAULT_BENCH_SECONDS = 120.0
+
+#: Cas pilotes du bras candidat (0 désactive) : 3–4 cas suffisent à arrêter un
+#: changement qui casse, sans payer le banc complet.
+DEFAULT_PILOT_CASES = 4
+MAX_PILOT_CASES = 8
 
 #: Plafond d'appels aux fournisseurs d'un banc lancé depuis la conversation.
 #: Les compteurs de l'application comptent des **appels**, pas des crédits :
@@ -1262,7 +1273,13 @@ def benchmark_cases() -> dict[str, Any]:
 
 
 def add_benchmark_case(case: dict[str, Any]) -> dict[str, Any]:
-    """Ajoute un cas de référence (brief réel, catégorie, mots-clés éventuels)."""
+    """Ajoute un cas de référence (brief réel, catégorie, ``expect`` éventuel).
+
+    ``expect`` (liste de chaînes : les éléments qu'une bonne réponse doit
+    contenir) est le seul moyen de mesurer la réponse sans juge LLM : le banc
+    en tire ``passages_expected_found``. Le dict est passé tel quel à
+    :func:`brained_search.benchmark.save_cases`, qui normalise et borne.
+    """
     if not isinstance(case, dict):
         raise ValueError("`case` doit être un objet {brief, category}.")
     benchmark.CASES_FILE_NAME
@@ -1291,6 +1308,28 @@ def _split_calls(total: int, halves: int = 2) -> tuple[int, int]:
     return int(math.ceil(total / halves)), int(math.floor(total / halves))
 
 
+def _arm_problem(outcome: dict[str, Any], record: Optional[dict[str, Any]]) -> str:
+    """Pourquoi un bras du cycle ne peut pas fonder une décision (``""`` sinon).
+
+    Un bras qui n'a rien produit **et** un bras coupé par un budget
+    (``partial``/``stopped_reason``) sont écartés : leurs métriques sont
+    tronquées, donc un « gain » y est un artefact de la deadline, pas un
+    résultat. La raison est rendue telle quelle dans la réponse et l'effet.
+    """
+    outcome = outcome if isinstance(outcome, dict) else {}
+    record = record if isinstance(record, dict) else {}
+    for source, name in ((outcome, "exécution"), (record, "banc enregistré")):
+        stopped = source.get("stopped_reason")
+        if source.get("partial") or stopped:
+            return (
+                f"{name} partiel ({stopped or 'budget atteint'}) : les métriques "
+                "sont tronquées, aucun verdict n'est retenu"
+            )
+    if not outcome.get("benchmark") or not outcome.get("completed"):
+        return "aucun résultat mesuré"
+    return ""
+
+
 def run_benchmark(
     *,
     profile: str = "balanced",
@@ -1302,6 +1341,7 @@ def run_benchmark(
     start_index: int = 0,
     reverse_order: bool = False,
     change_id: str = "",
+    include_record: bool = False,
 ) -> dict[str, Any]:
     """Exécute des cas de référence et enregistre le résultat.
 
@@ -1320,6 +1360,11 @@ def run_benchmark(
     moteurs frappe les deux côtés au lieu du même. ``change_id`` (facultatif)
     relie le banc au ``change_id`` d'une application : c'est lui qui permet de
     marquer une sauvegarde « mesurée » et de fermer un effet.
+
+    Le retour porte aussi ``diagnostics`` (les cas qui ont un signal, avec sa
+    cause probable) et ``pipeline`` (médianes par étape et 3 pires cas).
+    ``include_record`` ajoute l'enregistrement complet : il sert au cycle
+    composite (fusion pilote + reste) et n'est pas exposé comme argument d'outil.
     """
     reps = int(repetitions or benchmark.DEFAULT_REPETITIONS)
     if reps < 1 or reps > MAX_BENCH_REPETITIONS:
@@ -1381,6 +1426,9 @@ def run_benchmark(
         **outcome,
     }
     record["summary"] = benchmark.summarize(outcome)
+    # C1 : le pipeline agrégé (médianes par étape + pires cas) voyage avec le
+    # banc, sinon une régression de compteur ne dit pas quelle étape a manqué
+    record["summary"]["pipeline"] = _pipeline_report(record)
     record["cost"] = {
         "provider_calls": record["summary"]["provider_calls"],
         "provider_calls_ceiling": calls_ceiling,
@@ -1398,6 +1446,17 @@ def run_benchmark(
         json.dumps(record, ensure_ascii=False, indent=2, default=str),
         encoding="utf-8",
     )
+    # diagnostics par cas : le banc ne les calcule que quand un signal existe,
+    # et une régression de `passages` ne dit pas, sans eux, quelle étape a manqué
+    diagnostics = [
+        {
+            "case": row.get("case"),
+            "repetition": row.get("repetition"),
+            "diagnosis": row["diagnosis"],
+        }
+        for row in outcome.get("results") or []
+        if row.get("diagnosis")
+    ]
     return {
         "benchmark": record["id"],
         "path": str(path),
@@ -1410,6 +1469,9 @@ def run_benchmark(
         "change_id": record["change_id"],
         "cost": record["cost"],
         "summary": record["summary"],
+        "diagnostics": diagnostics,
+        "pipeline": record["summary"]["pipeline"],
+        **({"record": record} if include_record else {}),
         "next": (
             f"Exécution partielle ({outcome.get('stopped_reason')}) : "
             f"reprends avec start_index={outcome['completed']}."
@@ -1469,7 +1531,12 @@ def list_benchmarks() -> dict[str, Any]:
     }
 
 
-def compare_benchmarks(before_id: str, after_id: str) -> dict[str, Any]:
+def compare_benchmarks(
+    before_id: str,
+    after_id: str,
+    tolerances: Optional[dict[str, Any]] = None,
+    objective: Optional[str] = None,
+) -> dict[str, Any]:
     """Verdict entre deux bancs : gain, régression ou **non concluant**.
 
     Refusés, en JSON valide (``comparable: False``) : un banc introuvable, ou
@@ -1479,7 +1546,23 @@ def compare_benchmarks(before_id: str, after_id: str) -> dict[str, Any]:
     distinctes pour du bruit. Quand le banc « après » porte un ``change_id``
     (chemin manuel), le verdict ferme l'effet dans le registre ; le chemin
     composite ``experiment`` écrit le sien.
+
+    ``tolerances`` borne une perte sur une métrique **tolérable** (un coût :
+    ``duration_s``, ``llm1_input_tokens_est``, ``memory_recall_ms``,
+    ``provider_calls``), en absolu ou en ``{absolute, relative}`` ; une
+    régression qui reste dans la borne ne ferme le verdict que si aucune
+    métrique de qualité (``claims_verified_ratio``, ``passages_expected_found``)
+    ne progresse. Les bornes sont validées **avant** de lire les bancs : une
+    tolérance invalide ne coûte pas une comparaison.
+
+    ``objective`` est une **métrique** de ``benchmark.METRICS`` (par exemple
+    ``passages_expected_found``) dont le verdict commande — à ne pas confondre
+    avec le texte libre qui explique une proposition (``reason`` dans
+    :func:`apply_config_change`, ``objective`` dans :func:`experiment`).
     """
+    bounds, refused = benchmark.validate_tolerances(tolerances)
+    if refused:
+        return {"comparable": False, "refused": refused}
     before_id_s = str(before_id or "").strip()
     after_id_s = str(after_id or "").strip()
     before = _load_benchmark(before_id_s)
@@ -1528,12 +1611,32 @@ def compare_benchmarks(before_id: str, after_id: str) -> dict[str, Any]:
                 "before_settings_fingerprint": before_fp,
                 "after_settings_fingerprint": after_fp,
             }
-    verdict = benchmark.compare(before, after)
+    wanted_metric = str(objective or "").strip() or None
+    if wanted_metric and wanted_metric not in benchmark.METRICS:
+        return {
+            "comparable": False,
+            "refused": [
+                f"métrique d'objectif inconnue : {wanted_metric} (connues : "
+                f"{', '.join(sorted(benchmark.METRICS))})"
+            ],
+        }
+    # une comparaison manuelle ne décide pas sur moins de 8 cas mesurés : le
+    # garde-fou n'est pas exposé au modèle, qui ne peut donc pas le baisser
+    verdict = benchmark.compare(
+        before,
+        after,
+        tolerances=bounds,
+        objective=wanted_metric,
+        min_cases=benchmark.MIN_DECISION_CASES,
+    )
     verdict.setdefault("before", before_id_s)
     verdict.setdefault("after", after_id_s)
+    verdict["pipeline"] = _pipeline_comparison(before, after)
     change_id = str(after.get("change_id") or "")
     if change_id:
-        effect = _effect_of_comparison(before, after, verdict, change_id)
+        effect = _effect_of_comparison(
+            before, after, verdict, change_id, tolerances=bounds
+        )
         if effect:
             verdict["effect"] = effect
             verdict["effect_registered"] = True
@@ -1545,6 +1648,7 @@ def _effect_of_comparison(
     after: dict[str, Any],
     verdict: dict[str, Any],
     change_id: str,
+    tolerances: Optional[dict[str, Any]] = None,
 ) -> Optional[dict[str, Any]]:
     """Ferme un effet quand le banc « après » porte un ``change_id``.
 
@@ -1595,6 +1699,10 @@ def _effect_of_comparison(
         "per_metric": _per_metric_of(verdict),
         "per_category": verdict.get("per_category") or {},
         "verdict": verdict.get("verdict"),
+        # les bornes viennent de la validation de l'appelant : `compare` ne les
+        # recopie pas dans son verdict, et un effet muet sur ce point mentirait
+        "tolerances": dict(tolerances or {}),
+        "tolerated": list(verdict.get("tolerated") or []),
         "cost": {
             "provider_calls": int(
                 (after.get("summary") or {}).get("provider_calls") or 0
@@ -1610,15 +1718,383 @@ def _effect_of_comparison(
 
 
 def _per_metric_of(verdict: dict[str, Any]) -> dict[str, Any]:
-    """Verdict par métrique, limité à la matière (delta, bruit, verdict)."""
+    """Verdict par métrique, limité à la matière (delta, bruit, verdict, IC)."""
+    keep = (
+        "delta",
+        "noise",
+        "verdict",
+        "tolerance",
+        "bootstrap_ci",
+        "ci_excludes_zero",
+        "effect_size",
+        "intra_case_variance",
+    )
     out: dict[str, Any] = {}
     for name, row in (verdict.get("metrics") or {}).items():
         if not isinstance(row, dict):
             continue
-        out[name] = {
-            key: row[key] for key in ("delta", "noise", "verdict") if key in row
-        }
+        out[name] = {key: row[key] for key in keep if key in row}
     return out
+
+
+# ---------------------------------------------------------------------------
+# Diagnostic agrégé d'un banc (C1) : étapes, pires cas, cause probable
+# ---------------------------------------------------------------------------
+#: Signaux de diagnostic, du plus grave au moins grave (ordre de tri).
+DIAGNOSIS_SEVERITY = (
+    "errors",
+    "no_passages",
+    "expected_missing",
+    "rag_empty",
+    "fallback",
+    "selection_fallback",
+    "dominant_stage",
+)
+
+#: Jetons d'étape → cause probable, du plus spécifique au plus général.
+_CAUSE_TOKENS = (
+    ("rerank", "reranking"),
+    ("selection_fallback", "sélection/fallback"),
+    ("select", "sélection/fallback"),
+    ("scrape", "scraping"),
+    ("web_search", "moteur de recherche"),
+    ("search", "moteur de recherche"),
+    ("rag", "RAG local"),
+)
+
+
+def _stage_medians(record: dict[str, Any]) -> dict[str, float]:
+    """Médiane par étape du pipeline sur toutes les lignes d'un banc."""
+    values: dict[str, list[float]] = {}
+    for row in record.get("results") or []:
+        if not isinstance(row, dict):
+            continue
+        for name, value in (row.get("stages") or {}).items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                values.setdefault(str(name), []).append(float(value))
+    return {
+        name: round(_median(items) or 0.0, 3) for name, items in sorted(values.items())
+    }
+
+
+def _diagnosis_cause(diagnosis: dict[str, Any]) -> str:
+    """Cause probable d'un diagnostic, **déterministe** (aucun modèle).
+
+    Les erreurs nomment souvent l'étape (``web_search``, ``scrape``, ``rag``) ;
+    sinon le signal le plus spécifique décide, du plus grave au moins grave.
+    C'est une étiquette de lecture, jamais une preuve.
+    """
+    diagnosis = diagnosis or {}
+    signals = [str(item) for item in diagnosis.get("signals") or []]
+    haystack = " ".join(
+        [
+            " ".join(str(item) for item in diagnosis.get("errors") or []),
+            " ".join(str(name) for name in (diagnosis.get("rejected_reasons") or {})),
+            " ".join(str(name) for name in (diagnosis.get("stages") or {})),
+            str((diagnosis.get("dominant_stage") or {}).get("stage") or ""),
+        ]
+    ).lower()
+    if "errors" in signals:
+        for token, cause in _CAUSE_TOKENS:
+            if token in haystack:
+                return cause
+        return "erreur d'exécution"
+    # ordre de gravité du plus grave au moins grave (DIAGNOSIS_SEVERITY)
+    if "no_passages" in signals:
+        return "aucun passage"
+    if "expected_missing" in signals:
+        return "passages hors sujet"
+    if "rag_empty" in signals:
+        return "RAG local"
+    if "fallback" in signals or "selection_fallback" in signals:
+        return "sélection/fallback"
+    if "dominant_stage" in signals:
+        stage = str((diagnosis.get("dominant_stage") or {}).get("stage") or "")
+        return f"étape lente ({stage})" if stage else "étape lente"
+    return "diagnostic"
+
+
+def _severity_rank(signals: list[str]) -> int:
+    """Rang du signal le plus grave d'un diagnostic (inconnu = après tout)."""
+    ranks = [
+        DIAGNOSIS_SEVERITY.index(name) for name in signals if name in DIAGNOSIS_SEVERITY
+    ]
+    return min(ranks) if ranks else len(DIAGNOSIS_SEVERITY)
+
+
+def _pipeline_report(record: dict[str, Any]) -> dict[str, Any]:
+    """Agrégat de pipeline d'un banc : médianes par étape et 3 pires cas.
+
+    Un banc ne garde que des compteurs : la médiane par étape dit **où** passe
+    le temps, et les pires cas disent lesquels, avec la cause probable de leur
+    diagnostic. Rien n'est relancé, rien n'est deviné : tout vient des lignes.
+
+    Un banc **sain** n'a aucun diagnostic : plutôt qu'une liste vide, les trois
+    cas les plus lents sont rendus avec ``cause="durée la plus élevée"`` et le
+    signal ``duration`` — c'est la seule information de lecture qui reste, et
+    elle est mesurée, pas supposée.
+    """
+    rows = [row for row in record.get("results") or [] if isinstance(row, dict)]
+
+    def _duration(row: dict[str, Any]) -> float:
+        duration = row.get("duration_s")
+        if duration is None:
+            duration = (row.get("metrics") or {}).get("duration_s")
+        return round(float(duration or 0.0), 3)
+
+    worst: list[dict[str, Any]] = []
+    for row in rows:
+        diagnosis = row.get("diagnosis")
+        if not isinstance(diagnosis, dict):
+            continue
+        signals = [str(item) for item in diagnosis.get("signals") or []]
+        worst.append(
+            {
+                "case": row.get("case"),
+                "repetition": row.get("repetition"),
+                "cause": _diagnosis_cause(diagnosis),
+                "signals": signals,
+                "duration_s": _duration(row),
+                "_rank": _severity_rank(signals),
+            }
+        )
+    worst.sort(
+        key=lambda item: (item["_rank"], item["case"] or "", item["repetition"] or 0)
+    )
+    if not worst:
+        # repli : les trois cas les plus lents, la seule lecture qui reste
+        slowest = sorted(
+            rows,
+            key=lambda row: (-_duration(row), str(row.get("case") or "")),
+        )[:3]
+        worst = [
+            {
+                "case": row.get("case"),
+                "repetition": row.get("repetition"),
+                "cause": "durée la plus élevée",
+                "signals": ["duration"],
+                "duration_s": _duration(row),
+                "_rank": len(DIAGNOSIS_SEVERITY),
+            }
+            for row in slowest
+        ]
+    return {
+        "stages": _stage_medians(record),
+        "worst_cases": [
+            {key: value for key, value in item.items() if key != "_rank"}
+            for item in worst[:3]
+        ],
+    }
+
+
+def _case_metric_means(record: dict[str, Any]) -> dict[str, dict[str, float]]:
+    """Moyenne de chaque métrique par cas (toutes répétitions confondues)."""
+    buckets: dict[str, dict[str, list[float]]] = {}
+    for row in record.get("results") or []:
+        if not isinstance(row, dict):
+            continue
+        case = str(row.get("case") or "")
+        for name, value in (row.get("metrics") or {}).items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                buckets.setdefault(case, {}).setdefault(str(name), []).append(
+                    float(value)
+                )
+    return {
+        case: {name: sum(items) / len(items) for name, items in metrics.items()}
+        for case, metrics in buckets.items()
+    }
+
+
+def _normalized_regressions(
+    before: dict[str, Any], after: dict[str, Any], limit: int = 3
+) -> list[dict[str, Any]]:
+    """Pires cas d'un couple de bancs, avec un score de régression normalisé.
+
+    Le score d'un cas est le pire écart **défavorable** de ses métriques,
+    rapporté à ``max(MIN_DELTA, 10 % de la valeur d'avant)`` selon la direction
+    de :data:`brained_search.benchmark.METRICS` : un écart d'une seconde sur
+    une latence de 10 s ne vaut pas le même score qu'une vérification perdue.
+    Aucune ligne complète n'est rendue : un cas, ses écarts, la cause.
+    """
+    left = _case_metric_means(before)
+    right = _case_metric_means(after)
+    scored: list[dict[str, Any]] = []
+    for case in sorted(set(left) & set(right)):
+        deltas: dict[str, float] = {}
+        score = 0.0
+        for name, direction in benchmark.METRICS.items():
+            old = left[case].get(name)
+            new = right[case].get(name)
+            if old is None or new is None:
+                continue
+            delta = new - old
+            worse = delta > 0 if direction == "lower" else delta < 0
+            if not worse or delta == 0:
+                continue
+            scale = max(
+                float(benchmark.MIN_DELTA.get(name, 0.0)), abs(float(old)) * 0.1, 1e-9
+            )
+            deltas[name] = round(delta, 3)
+            score = max(score, abs(delta) / scale)
+        if deltas:
+            scored.append({"case": case, "score": round(score, 3), "deltas": deltas})
+    scored.sort(key=lambda item: (-item["score"], item["case"]))
+    return scored[:limit]
+
+
+def _diagnoses_by_case(record: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Premier diagnostic rencontré pour chaque cas d'un banc."""
+    out: dict[str, dict[str, Any]] = {}
+    for row in record.get("results") or []:
+        if not isinstance(row, dict):
+            continue
+        diagnosis = row.get("diagnosis")
+        if isinstance(diagnosis, dict) and str(row.get("case")) not in out:
+            out[str(row.get("case"))] = diagnosis
+    return out
+
+
+def _pipeline_comparison(
+    before: dict[str, Any], after: dict[str, Any]
+) -> dict[str, Any]:
+    """Pipeline comparé : médianes par étape des deux côtés, delta, pires cas."""
+    stages_before = _stage_medians(before)
+    stages_after = _stage_medians(after)
+    delta = {
+        name: round(stages_after[name] - stages_before.get(name, 0.0), 3)
+        for name in stages_after
+    }
+    causes = _diagnoses_by_case(after)
+    worst = [
+        {
+            **item,
+            "cause": (
+                _diagnosis_cause(causes[item["case"]]) if item["case"] in causes else ""
+            ),
+        }
+        for item in _normalized_regressions(before, after)
+    ]
+    return {
+        "stages": {"before": stages_before, "after": stages_after, "delta": delta},
+        "worst_cases": worst,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Pilote du bras candidat (C3) : arrêter tôt, sans payer le banc complet
+# ---------------------------------------------------------------------------
+def _pilot_selection(
+    pool: list[str],
+    count: int,
+    cases_by_id: dict[str, dict[str, Any]],
+) -> list[str]:
+    """Cas pilotes représentatifs : tourniquet sur les **catégories**.
+
+    Un pilote doit voir toutes les familles de questions, pas quatre cas de la
+    même : on prend une catégorie après l'autre, dans l'ordre des cas reçus.
+    """
+    buckets: dict[str, list[str]] = {}
+    for case_id in pool:
+        category = str((cases_by_id.get(case_id) or {}).get("category") or "divers")
+        buckets.setdefault(category, []).append(case_id)
+    picked: list[str] = []
+    while len(picked) < count and any(buckets.values()):
+        for category in sorted(buckets):
+            if len(picked) >= count:
+                break
+            if buckets[category]:
+                picked.append(buckets[category].pop(0))
+    return picked
+
+
+def _net_regression(card: dict[str, Any], bounds: dict[str, Any]) -> list[str]:
+    """Métriques en **régression nette** sur un pilote (``[]`` si aucune).
+
+    Volontairement grossier : un pilote n'a pas la puissance d'un banc, donc on
+    n'arrête que sur un écart qui ne peut pas être du bruit — ``2 × min_delta``
+    ou ``4 × noise``, une latence doublée, ou un échec de page de plus. Une
+    perte **tolérée** ne compte pas ici : elle sera jugée sur le banc complet.
+    """
+    signs: list[str] = []
+    for name, row in (card.get("metrics") or {}).items():
+        if not isinstance(row, dict) or row.get("verdict") != "regression":
+            continue
+        if name in (bounds or {}):
+            continue
+        delta = abs(float(row.get("delta") or 0.0))
+        noise = float(row.get("noise") or 0.0)
+        minimum = float(row.get("min_delta") or benchmark.MIN_DELTA.get(name, 0.0))
+        if delta >= max(2.0 * minimum, 4.0 * noise):
+            signs.append(name)
+            continue
+        before = float(row.get("before") or 0.0)
+        after = float(row.get("after") or 0.0)
+        if name == "duration_s" and before > 0 and after >= 2.0 * before:
+            if delta >= minimum:
+                signs.append(name)
+        elif name == "pages_failed" and after >= max(1.0, before + 1.0):
+            signs.append(name)
+    return signs
+
+
+def _merge_after_records(
+    pilot: dict[str, Any],
+    rest: dict[str, Any],
+    *,
+    profile: str,
+    cases: list[str],
+    repetitions: int,
+    settings_fingerprint: str,
+    config_fingerprint: str,
+) -> Optional[str]:
+    """Fusionne pilote + reste en **un** banc « après » complet, sur le disque.
+
+    Le pilote n'est jamais rejoué : ses lignes sont reprises telles quelles, les
+    totaux sont sommés, et les agrégats (``summary``, ``pipeline``) recalculés
+    sur l'ensemble — c'est ce fichier qui porte la décision, pas ses morceaux.
+    """
+    results = list(pilot.get("results") or []) + list(rest.get("results") or [])
+    merged: dict[str, Any] = {
+        "id": _benchmark_id("après-pilote"),
+        "at": _now(),
+        "label": "après (pilote + reste)",
+        "profile": profile,
+        "repetitions": repetitions,
+        "settings_fingerprint": settings_fingerprint,
+        "config_fingerprint": config_fingerprint,
+        "change_id": "",
+        "cases": list(cases),
+        "results": results,
+        "completed": len(results),
+        "total": len(cases) * max(1, int(repetitions)),
+        "partial": bool(pilot.get("partial") or rest.get("partial")),
+        "elapsed_s": round(
+            float(pilot.get("elapsed_s") or 0.0) + float(rest.get("elapsed_s") or 0.0),
+            2,
+        ),
+        "provider_calls": int(pilot.get("provider_calls") or 0)
+        + int(rest.get("provider_calls") or 0),
+        "provider_calls_ceiling": int(rest.get("provider_calls_ceiling") or 0),
+        "stopped_reason": rest.get("stopped_reason") or pilot.get("stopped_reason"),
+        "reverse_order": bool(rest.get("reverse_order")),
+    }
+    merged["summary"] = benchmark.summarize(merged)
+    merged["summary"]["pipeline"] = _pipeline_report(merged)
+    merged["cost"] = {
+        "provider_calls": merged["summary"]["provider_calls"],
+        "provider_calls_ceiling": merged["provider_calls_ceiling"],
+        "paid_providers": _paid_configured(),
+        "credits": "inconnu",
+        "note": "Pilote et reste sont deux exécutions fusionnées ; aucun cas rejoué.",
+    }
+    directory = benchmarks_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{merged['id']}.json"
+    path.write_text(
+        json.dumps(merged, ensure_ascii=False, indent=2, default=str),
+        encoding="utf-8",
+    )
+    return merged["id"]
 
 
 def experiment(
@@ -1632,6 +2108,9 @@ def experiment(
     dry_run: bool = True,
     objective: str = "",
     accept_cost_increase: bool = False,
+    tolerances: Optional[dict[str, Any]] = None,
+    objective_metric: str = "",
+    pilot_cases: int = DEFAULT_PILOT_CASES,
 ) -> dict[str, Any]:
     """Un cycle complet : line de base → appliquer → mesurer → comparer → rollback.
 
@@ -1647,19 +2126,42 @@ def experiment(
     - banc « après », chaque bras borné à la **moitié** de
       ``max_provider_calls`` (ceil puis floor), en alternant ``reverse_order``
       entre les deux bras — le drift des moteurs frappe l'un et l'autre ;
-    - verdict `benchmark.compare` direct : gain sans régression ⇒ effet
-      conservé (``rolled_back: false``) ; régression, « non concluant » ou
-      toute erreur ⇒ ``rollback_config_change`` automatique et effet marqué
-      ``rolled_back: true``. Un échec du retour arrière est dit explicitement.
+    - deux cartes : la **complète** (tous les cas planifiés) et, quand la
+      partition par tags laisse au moins :data:`MIN_DECISION_CASES` cas de
+      validation **et** autant d'ajustement, celles de l'ajustement et du
+      hold-out ; la décision est la carte hold-out si elle existe, sinon la
+      carte complète et ``validation.in_sample`` vaut alors ``true`` ;
+    - **pilote** (``pilot_cases`` > 0) : après l'écriture, 3–4 cas
+      représentatifs (jamais un cas hold-out) sont mesurés d'abord ; une
+      régression nette, un pilote partiel ou en erreur arrête tout de suite
+      (``early_stopped``), sinon le reste des cas est joué et les deux
+      exécutions sont fusionnées en un banc « après » complet — le pilote n'est
+      jamais repayé ;
+    - verdict : gain de la décision, sans régression, sans régression sur la
+      carte complète **ni sur l'ajustement** ⇒ effet conservé
+      (``rolled_back: false``) ; tout le reste — régression, « non concluant »,
+      bras partiel, erreur, arrêt au pilote — ⇒ ``rollback_config_change``
+      automatique et effet marqué ``rolled_back: true``. Un échec du retour
+      arrière est dit explicitement.
+
+    ``tolerances`` borne une perte sur une métrique **tolérable** (un coût),
+    comme :func:`compare_benchmarks` : elle n'ouvre un gain que si une métrique
+    de qualité progresse en face. ``objective_metric`` (une métrique de
+    :data:`brained_search.benchmark.METRICS`) est passée à ``compare`` : quand
+    elle est déclarée, son verdict commande, et les autres métriques ne doivent
+    pas régresser. ``objective`` reste la **raison** lisible du changement.
 
     Refus, en JSON valide : profil inconnu, plus d'un levier, ``change_id``
-    périmé, hausse d'appels sans accord, moins de 8 cas (§5.4 sur-apprentissage),
-    et la **même cible que le dernier effet du levier** (critère C1 : deux
+    périmé, hausse d'appels sans accord, tolérance invalide, moins de
+    :data:`MIN_DECISION_CASES` cas disponibles (§5.4 sur-apprentissage),
+    ``repetitions`` < 2 (un seul passage ne mesure pas la dispersion), et la
+    **même cible que le dernier effet du levier** (critère C1 : deux
     expériences consécutives ne testent jamais la même valeur deux fois).
 
-    Rend un résumé **compact** : ``effect_id``, verdict, ``rolled_back``,
-    version de la sauvegarde, métriques clés et verdict par catégorie. Le
-    chiffrage de la prévision précède toute écriture.
+    Rend un résumé **compact** : ``effect_id``, verdict, ``rolled_back``, version
+    de la sauvegarde, métriques clés, tolérances appliquées, bloc ``validation``
+    et verdict par catégorie. Le chiffrage de la prévision précède toute
+    écriture.
     """
     key = resolve_profile(str(profile or ""))
     if key not in PROFILES:
@@ -1691,6 +2193,35 @@ def experiment(
             "refused": [f"`{lever}` vaut déjà {after_value!r} : rien à mesurer"],
         }
 
+    bounds, refused_tolerances = benchmark.validate_tolerances(tolerances)
+    if refused_tolerances:
+        return {
+            "ok": False,
+            "refused": refused_tolerances,
+            "hint": (
+                "`tolerances` borne une perte sur une métrique de coût "
+                f"({', '.join(sorted(benchmark.TOLERABLE))}), en absolu ou en "
+                "`{absolute, relative}` ; elle n'ouvre un gain que si une "
+                "métrique de qualité progresse en face."
+            ),
+        }
+    wanted_metric = str(objective_metric or "").strip()
+    if wanted_metric and wanted_metric not in benchmark.METRICS:
+        return {
+            "ok": False,
+            "refused": [
+                f"métrique d'objectif inconnue : {wanted_metric} (connues : "
+                f"{', '.join(sorted(benchmark.METRICS))})"
+            ],
+        }
+    pilot_target = int(pilot_cases or 0)
+    if pilot_target < 0 or pilot_target > MAX_PILOT_CASES:
+        return {
+            "ok": False,
+            "refused": [
+                f"pilot_cases hors bornes (0 – {MAX_PILOT_CASES}) : {pilot_target}"
+            ],
+        }
     calls_total = int(max_provider_calls)
     if calls_total < 2 or calls_total > MAX_BENCH_PROVIDER_CALLS:
         return {
@@ -1703,11 +2234,14 @@ def experiment(
             ],
         }
     reps = int(repetitions or benchmark.DEFAULT_REPETITIONS)
-    if reps < 1 or reps > MAX_BENCH_REPETITIONS:
+    if reps < 2 or reps > MAX_BENCH_REPETITIONS:
         return {
             "ok": False,
             "refused": [
-                f"repetitions hors bornes (1 – {MAX_BENCH_REPETITIONS}) : {reps}"
+                f"repetitions hors bornes (2 – {MAX_BENCH_REPETITIONS}) : {reps}. "
+                "Une expérience compare deux bras : un seul passage par cas ne "
+                "mesure pas la dispersion (utilise `run_benchmark` pour un "
+                "passage unique)."
             ],
         }
     seconds = float(max_seconds or DEFAULT_BENCH_SECONDS)
@@ -1716,25 +2250,26 @@ def experiment(
             "ok": False,
             "refused": ["max_seconds hors bornes (1 – " f"{int(MAX_BENCH_SECONDS)})"],
         }
-    plan_cases = (
-        [str(item) for item in cases]
-        if cases
-        else [case["id"] for case in benchmark.load_cases(benchmark_cases_path())][
-            :DEFAULT_BENCH_CASES
-        ]
-    )
-    if len(plan_cases) < 8:
+    available = [case["id"] for case in benchmark.load_cases(benchmark_cases_path())]
+    if cases:
+        plan_cases = [str(item) for item in cases]
+    else:
+        # tous les cas livrés jusqu'à 16 (8 train + 8 holdout tagués) quand le
+        # jeu les porte, sinon 8 au plus : prélever plus que disponible ferait
+        # refuser le plan après coup.
+        wanted = 2 * benchmark.MIN_DECISION_CASES
+        size = wanted if len(available) >= wanted else benchmark.MIN_DECISION_CASES
+        plan_cases = available[: min(len(available), size)]
+    if len(plan_cases) < benchmark.MIN_DECISION_CASES:
         return {
             "ok": False,
             "refused": [
-                f"{len(plan_cases)} cas : une optimisation sur moins de 8 cas "
-                "sur-apprend le jeu livré (agent-optimisation.md §5.4). Ajoute "
-                "tes propres requêtes avec `add_benchmark_case`, ou passe une "
-                "liste explicite de `cases`."
+                f"{len(plan_cases)} cas : une optimisation sur moins de "
+                f"{benchmark.MIN_DECISION_CASES} cas sur-apprend le jeu livré "
+                "(agent-optimisation.md §5.4). Ajoute tes propres requêtes avec "
+                "`add_benchmark_case`, ou passe une liste explicite de `cases`."
             ],
-            "available": [
-                case["id"] for case in benchmark.load_cases(benchmark_cases_path())
-            ],
+            "available": available,
         }
     # Critère C1 : deux expériences consécutives ne testent jamais la même
     # valeur deux fois. Le dernier effet du levier prime : s'il vise déjà cette
@@ -1767,6 +2302,29 @@ def experiment(
         first, second = _split_calls(calls_total)
         return {"avant": first, "après": second, "total": calls_total}
 
+    # C4 : la partition vient des **tags** du cas (`split: train|holdout`), pas
+    # d'un tirage. Le hold-out ne sert jamais à choisir la valeur, donc son
+    # verdict est la seule mesure hors échantillon crédible ; sans 8 cas de
+    # chaque côté, la décision est explicitement in-sample.
+    cases_by_id = {
+        case["id"]: case for case in benchmark.load_cases(benchmark_cases_path())
+    }
+    train_cases, holdout_cases = benchmark.partition_cases(
+        cases_by_id[case_id] for case_id in plan_cases if case_id in cases_by_id
+    )
+    # un cas passé explicitement sans tag connu ne doit pas disparaître : il
+    # rejoint l'ajustement, jamais le hold-out
+    train_cases = list(train_cases) + sorted(
+        set(plan_cases) - set(train_cases) - set(holdout_cases)
+    )
+    hold_out = (
+        len(holdout_cases) >= benchmark.MIN_DECISION_CASES
+        and len(train_cases) >= benchmark.MIN_DECISION_CASES
+    )
+    partition_tuning = train_cases if hold_out else list(plan_cases)
+    partition_validation = list(holdout_cases) if hold_out else []
+    pilot_target = max(3, min(pilot_target, 4)) if pilot_target else 0
+
     plan = {
         "ok": True,
         "dry_run": True,
@@ -1780,6 +2338,15 @@ def experiment(
         "max_seconds": seconds,
         "max_provider_calls": _ceiling_split(),
         "reverse_order": bool(reverse_order),
+        "tolerances": bounds,
+        "objective_metric": wanted_metric,
+        "pilot_cases": pilot_target,
+        "partition": {
+            "split_source": "tags" if hold_out else "in_sample",
+            "train": len(partition_tuning),
+            "holdout": len(partition_validation),
+            "hold_out": hold_out,
+        },
         "warnings": proposal["warnings"],
         "cost_rise": bool(proposal["cost_rise"]),
         "paid_configured": proposal["paid_configured"],
@@ -1794,17 +2361,25 @@ def experiment(
     plan["dry_run"] = False
 
     rolled_back = False
+    early_stopped = False
+    pilot_info: dict[str, Any] = {}
+    pilot_card: dict[str, Any] = {}
     effect_id = ""
     backup = None
     rollback_error = ""
     error = ""
     card: dict[str, Any] = {}
+    full_card: dict[str, Any] = {}
+    train_card: dict[str, Any] = {}
+    holdout_card: dict[str, Any] = {}
     before_fp = settings_reference.settings_fingerprint()
     split = _ceiling_split()
     ceiling_before, ceiling_after = split["avant"], split["après"]
     before_id = ""
     before_record = None
     after_record = None
+    pilot_base: Optional[dict[str, Any]] = None
+    run_p: dict[str, Any] = {}
     after_fp = before_fp
     try:
         # bras « avant » : la configuration courante, **avant** l'écriture.
@@ -1819,24 +2394,23 @@ def experiment(
             max_provider_calls=ceiling_before,
             reverse_order=bool(reverse_order),
         )
-        if not run_a.get("benchmark") or not run_a.get("completed"):
+        before_record = (
+            _load_benchmark(str(run_a["benchmark"])) if run_a.get("benchmark") else None
+        )
+        problem_a = _arm_problem(run_a, before_record)
+        if problem_a:
             return {
                 "ok": False,
                 "applied": False,
                 "dry_run": False,
-                "refused": (
-                    ["le banc « avant » n'a produit aucun résultat"]
-                    if not run_a.get("benchmark") and not run_a.get("completed")
-                    else ["banc partiel sans résultat : change de cas ou de budget"]
-                ),
+                "refused": [f"banc « avant » inutilisable : {problem_a}"],
                 "error": (
                     " ; ".join(run_a.get("refused") or [])
                     if isinstance(run_a, dict) and run_a.get("refused")
-                    else None
+                    else problem_a
                 ),
             }
-        before_id = run_a["benchmark"]
-        before_record = _load_benchmark(str(before_id))
+        before_id = str(run_a["benchmark"])
         change_keys = {lever: after_value}
         applied = apply_config_change(
             key,
@@ -1858,31 +2432,171 @@ def experiment(
             }
         backup = applied.get("backup")
         after_fp = settings_reference.settings_fingerprint()
-        run_b = run_benchmark(
-            profile=key,
-            label="après",
-            cases=plan["cases"],
-            repetitions=plan["repetitions"],
-            max_seconds=seconds,
-            max_provider_calls=ceiling_after,
-            reverse_order=not bool(reverse_order),
-        )
-        if not run_b.get("benchmark") or not run_b.get("completed"):
-            error = "le banc « après » n'a produit aucun résultat"
-        else:
-            after_record = _load_benchmark(str(run_b["benchmark"]))
-            before_base = before_record if before_record is not None else {}
-            after_base = after_record if after_record is not None else {}
-            card = benchmark.compare(before_base, after_base)
-            card.setdefault("before", str(before_id))
-            card.setdefault("after", str(run_b["benchmark"]))
+        before_base = before_record if before_record is not None else {}
+        pilot_ids: list[str] = []
+        if pilot_target and len(plan_cases) > pilot_target and ceiling_after >= 2:
+            # jamais un cas hold-out dans le pilote : il ne doit pas influencer
+            # ce qui décidera, ni être « payé » avant la mesure finale
+            pilot_ids = _pilot_selection(partition_tuning, pilot_target, cases_by_id)
+        if pilot_ids:
+            share = len(pilot_ids) / len(plan_cases)
+            pilot_ceiling = max(1, int(round(ceiling_after * share)))
+            # le temps est borné **proportionnellement** comme les appels : un
+            # pilote ne peut pas manger le budget du bras complet
+            pilot_seconds = max(1.0, round(seconds * share, 2))
+            run_p = run_benchmark(
+                profile=key,
+                label="pilote",
+                cases=pilot_ids,
+                repetitions=plan["repetitions"],
+                max_seconds=pilot_seconds,
+                max_provider_calls=pilot_ceiling,
+                reverse_order=not bool(reverse_order),
+                include_record=True,
+            )
+            pilot_base = run_p.get("record") if isinstance(run_p, dict) else None
+            problem_p = _arm_problem(run_p, pilot_base)
+            pilot_info = {
+                "cases": list(pilot_ids),
+                "benchmark": str(run_p.get("benchmark") or ""),
+                "verdict": "",
+                "regressions": [],
+                "reason": "",
+            }
+            if problem_p:
+                early_stopped = True
+                pilot_info["reason"] = f"pilote inutilisable : {problem_p}"
+                error = pilot_info["reason"]
+            else:
+                pilot_card = benchmark.compare(
+                    before_base,
+                    pilot_base or {},
+                    only=pilot_ids,
+                    tolerances=bounds,
+                    objective=wanted_metric or None,
+                    min_cases=1,
+                )
+                pilot_info["verdict"] = str(pilot_card.get("verdict") or "")
+                pilot_info["regressions"] = list(pilot_card.get("regressions") or [])
+                severe = _net_regression(pilot_card, bounds)
+                if severe:
+                    early_stopped = True
+                    pilot_info["reason"] = (
+                        "régression nette sur le pilote : "
+                        + ", ".join(severe)
+                        + " — le banc complet n'est pas payé"
+                    )
+                    pilot_info["severe"] = severe
+                elif pilot_card.get("comparable") is not True:
+                    early_stopped = True
+                    pilot_info["reason"] = " ; ".join(
+                        pilot_card.get("refused") or ["pilote non comparable"]
+                    )
+                if early_stopped:
+                    # la décision affichée est celle du pilote, jamais un gain
+                    card = pilot_card
+        if not early_stopped:
+            rest_ids = [case for case in plan_cases if case not in set(pilot_ids)]
+            spent_calls = int((run_p.get("cost") or {}).get("provider_calls") or 0)
+            rest_ceiling = (
+                max(1, ceiling_after - spent_calls) if pilot_ids else ceiling_after
+            )
+            spent = float(run_p.get("elapsed_s") or 0.0) if pilot_ids else 0.0
+            # le reste garde le temps restant du bras, jamais plus que son budget
+            rest_seconds = max(1.0, seconds - spent)
+            run_b = run_benchmark(
+                profile=key,
+                label="après",
+                cases=rest_ids,
+                repetitions=plan["repetitions"],
+                max_seconds=rest_seconds,
+                max_provider_calls=rest_ceiling,
+                reverse_order=not bool(reverse_order),
+                include_record=pilot_ids != [],
+            )
+            after_base = (run_b.get("record") if isinstance(run_b, dict) else None) or (
+                _load_benchmark(str(run_b["benchmark"]))
+                if run_b.get("benchmark")
+                else None
+            )
+            problem_b = _arm_problem(run_b, after_base)
+            if problem_b:
+                error = f"le banc « après » est inutilisable : {problem_b}"
+                refused_b = run_b.get("refused") or []
+                if refused_b:
+                    error = f"{error} ({' ; '.join(str(item) for item in refused_b)})"
+            else:
+                if pilot_ids:
+                    merged_id = _merge_after_records(
+                        pilot_base or {},
+                        after_base or {},
+                        profile=key,
+                        cases=plan_cases,
+                        repetitions=plan["repetitions"],
+                        settings_fingerprint=after_fp,
+                        config_fingerprint=bridge.configuration_fingerprint(),
+                    )
+                    after_base = (
+                        _load_benchmark(str(merged_id)) if merged_id else after_base
+                    )
+                    pilot_info["merged_benchmark"] = str(merged_id or "")
+                after_record = after_base
+                card = benchmark.compare(
+                    before_base,
+                    after_base or {},
+                    tolerances=bounds,
+                    objective=wanted_metric or None,
+                    min_cases=benchmark.MIN_DECISION_CASES,
+                )
+                full_card = card
+                full_card.setdefault("before", str(before_id))
+                full_card.setdefault("after", str(run_b.get("benchmark") or ""))
+                if hold_out:
+                    train_card = benchmark.compare(
+                        before_base,
+                        after_base or {},
+                        only=train_cases,
+                        tolerances=bounds,
+                        objective=wanted_metric or None,
+                        min_cases=benchmark.MIN_DECISION_CASES,
+                    )
+                    holdout_card = benchmark.compare(
+                        before_base,
+                        after_base or {},
+                        only=holdout_cases,
+                        tolerances=bounds,
+                        objective=wanted_metric or None,
+                        min_cases=benchmark.MIN_DECISION_CASES,
+                    )
     except Exception as exc:  # noqa: BLE001 - jamais sortir en exception
         error = error or " ".join(str(exc).split())[:300]
 
-    verdict = str(card.get("verdict") or "")
-    if not error and card.get("comparable") is not True:
-        error = " ; ".join(card.get("refused") or ["bancs non comparables"])
-    keep = bool(verdict == "gain" and not card.get("regressions"))
+    # décision : le hold-out quand il existe, sinon la carte complète — et le
+    # bloc `validation` doit dire lequel des deux, sans jamais maquiller
+    # un verdict in-sample en hold-out.
+    if early_stopped:
+        decision = card
+        verdict = str(card.get("verdict") or "")
+    else:
+        decision = holdout_card if hold_out and holdout_card else full_card
+        verdict = str(decision.get("verdict") or "")
+    if not error and full_card.get("comparable") is not True and not early_stopped:
+        error = " ; ".join(full_card.get("refused") or ["bancs non comparables"])
+    if (
+        not error
+        and hold_out
+        and not early_stopped
+        and decision.get("comparable") is not True
+    ):
+        error = " ; ".join(decision.get("refused") or ["hold-out non comparable"])
+    keep = bool(
+        not error
+        and not early_stopped
+        and verdict == "gain"
+        and not decision.get("regressions")
+        and str(full_card.get("verdict") or "") != "regression"
+        and str(train_card.get("verdict") or "") != "regression"
+    )
     if error:
         keep = False
     if not keep and backup:
@@ -1906,6 +2620,65 @@ def experiment(
             else 0
         )
     )
+    if early_stopped:
+        # l'arrêt précoce prime : aucune décision hold-out n'a eu lieu
+        reason = "arrêt précoce sur pilote; aucune décision holdout — " + str(
+            pilot_info.get("reason") or "pilote défavorable"
+        )
+    elif hold_out and not error:
+        reason = (
+            "hold-out : décision prise sur les cas `split: holdout`, qui n'ont "
+            "pas servi à choisir la valeur."
+        )
+    elif error:
+        reason = f"aucune décision : {error}"
+    else:
+        reason = (
+            f"in-sample : moins de {benchmark.MIN_DECISION_CASES} cas de "
+            f"hold-out tagué et d'ajustement ; la décision porte sur les "
+            f"{len(plan['cases'])} cas planifiés, qui ont aussi servi à choisir "
+            "la valeur — aucun hold-out protégé."
+        )
+    decision_basis = (
+        "pilot" if early_stopped else ("holdout" if hold_out else "in-sample")
+    )
+    validation_block: dict[str, Any] = {
+        "in_sample": bool(not hold_out or early_stopped),
+        "decision_basis": decision_basis,
+        "split_source": "tags" if hold_out else "in_sample",
+        "train_cases": list(train_cases) if hold_out else list(plan["cases"]),
+        "holdout_cases": list(holdout_cases) if hold_out else [],
+        "verdict": verdict,
+        "verdicts": {
+            "train": str(train_card.get("verdict") or "") if hold_out else "",
+            "holdout": str(holdout_card.get("verdict") or "") if hold_out else "",
+            "full": str(full_card.get("verdict") or ""),
+        },
+        "measured_cases": int(decision.get("measured_cases") or 0),
+        "quality_cases": int(decision.get("quality_cases") or 0),
+        "reason": reason,
+    }
+    if hold_out:
+        validation_block["train"] = {
+            "verdict": str(train_card.get("verdict") or ""),
+            "regressions": list(train_card.get("regressions") or []),
+        }
+        validation_block["holdout"] = {
+            "verdict": str(holdout_card.get("verdict") or ""),
+            "regressions": list(holdout_card.get("regressions") or []),
+        }
+    # C5 visible : la matière de la décision elle-même (deltas, bruit, IC,
+    # taille d'effet, variance intra-cas), pas les lignes complètes
+    evidence = {
+        "basis": decision_basis,
+        "metrics": _per_metric_of(decision),
+    }
+    if pilot_info:
+        validation_block["pilot"] = dict(pilot_info)
+        if early_stopped and pilot_card:
+            # la carte du pilote reste séparée : elle fonde l'arrêt, elle ne
+            # remplace ni la carte complète ni un verdict hold-out
+            validation_block["pilot_card"] = pilot_card
     effect_entry: dict[str, Any] = {
         "at": _now(),
         "profile": key,
@@ -1923,6 +2696,14 @@ def experiment(
         "verdict": (
             {"global": verdict, "card": card} if verdict else str(error or "erreur")
         ),
+        "tolerances": dict(bounds),
+        "tolerated": list(decision.get("tolerated") or []),
+        "objective_metric": wanted_metric,
+        "validation": validation_block,
+        "decision_basis": decision_basis,
+        "decision_metrics": evidence["metrics"],
+        "early_stopped": early_stopped,
+        "pilot": dict(pilot_info) if pilot_info else None,
         "cost": {
             "provider_calls": cost_provider_calls,
             "provider_calls_ceiling": int(max_provider_calls),
@@ -1944,11 +2725,19 @@ def experiment(
         "effect_id": effect_id,
         "verdict": verdict,
         "rolled_back": rolled_back,
+        "early_stopped": early_stopped,
+        "pilot": dict(pilot_info) if pilot_info else None,
         "backup": str(backup or ""),
         "kept": keep,
         "cases": sorted(plan["cases"]),
         "max_provider_calls": _ceiling_split(),
-        # métriques clés : les verdicts par métrique, sans les lignes complètes
+        "tolerances": dict(bounds),
+        "tolerated": list(decision.get("tolerated") or []),
+        "objective_metric": wanted_metric,
+        "validation": validation_block,
+        "evidence": evidence,
+        # métriques clés : la carte **complète** (seule interprétable par
+        # catégorie) ; la décision hold-out est dans `validation`
         "key_metrics": {
             name: row.get("verdict")
             for name, row in (card.get("metrics") or {}).items()
@@ -2165,6 +2954,8 @@ def optimizer_local_tools() -> tuple[LocalTool, ...]:
             compare_benchmarks(
                 str(arguments.get("before") or ""),
                 str(arguments.get("after") or ""),
+                tolerances=arguments.get("tolerances"),
+                objective=arguments.get("objective"),
             )
         )
 
@@ -2197,6 +2988,13 @@ def optimizer_local_tools() -> tuple[LocalTool, ...]:
                 dry_run=bool(arguments.get("dry_run", True)),
                 objective=str(arguments.get("objective") or ""),
                 accept_cost_increase=bool(arguments.get("accept_cost_increase")),
+                tolerances=arguments.get("tolerances"),
+                objective_metric=str(arguments.get("objective_metric") or ""),
+                pilot_cases=int(
+                    arguments.get("pilot_cases", DEFAULT_PILOT_CASES)
+                    if arguments.get("pilot_cases") is not None
+                    else DEFAULT_PILOT_CASES
+                ),
             )
         )
 
@@ -2375,15 +3173,20 @@ def optimizer_local_tools() -> tuple[LocalTool, ...]:
             "Reference query set of the benchmark: shipped cases (it, news, legal, "
             "academic, internal documents, mixed, ambiguous, multilingual) plus "
             "your own. Each case has an id, a category, a brief and optional "
-            "keywords/sources/profile.",
+            "keywords/sources/profile, plus `expect` (the answer elements a good "
+            "answer must contain) which is what makes `passages_expected_found` "
+            "measurable.",
             {"type": "object", "properties": {}, "required": []},
             cases,
         ),
         spec(
             "add_benchmark_case",
             "Add a real query of the user's own usage to the benchmark "
-            "(`{brief, category, keywords?, sources?, profile?}`). The benchmark "
-            "is only worth its cases.",
+            "(`{brief, category, keywords?, sources?, profile?, expect?}`). "
+            "Always annotate `expect` with the 2–5 elements a good answer must "
+            "contain: it is the only way to measure the answer (share of them "
+            "found in the passages) without a judging model. The benchmark is "
+            "only worth its cases.",
             {
                 "type": "object",
                 "properties": {
@@ -2392,8 +3195,19 @@ def optimizer_local_tools() -> tuple[LocalTool, ...]:
                         "description": (
                             "`brief` (required), `category`, optional `keywords` "
                             "(list of term lists), `sources` (web, rag, ragweb), "
-                            "`profile`."
+                            "`profile`, `expect` (list of expected answer "
+                            "elements)."
                         ),
+                        "properties": {
+                            "expect": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": (
+                                    "Expected answer elements (2–10), e.g. "
+                                    '`["INSEE", "35 000"]`.'
+                                ),
+                            }
+                        },
                     }
                 },
                 "required": ["case"],
@@ -2406,10 +3220,14 @@ def optimizer_local_tools() -> tuple[LocalTool, ...]:
             "Bounded: at most 20 cases, 3 repetitions, 600 s **and** "
             "`max_provider_calls` (an explicit cost ceiling); when a budget cuts "
             "it, the run is saved as partial with its `stopped_reason` and "
-            "`start_index` resumes it. Returns a `cost` block: provider calls "
-            "counted, ceiling applied, and `credits: inconnu` — the app counts "
-            "calls, not credits. Use it **before and after** a change, on the "
-            "same cases.",
+            "`start_index` resumes it. Returns a `cost` block (provider calls "
+            "counted, ceiling applied, `credits: inconnu` — the app counts calls, "
+            "not credits), `diagnostics` (per case, only where a signal exists: "
+            "errors, no passage, expected answer missing, RAG asked but empty, "
+            "dominant stage) and `pipeline` (median per stage plus the 3 worst "
+            "cases with a probable cause). A regression there says **which** step "
+            "failed, not just that a count moved. Use it **before and after** a "
+            "change, on the same cases.",
             {
                 "type": "object",
                 "properties": {
@@ -2425,7 +3243,8 @@ def optimizer_local_tools() -> tuple[LocalTool, ...]:
                         "type": "array",
                         "items": {"type": "string"},
                         "description": (
-                            f"Case ids (default: first {DEFAULT_BENCH_CASES})."
+                            f"Case ids (default: first {DEFAULT_BENCH_CASES}, the "
+                            "minimum for a decision)."
                         ),
                     },
                     "repetitions": {
@@ -2455,9 +3274,10 @@ def optimizer_local_tools() -> tuple[LocalTool, ...]:
                     "reverse_order": {
                         "type": "boolean",
                         "description": (
-                            "Run the cases in reverse order (default false). "
+                            "Run the **cases** in reverse order (default false). "
                             "Alternate it between the before/after runs of a "
-                            "comparison so engine drift hits both arms evenly."
+                            "comparison so engine drift hits both sides evenly; "
+                            "the two arms are never swapped."
                         ),
                     },
                 },
@@ -2475,14 +3295,50 @@ def optimizer_local_tools() -> tuple[LocalTool, ...]:
         spec(
             "compare_benchmarks",
             "Verdict between two runs: `gain`, `regression` or `non concluant`. "
-            "Refused when the case sets differ; a metric counts only if the gap "
-            "exceeds its minimum useful delta **and** twice the observed "
-            "dispersion; one regression forbids an overall gain.",
+            "Refused when the case sets differ; below 8 cases actually measured "
+            "the verdict is `non concluant` (the minimum is not adjustable from "
+            "here); a metric counts only if the gap exceeds its "
+            "minimum useful delta **and** twice the observed dispersion; a "
+            "regression forbids an overall gain, **unless** it is a declared "
+            "cost loss inside its tolerance and a quality metric improves to pay "
+            "for it. **The verdict decides**; "
+            "`bootstrap_ci`, `ci_excludes_zero`, `effect_size` and "
+            "`intra_case_variance` only describe the dispersion and never change "
+            "it. `tolerances` accepts a bounded loss on a **cost** metric "
+            "(`duration_s`, `llm1_input_tokens_est`, `memory_recall_ms`, "
+            "`provider_calls`), as a number (absolute) or `{absolute, relative}` "
+            "(relative = share of the before value, e.g. `{relative: 0.1}` = +10 % "
+            "of provider calls), measured on the median of the per-case deltas: it "
+            "opens a gain only if a **quality** metric "
+            "(`claims_verified_ratio`, `passages_expected_found`) improves as "
+            "well — volumes (`urls_selected`, `passages`) never buy a tolerated "
+            "loss. A declared call tolerance is a **measurement** one: the bench "
+            "cap `max_provider_calls` stays hard, and a configuration that raises "
+            "a paid cost still needs `accept_cost_increase`. `objective` names "
+            "the metric whose verdict commands; it is not the free-text reason. "
+            "The tolerated metrics are listed in `tolerated`. `pipeline` gives "
+            "stage medians (before/after/delta) "
+            "and the worst cases with their diagnosis cause.",
             {
                 "type": "object",
                 "properties": {
                     "before": {"type": "string", "description": "Baseline run id."},
                     "after": {"type": "string", "description": "Compared run id."},
+                    "tolerances": {
+                        "type": "object",
+                        "description": (
+                            "Bounded loss per cost metric, e.g. "
+                            '`{"duration_s": 3.0}` (absolute, above the metric '
+                            'minimum delta) or `{"duration_s": {"relative": 0.2}}`.'
+                        ),
+                    },
+                    "objective": {
+                        "type": "string",
+                        "description": (
+                            "Metric whose verdict commands, e.g. "
+                            "`passages_expected_found` (not the reason text)."
+                        ),
+                    },
                 },
                 "required": ["before", "after"],
             },
@@ -2528,12 +3384,35 @@ def optimizer_local_tools() -> tuple[LocalTool, ...]:
             "versioned backup), after run, verdict — gain without regression is "
             "kept, anything else triggers an automatic `rollback_config_change` "
             "and the effect is recorded as `rolled_back: true`. The two runs split "
-            "`max_provider_calls` (ceil then floor) and alternate `reverse_order`; "
-            "a cost rise over the budget needs `accept_cost_increase`. Refusals: "
+            "`max_provider_calls` (ceil then floor) and alternate the **case "
+            "order** (`reverse_order` reverses the order of the cases, not the "
+            "arms); a cost rise over the budget needs `accept_cost_increase`. "
+            "Cases are split by their `split` tag into train and hold-out: with 8 "
+            "hold-out cases "
+            "the decision is taken on them alone (`validation.in_sample: false`), "
+            "otherwise on all planned cases and `validation.in_sample: true` says "
+            "so — never read an in-sample verdict as a hold-out; "
+            "`validation.decision_basis` says `holdout`, `in-sample` or `pilot`. "
+            "A partial arm (a budget cut it) is never kept, and a pilot "
+            "(`pilot_cases`, 3–4 representative train cases, never a holdout one) "
+            "stops a clearly regressive change before the full after run: "
+            "`early_stopped: true`, rollback, then `pilot` holds the reason and "
+            "the pilot card. `tolerances` accepts a bounded loss on a cost metric "
+            "(`duration_s`, `llm1_input_tokens_est`, `memory_recall_ms`, "
+            "`provider_calls`), as a number (absolute) or `{absolute, relative}`, "
+            "on the median of the per-case deltas, and only against a **quality** "
+            "gain (`claims_verified_ratio`, `passages_expected_found`). A call "
+            "tolerance is measured, not a budget: `max_provider_calls` stays hard, "
+            "and a configuration that raises a paid cost still needs "
+            "`accept_cost_increase` on its own. "
+            "`objective_metric` names the metric whose verdict commands; "
+            "`objective` is only the reason text. **The verdict decides**: "
+            "`bootstrap_ci`/`effect_size` describe, they never change it. "
+            "Refusals: "
             "unknown profile, more than one lever, fewer than 8 cases "
-            "(over-fitting, §5.4), a target already tested on this lever "
-            "(criterion C1: two consecutive experiments never test the same value), "
-            "or a stale change plan.",
+            "(over-fitting, §5.4), `repetitions` below 2, an invalid tolerance, a "
+            "target already tested on this lever (criterion C1: two consecutive "
+            "experiments never test the same value), or a stale change plan.",
             {
                 "type": "object",
                 "properties": {
@@ -2553,13 +3432,13 @@ def optimizer_local_tools() -> tuple[LocalTool, ...]:
                         "type": "array",
                         "items": {"type": "string"},
                         "description": (
-                            "Case ids (default: first "
-                            f"{DEFAULT_BENCH_CASES}); at least 8 required."
+                            "Case ids (default: 16 when the set has them, else 8; "
+                            "at least 8 required)."
                         ),
                     },
                     "repetitions": {
                         "type": "integer",
-                        "description": f"1–{MAX_BENCH_REPETITIONS} (default 2).",
+                        "description": f"2–{MAX_BENCH_REPETITIONS} (default 2).",
                     },
                     "max_provider_calls": {
                         "type": "integer",
@@ -2600,6 +3479,34 @@ def optimizer_local_tools() -> tuple[LocalTool, ...]:
                         "description": (
                             "Authorize applying a change that raises the "
                             "provider-call budget (default false)."
+                        ),
+                    },
+                    "tolerances": {
+                        "type": "object",
+                        "description": (
+                            "Bounded loss per **cost** metric, on the median of "
+                            'the per-case deltas, e.g. `{"duration_s": 3.0}` '
+                            '(absolute) or `{"duration_s": {"relative": 0.2}}`. '
+                            "Only against a quality gain "
+                            "(`claims_verified_ratio`, `passages_expected_found`); "
+                            "the decision must still be a gain without regression."
+                        ),
+                    },
+                    "objective_metric": {
+                        "type": "string",
+                        "description": (
+                            "Metric whose verdict commands (`passages_expected_found` "
+                            "…); `objective` stays the free-text reason."
+                        ),
+                    },
+                    "pilot_cases": {
+                        "type": "integer",
+                        "description": (
+                            f"Pilot cases of the candidate arm, 0–{MAX_PILOT_CASES} "
+                            f"(default {DEFAULT_PILOT_CASES}, 0 disables, clamped "
+                            "to 3–4): a clear regression there stops the cycle "
+                            "before the full after run. The pilot never uses a "
+                            "hold-out case, and its cases are not run twice."
                         ),
                     },
                 },

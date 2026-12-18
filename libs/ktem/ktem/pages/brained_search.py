@@ -93,6 +93,7 @@ from ktem.sel_llm_presets import (
 )
 from ktem.utils import plugins as plugins_api
 from ktem.utils.plugin_results import external_results_html, plugin_results_html
+from ktem.utils.status import StatusMarkdown
 from theflow.settings import settings as flowsettings
 
 logger = logging.getLogger(__name__)
@@ -508,20 +509,18 @@ class BrainedSearchPage(BasePage):
         # préremplissage du profil par défaut reflètent les valeurs sauvegardées.
         apply_saved_profiles()
         gr.Markdown(
-            "# Web & RAG search\n"
-            "Many search engines and your documents.",
+            "# Web & RAG search\n" "Many search engines and your documents.",
             elem_id="search-hero",
         )
+        # Une ligne : la description longue des fournisseurs est passée dans
+        # les blocs repliés (« Engines, providers & quota »), pour que la
+        # barre de recherche reste seule en vue (GUI.md §8).
         gr.Markdown(
-            "Crosses your indexed documents with **web (search engines)**: "
-            "SearXNG, whose engine and language are chosen per keyword set and "
-            "per category (`routage-langues.md`), LangSearch in parallel once an "
-            "API key is set, plus the quota APIs when configured (Decodo, "
-            "ReefAPI, Baidu). The retained passages are sent to sum_LLM, which "
-            "only states information backed by a verified source."
+            "Your documents **and** the web, with every claim tied to a source.",
+            elem_id="search-hero-sub",
         )
         with gr.Row(elem_classes=["search-results-row"]):
-            with gr.Column(scale=1, elem_id="search-settings-col"):
+            with gr.Column(scale=2, elem_id="search-settings-col"):
                 self.brief = gr.Textbox(
                     label="Brief (required)",
                     placeholder=(
@@ -541,154 +540,165 @@ class BrainedSearchPage(BasePage):
                     value=["rag", "web"],
                     elem_id="search-sources",
                 )
-                self.keyword_sets = gr.Textbox(
-                    label="Keyword sets (one per line, comma-separated terms)",
-                    placeholder=(
-                        "kotaemon, hybrid RAG\nRRF, rank fusion\n"
-                        '"hybrid search", BM25'
-                    ),
-                    lines=4,
-                    info=(
-                        "Commas separate the terms of one query; a multi-word "
-                        "expression stays a single term (automatically quoted "
-                        "for SearXNG). Leave empty to have sel_LLM write the "
-                        "queries from the brief (auto plan below)."
-                    ),
-                )
-                with gr.Row():
-                    self.auto_plan = gr.Checkbox(
-                        value=True,
-                        label="Plan the search from the brief (sel_LLM)",
-                        scale=3,
-                        info=(
-                            "sel_LLM derives 2 to 4 queries, the search languages, "
-                            "the recency and the SearXNG category from the "
-                            "brief. Only empty fields are filled: a value you "
-                            "set always wins. One extra sel_LLM call, with its own "
-                            "budget (BRAINED_PLAN_TIMEOUT_S, 45 s). Not used by "
-                            "the MCP endpoint."
-                        ),
-                    )
-                    self.plan_btn = gr.Button(
-                        "Preview the plan",
-                        size="sm",
-                        scale=1,
-                    )
                 self.profile = gr.Radio(
                     label="Search tool (pre-fills the settings below)",
                     choices=PROFILE_CHOICES,
                     value=default_profile_tool(),
                 )
-                with gr.Row():
-                    self.collections = gr.CheckboxGroup(
-                        label="Document collections (empty = all)",
-                        choices=self._collection_choices(),
-                        value=[],
-                    )
-                    self.refresh_collections = gr.Button(
-                        "Refresh collections", size="sm", scale=0
-                    )
-                with gr.Row():
-                    llm1_choices = _llm1_choices()
-                    self.llm1 = gr.Dropdown(
-                        label="sum_LLM (synthesis)",
-                        choices=llm1_choices,
-                        value=_llm1_value(llm1_choices),
+                # le seul bouton visible avec le champ de requête : pleine
+                # largeur, sous les pastilles de sources et le profil
+                self.run_btn = gr.Button(
+                    "Run search", variant="primary", elem_id="search-run-btn"
+                )
+                self.status = StatusMarkdown("")
+                with gr.Accordion("Search plan — queries and documents", open=False):
+                    self.keyword_sets = gr.Textbox(
+                        label="Keyword sets (one per line, comma-separated terms)",
+                        placeholder=(
+                            "kotaemon, hybrid RAG\nRRF, rank fusion\n"
+                            '"hybrid search", BM25'
+                        ),
+                        lines=4,
                         info=(
-                            "Model that writes the final answer: one model per "
-                            "provider, the pool default being preselected under "
-                            "its name."
+                            "Commas separate the terms of one query; a multi-word "
+                            "expression stays a single term (automatically quoted "
+                            "for SearXNG). Leave empty to have sel_LLM write the "
+                            "queries from the brief (auto plan below)."
                         ),
                     )
-                    llm2_choices = _llm2_choices()
-                    self.llm2 = gr.Dropdown(
-                        label="sel_LLM (URL preselection)",
-                        choices=llm2_choices,
-                        value=_llm2_value(llm2_choices),
+                    with gr.Row():
+                        self.auto_plan = gr.Checkbox(
+                            value=True,
+                            label="Plan the search from the brief (sel_LLM)",
+                            scale=3,
+                            info=(
+                                "sel_LLM derives 2 to 4 queries, the search languages, "
+                                "the recency and the SearXNG category from the "
+                                "brief. Only empty fields are filled: a value you "
+                                "set always wins. One extra sel_LLM call, with its own "
+                                "budget (BRAINED_PLAN_TIMEOUT_S, 45 s). Not used by "
+                                "the MCP endpoint."
+                            ),
+                        )
+                        self.plan_btn = gr.Button(
+                            "Preview the plan",
+                            size="sm",
+                            scale=1,
+                        )
+                    with gr.Row():
+                        self.collections = gr.CheckboxGroup(
+                            label="Document collections (empty = all)",
+                            choices=self._collection_choices(),
+                            value=[],
+                        )
+                        self.refresh_collections = gr.Button(
+                            "Refresh collections", size="sm", scale=0
+                        )
+                with gr.Accordion("Models (LLM)", open=False):
+                    with gr.Row():
+                        llm1_choices = _llm1_choices()
+                        self.llm1 = gr.Dropdown(
+                            label="sum_LLM (synthesis)",
+                            choices=llm1_choices,
+                            value=_llm1_value(llm1_choices),
+                            info=(
+                                "Model that writes the final answer: one model per "
+                                "provider, the pool default being preselected under "
+                                "its name."
+                            ),
+                        )
+                        llm2_choices = _llm2_choices()
+                        self.llm2 = gr.Dropdown(
+                            label="sel_LLM (URL preselection)",
+                            choices=llm2_choices,
+                            value=_llm2_value(llm2_choices),
+                            info=(
+                                "Small, cheap model that picks the URLs to scrape; "
+                                "automatic OpenRouter fallbacks."
+                            ),
+                        )
+                    # Preset de sel_LLM : le menu ne choisit qu'un nom, tout le
+                    # reste (taille, prompt, raisonnement, tokens) se règle dans
+                    # le fichier — un preset décrit le modèle, pas la recherche.
+                    presets, preset_default, preset_problems = load_presets()
+                    self.sel_llm_presets = presets
+                    self.sel_llm_preset_default = preset_default
+                    self.llm2_preset = gr.Dropdown(
+                        label="sel_LLM preset",
+                        choices=preset_choices(
+                            self.sel_llm_presets, self.sel_llm_preset_default
+                        ),
+                        value=self.sel_llm_preset_default,
                         info=(
-                            "Small, cheap model that picks the URLs to scrape; "
-                            "automatic OpenRouter fallbacks."
+                            "Size (little / medium: candidates it ranks and "
+                            "general-plan caps), system prompt, reasoning level and "
+                            f"max input/output tokens come from `{presets_path()}` "
+                            "— edit that file, not this menu."
                         ),
                     )
-                # Preset de sel_LLM : le menu ne choisit qu'un nom, tout le
-                # reste (taille, prompt, raisonnement, tokens) se règle dans
-                # le fichier — un preset décrit le modèle, pas la recherche.
-                presets, preset_default, preset_problems = load_presets()
-                self.sel_llm_presets = presets
-                self.sel_llm_preset_default = preset_default
-                self.llm2_preset = gr.Dropdown(
-                    label="sel_LLM preset",
-                    choices=preset_choices(
-                        self.sel_llm_presets, self.sel_llm_preset_default
-                    ),
-                    value=self.sel_llm_preset_default,
-                    info=(
-                        "Size (little / medium: candidates it ranks and "
-                        "general-plan caps), system prompt, reasoning level and "
-                        f"max input/output tokens come from `{presets_path()}` "
-                        "— edit that file, not this menu."
-                    ),
-                )
-                self.llm2_preset_summary = gr.Markdown(
-                    self._preset_summary(self.sel_llm_preset_default, preset_problems)
-                )
-                self.btn_preset_reload = gr.Button("Reload presets", size="sm")
-                with gr.Accordion(
-                    "LLM fallbacks (used when the chosen model fails)",
-                    open=False,
-                ):
-                    gr.Markdown(
-                        "Each fallback is a provider + exact model name pair, "
-                        "tried in order after the chosen sum_LLM/sel_LLM. "
-                        "Empty name = no fallback at that rank."
+                    self.llm2_preset_summary = gr.Markdown(
+                        self._preset_summary(
+                            self.sel_llm_preset_default, preset_problems
+                        )
                     )
-                    llm1_defaults = _fallback_defaults(
-                        getattr(flowsettings, "KH_LLM1_OPENROUTER_CHAIN", [])
-                    )
-                    llm2_defaults = _fallback_defaults(
-                        getattr(flowsettings, "KH_LLM2_OPENROUTER_CHAIN", [])
-                    )
-                    with gr.Row():
-                        self.llm1_fb1_provider = gr.Dropdown(
-                            label="sum_LLM — fallback 1: provider",
-                            choices=LLM_FALLBACK_PROVIDERS,
-                            value="openrouter",
+                    self.btn_preset_reload = gr.Button("Reload presets", size="sm")
+                    with gr.Accordion(
+                        "LLM fallbacks (used when the chosen model fails)",
+                        open=False,
+                    ):
+                        gr.Markdown(
+                            "Each fallback is a provider + exact model name pair, "
+                            "tried in order after the chosen sum_LLM/sel_LLM. "
+                            "Empty name = no fallback at that rank."
                         )
-                        self.llm1_fb1_model = gr.Textbox(
-                            label="sum_LLM — fallback 1: model",
-                            value=llm1_defaults[0],
+                        llm1_defaults = _fallback_defaults(
+                            getattr(flowsettings, "KH_LLM1_OPENROUTER_CHAIN", [])
                         )
-                    with gr.Row():
-                        self.llm1_fb2_provider = gr.Dropdown(
-                            label="sum_LLM — fallback 2: provider",
-                            choices=LLM_FALLBACK_PROVIDERS,
-                            value="openrouter",
+                        llm2_defaults = _fallback_defaults(
+                            getattr(flowsettings, "KH_LLM2_OPENROUTER_CHAIN", [])
                         )
-                        self.llm1_fb2_model = gr.Textbox(
-                            label="sum_LLM — fallback 2: model",
-                            value=llm1_defaults[1],
-                        )
-                    with gr.Row():
-                        self.llm2_fb1_provider = gr.Dropdown(
-                            label="sel_LLM — fallback 1: provider",
-                            choices=LLM_FALLBACK_PROVIDERS,
-                            value="openrouter",
-                        )
-                        self.llm2_fb1_model = gr.Textbox(
-                            label="sel_LLM — fallback 1: model",
-                            value=llm2_defaults[0],
-                        )
-                    with gr.Row():
-                        self.llm2_fb2_provider = gr.Dropdown(
-                            label="sel_LLM — fallback 2: provider",
-                            choices=LLM_FALLBACK_PROVIDERS,
-                            value="openrouter",
-                        )
-                        self.llm2_fb2_model = gr.Textbox(
-                            label="sel_LLM — fallback 2: model",
-                            value=llm2_defaults[1],
-                        )
-                with gr.Accordion("Limits & budget", open=True):
+                        with gr.Row():
+                            self.llm1_fb1_provider = gr.Dropdown(
+                                label="sum_LLM — fallback 1: provider",
+                                choices=LLM_FALLBACK_PROVIDERS,
+                                value="openrouter",
+                            )
+                            self.llm1_fb1_model = gr.Textbox(
+                                label="sum_LLM — fallback 1: model",
+                                value=llm1_defaults[0],
+                            )
+                        with gr.Row():
+                            self.llm1_fb2_provider = gr.Dropdown(
+                                label="sum_LLM — fallback 2: provider",
+                                choices=LLM_FALLBACK_PROVIDERS,
+                                value="openrouter",
+                            )
+                            self.llm1_fb2_model = gr.Textbox(
+                                label="sum_LLM — fallback 2: model",
+                                value=llm1_defaults[1],
+                            )
+                        with gr.Row():
+                            self.llm2_fb1_provider = gr.Dropdown(
+                                label="sel_LLM — fallback 1: provider",
+                                choices=LLM_FALLBACK_PROVIDERS,
+                                value="openrouter",
+                            )
+                            self.llm2_fb1_model = gr.Textbox(
+                                label="sel_LLM — fallback 1: model",
+                                value=llm2_defaults[0],
+                            )
+                        with gr.Row():
+                            self.llm2_fb2_provider = gr.Dropdown(
+                                label="sel_LLM — fallback 2: provider",
+                                choices=LLM_FALLBACK_PROVIDERS,
+                                value="openrouter",
+                            )
+                            self.llm2_fb2_model = gr.Textbox(
+                                label="sel_LLM — fallback 2: model",
+                                value=llm2_defaults[1],
+                            )
+                with gr.Accordion("Limits, budget & web scraping", open=False):
+                    gr.Markdown("### Limits & budget")
                     self.max_urls = gr.Slider(
                         1,
                         50,
@@ -759,7 +769,7 @@ class BrainedSearchPage(BasePage):
                                 "frequent use keeps 2 and searches without them."
                             ),
                         )
-                with gr.Accordion("Web sources & scraping", open=False):
+                    gr.Markdown("### Web sources & scraping")
                     self.freshness = gr.Dropdown(
                         label="Recency",
                         choices=FRESHNESS_CHOICES,
@@ -828,7 +838,8 @@ class BrainedSearchPage(BasePage):
                             info="The URL is sent to a third party (Jina).",
                         )
                         gr.Markdown("Key: **Settings → Search API settings**.")
-                with gr.Accordion("SearXNG engines", open=False):
+                with gr.Accordion("Engines, providers & quota", open=False):
+                    gr.Markdown("### SearXNG engines")
                     self.engines = gr.Textbox(
                         label="Engines to query (comma-separated, empty = those "
                         "of the category)",
@@ -891,7 +902,7 @@ class BrainedSearchPage(BasePage):
                             step=5,
                             label="sel_LLM timeout (s, capped by remaining time)",
                         )
-                with gr.Accordion("LangSearch (parallel web search)", open=False):
+                    gr.Markdown("### LangSearch (parallel web search)")
                     langsearch_defaults = BrainedSearchConfig()
                     gr.Markdown(
                         "**LangSearch** is a second Web search API "
@@ -972,7 +983,7 @@ class BrainedSearchPage(BasePage):
                             info="Runs in parallel: it does not extend the "
                             "search unless it is slower than SearXNG.",
                         )
-                with gr.Accordion("AnySearch (vertical domains)", open=False):
+                    gr.Markdown("### AnySearch (vertical domains)")
                     anysearch_defaults = BrainedSearchConfig()
                     gr.Markdown(_anysearch_caption())
                     self.anysearch_enabled = gr.Checkbox(
@@ -983,7 +994,7 @@ class BrainedSearchPage(BasePage):
                         "index in parallel.",
                     )
                     gr.Markdown("Key: **Settings → Search API settings**.")
-                with gr.Accordion("Parallel (no key, no quota)", open=False):
+                    gr.Markdown("### Parallel (no key, no quota)")
                     parallel_defaults = BrainedSearchConfig()
                     gr.Markdown(
                         "**Parallel** (`https://mcp.parallel.ai/mcp`) is a "
@@ -1011,25 +1022,26 @@ class BrainedSearchPage(BasePage):
                         info="No key, no quota: one MCP call per search. "
                         "Uncheck to leave Parallel out of the search.",
                     )
-                self.quota_mode = gr.Radio(
-                    label="How much do you search? (providers with a quota)",
-                    choices=[
-                        (
-                            "Light use — a few searches a month: ask them every time",
-                            "light",
-                        ),
-                        (
-                            "Frequent use — many searches: only when they matter",
-                            "frequent",
-                        ),
-                    ],
-                    value=normalize_quota_mode(BrainedSearchConfig().quota_mode),
-                    info="Light: every keyword set asks them. Frequent: only "
-                    "vertical views, localised searches, and searches where "
-                    "SearXNG returns fewer than 5 URLs — at most one call per "
-                    "search.",
-                )
-                with gr.Accordion("Decodo search API (quota)", open=False):
+                    gr.Markdown("### How much do you search? (providers with a quota)")
+                    self.quota_mode = gr.Radio(
+                        label="How much do you search? (providers with a quota)",
+                        choices=[
+                            (
+                                "Light use — a few searches a month: ask them every time",
+                                "light",
+                            ),
+                            (
+                                "Frequent use — many searches: only when they matter",
+                                "frequent",
+                            ),
+                        ],
+                        value=normalize_quota_mode(BrainedSearchConfig().quota_mode),
+                        info="Light: every keyword set asks them. Frequent: only "
+                        "vertical views, localised searches, and searches where "
+                        "SearXNG returns fewer than 5 URLs — at most one call per "
+                        "search.",
+                    )
+                    gr.Markdown("### Decodo search API (quota)")
                     decodo_defaults = BrainedSearchConfig()
                     gr.Markdown(
                         "**Decodo** returns the Google SERP for the "
@@ -1063,9 +1075,7 @@ class BrainedSearchPage(BasePage):
                             label="Decodo timeout (s)",
                             info="A standard SERP is served in seconds.",
                         )
-                with gr.Accordion(
-                    "Keenable search API (quota, free without a key)", open=False
-                ):
+                    gr.Markdown("### Keenable search API (quota, free without a key)")
                     keenable_defaults = BrainedSearchConfig()
                     gr.Markdown(
                         "**Keenable** is a semantic Web index on the **same "
@@ -1096,7 +1106,7 @@ class BrainedSearchPage(BasePage):
                             label="Keenable timeout (s)",
                             info="Realtime mode answers in seconds.",
                         )
-                with gr.Accordion("Bright Data SERP API (quota) — Baidu", open=False):
+                    gr.Markdown("### Bright Data SERP API (quota) — Baidu")
                     serp_defaults = BrainedSearchConfig()
                     gr.Markdown(
                         "**Bright Data** serves the **Chinese** keyword set of "
@@ -1138,7 +1148,7 @@ class BrainedSearchPage(BasePage):
                             info="A Baidu result page weighs ~850 KB: 4–5 s, "
                             "more when cold.",
                         )
-                with gr.Accordion("ReefAPI search API (quota)", open=False):
+                    gr.Markdown("### ReefAPI search API (quota)")
                     reef_defaults = BrainedSearchConfig()
                     gr.Markdown(
                         "**ReefAPI** returns the SERP of **one** engine — Bing "
@@ -1173,45 +1183,13 @@ class BrainedSearchPage(BasePage):
                             label="ReefAPI timeout (s)",
                             info="A standard SERP is served in seconds.",
                         )
-                with gr.Accordion("Answer quality", open=False):
-                    self.output = gr.Radio(
-                        label="Output format",
-                        choices=OUTPUT_CHOICES,
-                        value="synthesis",
-                    )
-                    self.use_reranker = gr.Checkbox(
-                        value=False,
-                        label="Enable reranking (cross-encoder)",
-                        info=(
-                            "Off by default: passages stay ordered by the RRF "
-                            "fusion, then the BM25 score. When checked, the "
-                            "reranker chosen below reorders the passages (one "
-                            "extra call to the provider)."
-                        ),
-                    )
-                    self.reranker = gr.Dropdown(
-                        label="Reranker (used when reranking is enabled)",
-                        choices=_reranker_choices(),
-                        value="",
-                    )
-                    self.verify = gr.Checkbox(
-                        value=True,
-                        label="Verify citations against the sources (free, no LLM)",
-                    )
-                    self.semantic = gr.Checkbox(
-                        value=False,
-                        label="Semantic check by a judge LLM "
-                        "(catches correct paraphrases)",
-                    )
-                    self.strict = gr.Checkbox(
-                        value=False, label="Strict mode (drops unsupported claims)"
-                    )
-                # Réglages des plugins de pipeline : allowlist, racine et
-                # surcharges par plugin. La section est construite à partir des
-                # manifestes (aucun code de plugin n'est importé pour
-                # l'afficher) ; un plugin créé ensuite apparaît après
-                # reconstruction de la page (ou se règle dans Resources).
-                with gr.Accordion("Plugins", open=False):
+                with gr.Accordion("Plugins & direct query", open=False):
+                    # Réglages des plugins de pipeline : allowlist, racine et
+                    # surcharges par plugin. La section est construite à partir des
+                    # manifestes (aucun code de plugin n'est importé pour
+                    # l'afficher) ; un plugin créé ensuite apparaît après
+                    # reconstruction de la page (ou se règle dans Resources).
+                    gr.Markdown("### Pipeline plugins")
                     gr.Markdown(
                         "Pipeline plugins declared in the plugin folder. The allowlist is **ordered**: plugins run in this order, and only those listed (empty = the `BRAINED_PIPELINE_PLUGINS` environment variable). The per-plugin values below override its own settings; an empty value keeps the current one."
                     )
@@ -1224,9 +1202,7 @@ class BrainedSearchPage(BasePage):
                         ),
                     )
                     self.plugins_allowlist = gr.Textbox(
-                        label=(
-                            "Plugin allowlist (ordered, comma-separated)"
-                        ),
+                        label=("Plugin allowlist (ordered, comma-separated)"),
                         value=", ".join(plugin_state["allowlist"]),
                         placeholder="brave_news, my_plugin",
                         info=(
@@ -1234,9 +1210,7 @@ class BrainedSearchPage(BasePage):
                         ),
                     )
                     self.plugins_page_url = gr.Textbox(
-                        label=(
-                            "Plugin download page URL (optional)"
-                        ),
+                        label=("Plugin download page URL (optional)"),
                         value=plugins_api.download_page_url(),
                         placeholder="https://exemple.org/plugins",
                         info=(
@@ -1303,8 +1277,8 @@ class BrainedSearchPage(BasePage):
                     gr.Markdown(
                         "*“Apply” makes the allowlist and overrides effective for the pipeline, then rebuilds the hosted MCP server so `tools/list` reflects the plugin tools. The **standalone** MCP server (separate process) reads the same `pipeline_plugins.json` file, but only at startup: restart it. Plugin results stay in their own block, never mixed into the answer.*"
                     )
-                    self.plugins_status = gr.Markdown()
-                with gr.Accordion("Query a plugin directly", open=False):
+                    self.plugins_status = StatusMarkdown()
+                    gr.Markdown("### Query a plugin directly")
                     gr.Markdown(
                         "Runs a plugin for a specific query, without launching a unified search. The result appears in its own block, next to the answer. This changes neither the enabled state nor the allowlist; an enabled, allowed plugin also keeps producing its block during a normal search. Only `output`-target plugins run directly; the others return an explicit error."
                     )
@@ -1326,19 +1300,53 @@ class BrainedSearchPage(BasePage):
                         self.btn_direct_plugins_refresh = gr.Button(
                             "Refresh list", size="sm"
                         )
-                    self.direct_plugin_status = gr.Markdown("")
-                with gr.Accordion("Export", open=False):
+                    self.direct_plugin_status = StatusMarkdown("")
+                with gr.Accordion("Answer quality & export", open=False):
+                    gr.Markdown("### Answer quality")
+                    self.output = gr.Radio(
+                        label="Output format",
+                        choices=OUTPUT_CHOICES,
+                        value="synthesis",
+                    )
+                    self.use_reranker = gr.Checkbox(
+                        value=False,
+                        label="Enable reranking (cross-encoder)",
+                        info=(
+                            "Off by default: passages stay ordered by the RRF "
+                            "fusion, then the BM25 score. When checked, the "
+                            "reranker chosen below reorders the passages (one "
+                            "extra call to the provider)."
+                        ),
+                    )
+                    self.reranker = gr.Dropdown(
+                        label="Reranker (used when reranking is enabled)",
+                        choices=_reranker_choices(),
+                        value="",
+                    )
+                    self.verify = gr.Checkbox(
+                        value=True,
+                        label="Verify citations against the sources (free, no LLM)",
+                    )
+                    self.semantic = gr.Checkbox(
+                        value=False,
+                        label="Semantic check by a judge LLM "
+                        "(catches correct paraphrases)",
+                    )
+                    self.strict = gr.Checkbox(
+                        value=False, label="Strict mode (drops unsupported claims)"
+                    )
+                    gr.Markdown("### Export")
                     self.export_md = gr.File(
                         label="Full result (Markdown)", interactive=False
                     )
                     self.export_json = gr.File(
                         label="Full result (JSON)", interactive=False
                     )
-                # Réglages de l'onglet : fichier au chemin choisi (charger =
-                # remplir le formulaire), et application à l'outil MCP
-                # sélectionné — on teste ici, on rend effectif pour le MCP
-                # quand les réglages plaisent.
                 with gr.Accordion("Save & load the settings", open=False):
+                    # Réglages de l'onglet : fichier au chemin choisi (charger =
+                    # remplir le formulaire), et application à l'outil MCP
+                    # sélectionné — on teste ici, on rend effectif pour le MCP
+                    # quand les réglages plaisent.
                     gr.Markdown(
                         "*Presets*: “Save” writes the current settings to `saves/unified_search/<name>.json` — server-side, where the app reads them back. **Previous / Next** walk the saved presets (newest first) and fill the form; they stop at the ends, no looping. “Export” downloads a file to the path below."
                     )
@@ -1366,9 +1374,7 @@ class BrainedSearchPage(BasePage):
                             interactive=False,
                             scale=2,
                         )
-                        self.btn_settings_next = gr.Button(
-                            "Next ▶", size="sm", scale=0
-                        )
+                        self.btn_settings_next = gr.Button("Next ▶", size="sm", scale=0)
                     with gr.Row():
                         self.settings_presets = gr.Dropdown(
                             label="Saved presets",
@@ -1388,7 +1394,7 @@ class BrainedSearchPage(BasePage):
                         "*“Reload defaults” resets the form to its first-load state: the limits take those of the selected profile (`config.PROFILES`, i.e. the 87 s / 159 s timeouts) and the other fields get their original values. The selected profile and entered API keys are kept — a secret has no default; the profile provides the limits.*"
                     )
                     self.preset_index = gr.State(value=-1)
-                    self.settings_status = gr.Markdown()
+                    self.settings_status = StatusMarkdown()
                     self.settings_path = gr.Textbox(
                         label="Settings file (server path)",
                         value=str(resolve_save_path("unified_search.json")),
@@ -1438,10 +1444,9 @@ class BrainedSearchPage(BasePage):
                         elem_id="settings-save-file",
                         interactive=False,
                     )
-                self.run_btn = gr.Button("Run search", variant="primary")
-                self.status = gr.Markdown("")
+
             with gr.Column(scale=3, elem_id="search-answer-col"):
-                self.answer = gr.Markdown(label="Answer")
+                self.answer = gr.Markdown(label="Answer", elem_classes=["brained-card"])
                 # Signal de l'utilisateur : le seul juge de la pertinence. Le
                 # ``search_id`` de la dernière recherche est porté par un
                 # ``State`` pour que l'avis soit rattachable sans le recopier.
@@ -1458,7 +1463,7 @@ class BrainedSearchPage(BasePage):
                         scale=3,
                         container=False,
                     )
-                self.feedback_status = gr.Markdown("")
+                self.feedback_status = StatusMarkdown("")
                 # résultats des plugins de cible « output » : à part de la
                 # synthèse, un bloc replié par plugin
                 self.plugin_results = gr.HTML("", elem_id="plugin-results")
@@ -2126,13 +2131,9 @@ class BrainedSearchPage(BasePage):
         except plugins_api.PluginApiUnavailable as exc:
             return f"❌ {exc}"
         except Exception as exc:  # noqa: BLE001 - message affiché dans l'UI
-            return (
-                "❌ Plugin settings not applied: " f"{type(exc).__name__}: {exc}"
-            )
+            return "❌ Plugin settings not applied: " f"{type(exc).__name__}: {exc}"
 
-        message = (
-            "✅ Plugin settings applied: the ordered list and the plugin folder are used by searches."
-        )
+        message = "✅ Plugin settings applied: the ordered list and the plugin folder are used by searches."
         errors: list[str] = []
         if isinstance(result, dict):
             if result.get("message"):
@@ -2154,9 +2155,7 @@ class BrainedSearchPage(BasePage):
         restart = getattr(self, "_restart_hosted_mcp", None)
         if restart is not None:
             message += "\n\n" + restart()
-        message += (
-            "\n\n*The standalone MCP server (separate process) reads the same `pipeline_plugins.json` file at startup: restart it to load these settings. Plugin results stay in their own block, never mixed into the answer.*"
-        )
+        message += "\n\n*The standalone MCP server (separate process) reads the same `pipeline_plugins.json` file at startup: restart it to load these settings. Plugin results stay in their own block, never mixed into the answer.*"
         return message
 
     def _run_direct_plugin(self, name, query):
@@ -2864,9 +2863,7 @@ class BrainedSearchPage(BasePage):
         """
         target = str(search_id or "").strip()
         if not target:
-            return (
-                "Run a search first: feedback attaches to its ID."
-            )
+            return "Run a search first: feedback attaches to its ID."
         try:
             entry = optimizer_kit.record_search_feedback(
                 target,
@@ -2902,9 +2899,7 @@ class BrainedSearchPage(BasePage):
             return "Run a search first: that is what gets benchmarked."
         text = " ".join(str(brief or "").split())
         if len(text) < 10:
-            return (
-                "The brief is too short (at least 10 characters): it cannot be benchmarked as is."
-            )
+            return "The brief is too short (at least 10 characters): it cannot be benchmarked as is."
         sources_raw = ",".join(str(item).strip() for item in (sources or [])).lower()
         sources_raw = ",".join(part for part in sources_raw.split(",") if part)
         case: dict[str, Any] = {

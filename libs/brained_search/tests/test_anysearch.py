@@ -612,7 +612,12 @@ class AnySearchMCPSurfaceTests(unittest.IsolatedAsyncioTestCase):
 
         server = create_server(_FakeOrchestrator(BrainedSearchConfig()))
         tools = {tool.name: tool for tool in await server.list_tools()}
-        for name in ("brained_search", "fast_search", "deep_brained_search"):
+        for name in ("brained_search", "deep_brained_search"):
             properties = tools[name].inputSchema["properties"]
             self.assertIn("anysearch_enabled", properties, name)
             self.assertIn("anysearch_tag", properties, name)
+        # ``fast_search`` ne garde que l'intention de recherche : le domaine
+        # AnySearch vient de la catégorie du groupe ou du GUI
+        fast = tools["fast_search"].inputSchema["properties"]
+        self.assertNotIn("anysearch_enabled", fast)
+        self.assertNotIn("anysearch_tag", fast)

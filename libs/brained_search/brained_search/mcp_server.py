@@ -4,12 +4,15 @@ appelable par des agents externes (Kotaemon comme sous-agent RAG + Web).
 Outils exposés :
 - ``brained_search`` : brief + ensembles de mots-clés + options →
   réponse structurée (faits, extraits sourcés, contradictions, manquants,
-  erreurs partielles, trace) ;
+  erreurs partielles) ;
 - ``deep_brained_search`` : idem, profil ``long`` (15 URL, second tour,
   159 s). L'outil garde son nom : c'est le **profil** ``deep`` de
   ``brained_search`` qui a été renommé ``long`` (``config.PROFILES``) ;
 - ``fast_search`` : idem, mais **sans synthèse sum_LLM** — les résultats
-  (passages triés) sont renvoyés tels quels, directement comme réponse ;
+  (passages triés) sont renvoyés tels quels, directement comme réponse. Son
+  schéma ne porte que l'intention de recherche (``brief``, groupes,
+  collections, ``max_urls``, domaines) : fournisseurs, quotas et budgets se
+  règlent dans le GUI ;
 - ``rag_search`` : recherche documentaire seule, sans web (exposé dès qu'un
   backend RAG est branché) ;
 - ``list_collections`` : collections documentaires accessibles (exposé quand
@@ -53,7 +56,16 @@ se règlent depuis le GUI (profils de l'onglet « Unified search ») ou
 l'environnement. Chaque outil de recherche explique
 brièvement les catégories usuelles (``general``, ``it``, ``legal``,
 ``cybersecurity``, ``ai``, ``coding``, ``academic``, ``social_media``) et
-renvoie à ``settings`` pour les autres.
+renvoie à ``settings`` pour les autres. ``fast_search`` ne va plus loin : son
+schéma ne garde que l'intention de recherche (``brief``, ``keyword_sets``,
+``collections``, ``max_urls``, ``include_domains`` / ``exclude_domains``), les
+interrupteurs de fournisseurs et le réglage d'usage restant dans le GUI.
+
+La **réponse** d'une recherche est allégée de la même façon (:func:`llm_payload`) :
+``trace`` et ``request`` sont des données de debug de l'onglet « Unified
+search », ``quote`` répétait les 300 premiers caractères de ``text``, et
+``answer`` d'une recherche brute (``fast_search``) recopiait en texte les
+extraits que ``passages`` porte déjà en entier.
 
 Deux hôtes, deux surfaces :
 
@@ -854,12 +866,59 @@ def _hit_info(pid: str, hit: RAGHit) -> dict:
     }
 
 
+#: Champs d'un ``SearchResult`` qui ne partent **pas** vers le modèle appelant :
+#: ce sont les données de debug de l'onglet « Unified search » (trace d'étapes,
+#: écho de la demande). Ils doublaient le volume de la réponse sans servir à
+#: rédiger quoi que ce soit ; ``search_id`` reste là, c'est lui qui ouvre
+#: ``get_source``.
+LLM_HIDDEN_RESULT_KEYS = ("trace", "request")
+
+
+def llm_payload(body: dict, *, raw: bool) -> dict:
+    """Allège une réponse de recherche avant son envoi au modèle appelant.
+
+    Trois retraits, mesurés sur ``fast_search`` (26 extraits, ~2/3 du JSON) :
+
+    - ``trace`` et ``request`` — debug du GUI (``LLM_HIDDEN_RESULT_KEYS``) ;
+    - ``quote`` dans chaque passage — les 300 premiers caractères de ``text``,
+      donc un doublon que le client relit en lisant ``text`` ;
+    - ``answer`` quand la recherche est **brute** (sans synthèse,
+      ``fast_search``) : c'est la liste textuelle des mêmes extraits, que
+      ``passages`` porte déjà en entier. Une synthèse, elle, est conservée :
+      c'est le seul endroit où elle existe.
+    """
+    for key in LLM_HIDDEN_RESULT_KEYS:
+        body.pop(key, None)
+    for passage in body.get("passages") or []:
+        if isinstance(passage, dict):
+            passage.pop("quote", None)
+    if raw:
+        body.pop("answer", None)
+    return body
+
+
+def _fill_category_guide(doc: str) -> str:
+    """Remplace le repère ``{category_sources}`` par le guide des catégories.
+
+    L'indentation de la ligne du repère est retirée : :func:`categories_doc`
+    porte la sienne (8 espaces), sinon la première catégorie sortait plus
+    indentée que les suivantes.
+    """
+    guide = categories_doc()
+    lines = [
+        guide if line.strip() == CATEGORIES_DOC_PLACEHOLDER.strip() else line
+        for line in (doc or "").split("\n")
+    ]
+    return "\n".join(lines)
+
+
 def _partial_result(
     *,
     profile: str,
     deadline_s: float,
     brief: str,
     orchestrator: Any,
+    raw: bool = False,
 ) -> dict:
     """Réponse partielle d'une garde dure : ce qui a été trouvé, et pourquoi.
 
@@ -869,6 +928,9 @@ def _partial_result(
     assumée : ``last_passages`` appartient au dernier pipeline interrompu (les
     appels MCP partagent une instance), ce qui est exactement le cas d'un
     dépassement de garde.
+
+    ``raw`` allège la réponse comme :func:`llm_payload` : une recherche brute
+    n'a pas de réponse à rendre en texte, ``partial_errors`` dit pourquoi.
     """
     stored = getattr(orchestrator, "last_passages", None) or {}
     passages: list[dict] = []
@@ -876,8 +938,6 @@ def _partial_result(
         dump = getattr(passage, "model_dump", None)
         if callable(dump):
             passages.append(dump(mode="json"))
-    trace = getattr(orchestrator, "last_trace", None)
-    trace_dump = trace.model_dump(mode="json") if hasattr(trace, "model_dump") else {}
     # Extraits Parallel : hors ``passages`` par contrat (4.md §4.43), donc perdus
     # si on ne les reprend pas ici — et c'est justement le cas d'une garde
     # d'échéance, où la lecture des pages a été coupée alors que l'appel MCP
@@ -895,7 +955,7 @@ def _partial_result(
             "retained yet. Narrow the brief, drop a keyword group, or raise "
             "the instance deadline (BRAINED_MCP_DEADLINE_S)."
         )
-    return {
+    body = {
         "search_id": "",
         "answer": answer,
         "claims": [],
@@ -914,12 +974,12 @@ def _partial_result(
                 ),
             }
         ],
-        "trace": trace_dump,
         "error_code": MCP_DEADLINE_ERROR_CODE,
         "deadline_s": deadline_s,
         "partial": True,
         "brief": brief,
     }
+    return llm_payload(body, raw=raw)
 
 
 # ---------------------------------------------------------------------------
@@ -1283,14 +1343,15 @@ def create_server(
         par la liste des catégories de ``categories.py``
         (:func:`~brained_search.categories.categories_doc`). Recopier cette
         liste à la main l'avait fait diverger de la table des sources.
+
+        L'indentation de la ligne du repère est retirée : le guide porte la
+        sienne (8 espaces), sinon la première catégorie sort plus indentée que
+        les suivantes — c'est ce que le modèle lisait.
         """
         if exposed is None or tool_name in exposed:
 
             def _register(fn):
-                doc = (fn.__doc__ or "").replace(
-                    CATEGORIES_DOC_PLACEHOLDER, categories_doc()
-                )
-                fn.__doc__ = doc.replace(
+                fn.__doc__ = _fill_category_guide(fn.__doc__ or "").replace(
                     OTHER_CATEGORIES_DOC_PLACEHOLDER, other_categories_doc()
                 )
                 return mcp.tool(annotations=annotations)(fn)
@@ -1407,13 +1468,14 @@ def create_server(
                 deadline_s=float(options.deadline_s),
                 brief=str(arguments.get("brief") or ""),
                 orchestrator=orchestrator,
+                raw=raw,
             )
         register = getattr(orchestrator, "register_passages", None)
         if callable(register):
             register(result.search_id, result.passages)
         else:
             orchestrator.last_passages = {p.id: p for p in result.passages}
-        return result.model_dump(mode="json")
+        return llm_payload(result.model_dump(mode="json"), raw=raw)
 
     @_maybe_tool("brained_search")
     async def brained_search(
@@ -1485,7 +1547,7 @@ def create_server(
                     max_urls: max scraped pages (default 8).
 
                 Returns: search_id, answer, claims, passages, contradictions, missing,
-                partial_errors, trace (error_code "deadline_exceeded" past the hard guard).
+                partial_errors (error_code "deadline_exceeded" past the hard guard).
         """
         arguments = locals()
         # pas de variantes de requêtes dans cet outil (paramètre retiré) : sel_LLM
@@ -1564,7 +1626,7 @@ def create_server(
                     query_variants: sel_LLM query variants (default 3, this tool only).
 
                 Returns: search_id, answer, claims, passages, contradictions, missing,
-                partial_errors, trace.
+                partial_errors (error_code "deadline_exceeded" past the hard guard).
         """
         return await _research("extended", 4, False, locals(), synthesis=True)
 
@@ -1576,68 +1638,44 @@ def create_server(
         max_urls: Optional[int] = None,
         include_domains: Optional[list[str] | str] = None,
         exclude_domains: Optional[list[str] | str] = None,
-        quota_mode: Optional[str] = None,
-        langsearch_enabled: Optional[bool] = None,
-        anysearch_enabled: Optional[bool] = None,
-        parallel_enabled: Optional[bool] = None,
-        anysearch_tag: Optional[str] = None,
-        anysearch_params: Optional[dict] = None,
-        brightdata_enabled: Optional[bool] = None,
-        reefapi_enabled: Optional[bool] = None,
-        decodo_enabled: Optional[bool] = None,
-        keenable_enabled: Optional[bool] = None,
-        serpapi_enabled: Optional[bool] = None,
     ) -> dict:
-        """Fast web retrieval: ranked extracts, no synthesis.
+        """Quick lookup: ranked extracts, no synthesis.
 
-                Provide ONE brief in english and 2-3 keyword groups:
-                {keywords: [...], language: "en", category: "general", time_range: "any"}.
-                - Keywords in a group share ONE language (BCP 47 code, e.g. "en", "fr-CA").
-                  "language" also gives group 1 its SERP country.
-                - "category" is an app source list, not a SearXNG category.
+        ONE brief, then 1-3 keyword groups, each a different question:
+        {keywords: [...], language: "en", category: "general", time_range: "any"}.
+        - One language per group (BCP 47, e.g. "en", "fr-CA"); it also gives the
+          first group its SERP country.
+        - "category" is an app source list, not a SearXNG category: group N asks
+          engine N of that list (it wraps around), so the order matters.
+        - Put the Chinese group LAST: that position, not the category, is what
+          sends it to Baidu. It is never generated for you.
+        - Technical/scientific categories (it, coding, ai, academic, medical,
+          physics, mathematics, astronomy, chemistry, psychology, science_other):
+          group 1 in English, those sources are. Another language only for local
+          topics (law, administration, news, culture, national health), never the
+          same keywords twice.
 
-                Category "general" gives each group its own sources, by position:
-                - group 1: Brave + DuckDuckGo (one SearXNG query, 15 results) and Decodo
-                  (Google, 15 results);
-                - group 2: AnySearch (12 results);
-                - group 3, the last one: Baidu (12 results) when the group is Chinese,
-                  LangSearch (10 results) otherwise.
-                A source that is not configured drops out and the group keeps the others;
-                the last group falls back to LangSearch when Baidu is closed (quota_mode
-                "frequent", paid_web false, no Bright Data zone).
-
-                Chinese: ALWAYS put the Chinese group LAST — that position, not the
-                category, is what sends it to Baidu:
-                {keywords: [Chinese terms], language: "zh-Hans", category: <same as above>}.
-                It is never auto-generated: include it in the call.
-
-                Any other category: group N uses engine N of its category's source list
-                (wraps around), group 1 also hits the paid SERP, later groups LangSearch.
-
-                Language rule: for technical/scientific categories (it, coding, ai, academic,
-                medical, physics, mathematics, astronomy, chemistry, psychology,
-                science_other) ALWAYS make group 1 English, whatever the user's language:
-                the sources are English-speaking. Use group 2 in the user's language only for
-                local topics (law, administration, news, culture, national health). Never send
-                the same keywords in two languages.
-
-                Categories (sources):
+        Categories (sources):
         {category_sources}
-                Others ({other_categories}): `settings` lists their sources.
+        Others ({other_categories}): `settings` lists their sources.
 
-                Defaults: 8 URLs read, 26 passages, and the instance deadline (27 s by
-                default, set by the human — not a tool argument). Slow sources are cut and
-                reported in partial_errors; you get what was found.
+        Providers, quotas, deadline, scraping and models are instance settings
+        (GUI or environment), not tool arguments: a slow or failed source is cut
+        and named in partial_errors, and you get what was found.
 
-                Args:
-                    brief: what to find and why.
-                    keyword_sets: 1-3 groups (keywords, language, category, time_range).
-                    collections: optional document collection IDs.
-                    max_urls: max scraped pages (default 8).
+        Args:
+            brief: what to find and why.
+            keyword_sets: 1-3 groups (keywords, language, category, time_range).
+            collections: optional document collection IDs.
+            max_urls: max scraped pages (default 8).
+            include_domains / exclude_domains: allow or refuse domains, one list
+                (or a comma-separated string) for the whole search.
 
-                Returns: search_id, raw answer, passages, partial_errors, trace,
-                plugin_results (separate output-plugin blocks, never merged).
-        """
+        Returns: search_id, passages (id, kind, text, url, title, date, score),
+        claims, contradictions, missing, partial_errors, plugin_results,
+        parallel_results. No synthesis: the passages are the answer — `get_source`
+        reads one in full, `settings` documents the advanced parameters, and the
+        trace stays in the GUI."""
         arguments = locals()
         # pas de variantes de requêtes dans cet outil (paramètre retiré, comme
         # brained_search) : seuls les ensembles donnés partent, un appel de
@@ -1862,7 +1900,10 @@ def create_server(
         Appelez-la avant d'utiliser un paramètre avancé (second tour, quota,
         LangSearch, AnySearch, moteurs payants) et pour les catégories non
         usuelles : les descriptions ne sont pas dans le schéma des outils
-        pour ne pas les payer à chaque appel.
+        pour ne pas les payer à chaque appel. Ces paramètres avancés sont
+        ceux de ``brained_search`` et ``deep_brained_search`` : ``fast_search``
+        n'expose que l'intention de recherche (brief, groupes, collections,
+        ``max_urls``, domaines) et les fournisseurs se règlent dans le GUI.
 
         Returns:
             ``{"search_categories": [...], "search_categories_labeled": {...},

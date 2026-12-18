@@ -15,7 +15,7 @@ class Base(DeclarativeBase):
 class BaseLLMTable(Base):
     """Base table to store language model
 
-    ``default`` est le modèle du chat (agent « Chat agent with quick search »)
+    ``default`` est le modèle du chat (agent « Chat and search »)
     et de tout composant qui n'a pas de modèle propre (Simple QA, ReAct…).
     Les deux autres colonnes portent le défaut de l'agent de recherche
     profonde et celui de l'agent d'optimisation, qui n'ont pas besoin du même

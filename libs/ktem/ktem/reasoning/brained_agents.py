@@ -43,6 +43,7 @@ import html
 import json
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass
 from functools import cache
@@ -50,6 +51,7 @@ from pathlib import Path
 from typing import Any, Generator, Mapping, Optional
 from urllib.parse import urlsplit
 
+from brained_search.citations import normalize_for_match
 from brained_search.mcp_local import ToolSpec
 from brained_search.models import SearchResult
 from ktem import saves
@@ -75,6 +77,105 @@ OPTIMIZER_TOOL_BUDGET = 14
 
 # Nombre de tours de conversation transmis au modèle.
 HISTORY_TURNS = 5
+
+# État de session : l'objectif du premier message, les contraintes, l'hypothèse
+# en cours et le dernier ``change_id`` sortent de la fenêtre ``HISTORY_TURNS``.
+# Un petit bloc déterministe (aucun appel de modèle supplémentaire) les rappelle
+# à chaque tour, borné pour ne pas remplacer la conversation.
+SESSION_MAX_CONVERSATIONS = 8
+SESSION_MAX_CONSTRAINTS = 5
+SESSION_OBJECTIVE_CHARS = 240
+SESSION_CONSTRAINT_CHARS = 140
+SESSION_HYPOTHESIS_CHARS = 160
+SESSION_CHANGE_ID_CHARS = 64
+SESSION_BLOCK_CHARS = 1000
+
+#: Marqueurs d'une contrainte, comparés sur le texte normalisé (minuscules, sans
+#: accents ni ponctuation) : un message n'est pas découpé par un modèle.
+SESSION_CONSTRAINT_MARKERS = (
+    "sans",
+    "ne pas",
+    "ne jamais",
+    "ne plus",
+    "sauf",
+    "au plus",
+    "au moins",
+    "maximum",
+    "minimum",
+    "budget",
+    "cout",
+    "latence",
+    "preserver",
+    "garder",
+    "interdit",
+    "uniquement",
+    "seulement",
+    "eviter",
+    "avoid",
+    "must",
+    "never",
+    "without",
+    "at most",
+    "at least",
+    "latency",
+    "cost",
+    "keep",
+)
+
+#: Outils qui pilotent la configuration : seuls leurs arguments décrivent
+#: l'hypothèse en cours.
+SESSION_CHANGE_TOOLS = frozenset(
+    {"propose_config_change", "apply_config_change", "experiment"}
+)
+
+#: Outils dont le **résultat** peut alimenter l'état. Un outil de recherche ou
+#: de plugin n'injecte rien, même si sa charge utile contient ces clés.
+SESSION_STATE_TOOLS = SESSION_CHANGE_TOOLS | {
+    "compare_benchmarks",
+    "rollback_config_change",
+}
+
+#: Verdicts du banc, et eux seuls : une chaîne libre n'entre jamais dans le bloc.
+SESSION_VERDICTS = frozenset({"gain", "regression", "non concluant"})
+
+#: Valeur de levier affichable (``14``, ``true``, ``fast``) : un scalaire nu,
+#: jamais une phrase libre recopiée d'une page.
+LEVER_VALUE_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]{1,40}$")
+
+#: Débuts de phrase interrogative (texte normalisé) : une question n'est pas
+#: une contrainte. Le ``?`` suffit le plus souvent ; ces préfixes couvrent la
+#: question sans ponctuation.
+SESSION_QUESTION_STARTS = (
+    "comment ",
+    "pourquoi ",
+    "quel ",
+    "quelle ",
+    "quels ",
+    "quelles ",
+    "combien ",
+    "quand ",
+    "est-ce",
+    "peux-tu",
+    "pouvez-vous",
+    "how ",
+    "what ",
+    "why ",
+    "which ",
+    "when ",
+    "where ",
+    "who ",
+    "can you",
+    "could you",
+    "should ",
+)
+
+#: ``change_id`` rendu par ``propose_config_change`` : identifiant opaque.
+CHANGE_ID_PATTERN = re.compile(rf"^[A-Za-z0-9_.:-]{{1,{SESSION_CHANGE_ID_CHARS}}}$")
+
+SESSION_BLOCK_HEADER = (
+    "## Session state (maintained automatically; do not repeat it verbatim, "
+    "use it to stay on the objective)\n"
+)
 
 # Fichier du prompt système de l'agent d'optimisation (facultatif : le prompt
 # de repli ci-dessous est utilisé si le fichier est absent, README.md n'étant
@@ -131,22 +232,63 @@ writing, and keep the rollback available.
 ### Banc d'essai et expériences
 
 - `benchmark_cases()`, `add_benchmark_case(case)` : le jeu de cas de référence.
+  **Annote chaque cas avec `expect`** (2–5 éléments qu'une bonne réponse doit
+  contenir) : c'est la seule mesure de la réponse elle-même
+  (`passages_expected_found`), sans modèle juge.
 - `run_benchmark(profile, label, cases, repetitions, max_seconds,
   max_provider_calls, start_index, reverse_order)` : exécution réelle, bornée
   (cas, répétitions, secondes **et** `max_provider_calls` — le plafond de coût
   explicite ; le coût en crédits reste inconnu), résultat partiel sauvegardé
-  avec `stopped_reason` si un budget coupe.
-- `list_benchmarks()`, `compare_benchmarks(before, after)` : verdict
-  `gain`/`régression`/`non concluant` entre deux runs comparables.
+  avec `stopped_reason` si un budget coupe. **Lis `diagnostics`** : par cas, il
+  ne sort que quand un signal existe (erreurs, aucun passage, réponse attendue
+  absente, RAG demandé vide, étape dominante) et dit *quelle* étape a manqué ;
+  `pipeline` en donne les médianes par étape et les 3 pires cas, avec une cause
+  probable.
+- `list_benchmarks()`, `compare_benchmarks(before, after, tolerances=None,
+  objective=None)` : verdict `gain`/`régression`/`non concluant` entre deux runs
+  comparables. Il faut **8 cas réellement mesurés** : en dessous, le verdict est
+  `non concluant` et ce seuil n'est pas réglable par un argument. Un
+  `run_benchmark` manuel prend 8 cas par défaut.
 - `past_experiments(profile, lever, limit)` : les expériences enregistrées —
   verdicts par levier, alertes et prochain levier à essayer. Consulte-le avant
   de proposer un changement.
 - `experiment(profile, changes, cases, repetitions, max_provider_calls,
-  max_seconds, reverse_order, dry_run=true, ...)` : **un seul levier** par appel,
-  `dry_run` vrai par défaut (plan chiffré, zéro écriture). Avec `dry_run: false` :
-  baseline avant le changement, application via `apply_config_change`
-  (sauvegarde versionnée), run après, verdict — le gain sans régression est
-  conservé, tout le reste déclenche un `rollback_config_change` automatique.
+  max_seconds, reverse_order, dry_run=true, tolerances=None,
+  objective_metric="", pilot_cases=4, ...)` : **un seul** levier par appel,
+  `dry_run` vrai par défaut (plan chiffré, zéro écriture). Avec
+  `dry_run: false` : baseline avant le changement, application via
+  `apply_config_change` (sauvegarde versionnée), **pilote** sur 3–4 cas
+  représentatifs (jamais un cas hold-out) qui arrête tout de suite une
+  régression nette (`early_stopped: true`, message dans `pilot.reason`), puis
+  run après, verdict — le gain sans régression est conservé, tout le reste
+  déclenche un `rollback_config_change` automatique. `pilot_cases: 0` désactive
+  le pilote. `reverse_order` inverse l'**ordre des cas**, jamais celui des deux
+  bras.
+
+### Compromis et validation
+
+- Une perte acceptée se déclare dans `tolerances` : **coûts bornés seulement**
+  (`duration_s`, `llm1_input_tokens_est`, `memory_recall_ms`, `provider_calls`),
+  borne **absolue** (un nombre) ou **relative** (`{relative: 0.2}` = 20 % de la
+  valeur d'avant, `{relative: 0.1}` = 10 % des appels), comparée à la **médiane
+  des écarts par cas**. `provider_calls` **peut** y figurer comme coût mesuré,
+  mais seulement avec un **gain de qualité** en face
+  (`claims_verified_ratio`, `passages_expected_found` — un gain de volume comme
+  `urls_selected` ne rachète rien). Le plafond de banc `max_provider_calls` reste
+  **dur**, et si la configuration elle-même augmente un coût payant,
+  `accept_cost_increase` reste requis **indépendamment** de toute tolérance de
+  mesure.
+- Le **verdict** tranche ; `bootstrap_ci`, `ci_excludes_zero` et `effect_size`
+  ne font que décrire la dispersion, ils ne le changent pas.
+- `objective_metric` désigne la **métrique** dont le verdict commande ;
+  `objective` reste la raison en texte libre.
+- `experiment` sépare entraînement et hold-out par les tags des cas : avec >= 8
+  cas de chaque côté, la décision porte sur le hold-out
+  (`validation.decision_basis: "holdout"`) et l'entraînement doit aussi ne pas
+  régresser ; sinon `validation.in_sample: true` et `decision_basis:
+  "in-sample"` — ne présente jamais une décision in-sample comme un hold-out.
+  Un arrêt au pilote donne `decision_basis: "pilot"` : aucune décision hold-out
+  n'a eu lieu.
 
 ### Runs sauvegardés (`saves/optimization/`)
 
@@ -346,6 +488,251 @@ def _history_messages(history: list) -> list:
         if ai:
             messages.append(AIMessage(content=str(ai)))
     return messages
+
+
+# ---------------------------------------------------------------------------
+# État de session : objectif, contraintes, hypothèse, dernier ``change_id``
+# ---------------------------------------------------------------------------
+
+
+def _one_line(text: Any, limit: int) -> str:
+    """Une ligne bornée : un saut de ligne ne peut pas ouvrir une section."""
+    line = " ".join(str(text or "").split())
+    if len(line) <= limit:
+        return line
+    return line[: max(0, limit - 1)].rstrip() + "…"
+
+
+def _human_turns(history: list) -> list[str]:
+    """Messages humains de l'historique, du plus ancien au plus récent."""
+    turns: list[str] = []
+    for turn in list(history or []):
+        try:
+            human = turn[0]
+        except (TypeError, IndexError, KeyError):
+            continue
+        if human:
+            turns.append(str(human))
+    return turns
+
+
+def _first_human(history: list) -> str:
+    turns = _human_turns(history)
+    return turns[0] if turns else ""
+
+
+def _constraint_sentences(text: Any) -> list[str]:
+    """Phrases d'un message qui portent une contrainte (marqueurs fixés).
+
+    Une question n'est pas une contrainte : ``?`` reste dans le découpage et un
+    segment interrogatif (point d'interrogation, ou mot interrogatif initial
+    pour une question sans ponctuation) est ignoré.
+    """
+    found: list[str] = []
+    for sentence in re.split(r"(?<=[.!?;])\s+|\n+", str(text or "")):
+        line = _one_line(sentence, SESSION_CONSTRAINT_CHARS)
+        if not line:
+            continue
+        normalized = normalize_for_match(line)
+        if "?" in line or normalized.startswith(SESSION_QUESTION_STARTS):
+            continue
+        line = line.rstrip(".!;")
+        if not line:
+            continue
+        if any(
+            re.search(rf"\b{re.escape(marker)}\b", normalized)
+            for marker in SESSION_CONSTRAINT_MARKERS
+        ):
+            found.append(line)
+    return found
+
+
+def _session_store(states: Any) -> dict:
+    """Sessions d'un agent, portées par ``states["pipeline"]``.
+
+    ``states`` vient de ``create_pipeline`` (``chat_state[reasoning_id]``) : il
+    survit d'un message à l'autre, alors qu'un objet pipeline ne vit qu'un tour.
+    Il est déjà indexé par agent, donc les sessions sont isolées par agent ; la
+    clé de conversation est ajoutée ici pour isoler deux conversations d'une
+    même page. Sans ``states`` (instanciation nue), la session reste locale au
+    message courant : rien ne fuit d'un utilisateur à l'autre.
+    """
+    if not isinstance(states, dict):
+        return {}
+    pipeline = states.setdefault("pipeline", {})
+    if not isinstance(pipeline, dict):
+        return {}
+    sessions = pipeline.setdefault("sessions", {})
+    return sessions if isinstance(sessions, dict) else {}
+
+
+def _new_session() -> dict:
+    return {
+        "objective": "",
+        "constraints": [],
+        "hypothesis": "",
+        "change_id": "",
+        "verdict": "",
+    }
+
+
+def _observe_user(session: dict, message: Any, history: list, created: bool) -> None:
+    """Objectif (premier message) et contraintes, sans aucun modèle."""
+    if not session.get("objective"):
+        session["objective"] = _one_line(
+            _first_human(history) or message, SESSION_OBJECTIVE_CHARS
+        )
+    texts: list[Any] = [message]
+    if created:
+        # état perdu (rechargement de page) : l'historique le reconstruit
+        texts = _human_turns(history) + texts
+    constraints = list(session.get("constraints") or [])
+    objective = session.get("objective") or ""
+    for text in texts:
+        for sentence in _constraint_sentences(text):
+            # la phrase qui porte l'objectif n'est pas répétée comme contrainte
+            if objective and (sentence == objective or objective.startswith(sentence)):
+                continue
+            if sentence not in constraints:
+                constraints.append(sentence)
+    session["constraints"] = constraints[-SESSION_MAX_CONSTRAINTS:]
+
+
+def _lever_value(value: Any) -> str:
+    """Valeur de levier affichable, ou ``""`` pour un texte libre.
+
+    Un booléen devient ``true``/``false`` (comme le JSON), un nombre sa forme
+    courte ; une chaîne n'est gardée que si elle ressemble à une valeur de
+    configuration (``14``, ``true``, ``fast``). Tout le reste est refusé : le
+    modèle peut y recopier du texte de page.
+    """
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    text = str(value or "").strip()
+    return text if LEVER_VALUE_PATTERN.match(text) else ""
+
+
+def _observe_call(session: dict, call: ToolCall) -> None:
+    """``change_id`` et hypothèse lus dans les **arguments** de l'appel.
+
+    Rien n'entre pour un outil de recherche ou de plugin : seuls les outils qui
+    touchent à la configuration (ou qui la comparent) portent un identifiant ou
+    une hypothèse. Et une valeur libre est refusée : le modèle peut y recopier
+    du texte de page, jamais dans le bloc.
+    """
+    name = str(getattr(call, "name", "") or "")
+    if name not in SESSION_STATE_TOOLS:
+        return
+    arguments = call.arguments if isinstance(call.arguments, dict) else {}
+    change_id = str(arguments.get("change_id") or "").strip()
+    if CHANGE_ID_PATTERN.match(change_id):
+        session["change_id"] = change_id
+    if name not in SESSION_CHANGE_TOOLS:
+        return
+    changes = arguments.get("changes")
+    if not isinstance(changes, dict) or not changes:
+        return
+    lever, value = next(iter(changes.items()))
+    lever_name = _lever_value(lever)
+    if not lever_name:
+        return
+    rendered = _lever_value(value)
+    label = f"{lever_name}={rendered}" if rendered else lever_name
+    profile = _lever_value(arguments.get("profile"))
+    session["hypothesis"] = _one_line(
+        f"{profile} {label}".strip(), SESSION_HYPOTHESIS_CHARS
+    )
+
+
+def _observe_run(session: dict, run: ToolCallRun) -> None:
+    """``change_id``, ``diff`` et ``verdict`` lus dans le **résultat** JSON.
+
+    Seuls les outils d'état sont lus : un outil de recherche ou de plugin ne
+    peut pas injecter un identifiant, un levier ou un verdict dans le bloc, même
+    si sa charge utile contient ces clés. Le verdict est gardé séparément et
+    seulement s'il fait partie des trois valeurs du banc.
+    """
+    name = str(getattr(getattr(run, "call", None), "name", "") or "")
+    if name not in SESSION_STATE_TOOLS or run.is_error:
+        return
+    text = run.text or ""
+    if not text or len(text) > 65536:
+        return
+    try:
+        payload = json.loads(text)
+    except (TypeError, ValueError):
+        return
+    if not isinstance(payload, dict):
+        return
+    change_id = str(payload.get("change_id") or "").strip()
+    if CHANGE_ID_PATTERN.match(change_id):
+        session["change_id"] = change_id
+    diff = payload.get("diff")
+    if isinstance(diff, dict) and diff:
+        lever, row = next(iter(diff.items()))
+        if isinstance(row, dict) and "before" in row and "after" in row:
+            session["hypothesis"] = _one_line(
+                f"{_one_line(lever, 60)}: {row['before']} → {row['after']}",
+                SESSION_HYPOTHESIS_CHARS,
+            )
+    verdict = payload.get("verdict")
+    if isinstance(verdict, str) and verdict.strip() in SESSION_VERDICTS:
+        session["verdict"] = verdict.strip()
+
+
+def _session_block(session: dict) -> str:
+    """Petit bloc système, ou ``""`` quand il n'y a rien à rappeler."""
+    if not isinstance(session, dict):
+        return ""
+    objective = _one_line(session.get("objective"), SESSION_OBJECTIVE_CHARS)
+    hypothesis = _one_line(session.get("hypothesis"), SESSION_HYPOTHESIS_CHARS)
+    verdict = str(session.get("verdict") or "")
+    change_id = str(session.get("change_id") or "")
+    constraints = [
+        _one_line(item, SESSION_CONSTRAINT_CHARS)
+        for item in (session.get("constraints") or [])
+        if item
+    ]
+    while True:
+        lines: list[str] = []
+        if objective:
+            lines.append(f"- Objective (first request): {objective}")
+        if constraints:
+            lines.append("- Constraints given by the user:")
+            lines += [f"  - {item}" for item in constraints]
+        if hypothesis:
+            lines.append(f"- Current hypothesis: {hypothesis}")
+        if verdict:
+            lines.append(f"- Last verdict: {verdict}")
+        if change_id:
+            lines.append(f"- Last change_id: {change_id}")
+        if not lines:
+            return ""
+        block = SESSION_BLOCK_HEADER + "\n".join(lines) + "\n"
+        if len(block) <= SESSION_BLOCK_CHARS or not constraints:
+            return block
+        constraints = constraints[1:]
+
+
+def _session_for(agent: Any, conv_id: Any, message: Any, history: list) -> dict:
+    """Session de cette conversation : créée au premier tour, bornée, isolée."""
+    store = _session_store(getattr(agent, "states", None))
+    key = str(conv_id or "")
+    session = store.get(key)
+    created = not isinstance(session, dict)
+    if created:
+        session = _new_session()
+        store[key] = session
+        while len(store) > SESSION_MAX_CONVERSATIONS:
+            store.pop(next(iter(store)))
+    else:
+        # LRU : un accès remet la conversation en fin d'ordre, donc une
+        # conversation relue n'est pas évincée au profit d'une plus récente.
+        store[key] = store.pop(key)
+    _observe_user(session, message, history, created)
+    return session
 
 
 def _llm_options(role: str = "chat") -> list[tuple[str, str]]:
@@ -653,6 +1040,9 @@ class _MCPAgent(BaseReasoning):
 
     app: Any = None
     user_id: Any = None
+    #: État de conversation fourni par l'application (``create_pipeline``) :
+    #: il survit d'un message à l'autre, contrairement à cet objet.
+    states: Any = None
     lang_name: str = ""
     llm_name: str = ""
     detailed: bool = False
@@ -671,6 +1061,7 @@ class _MCPAgent(BaseReasoning):
         return cls(
             app=states.get("app_ref"),
             user_id=(states.get("app") or {}).get("user_id"),
+            states=states,
             lang_name=SUPPORTED_LANGUAGE_MAP.get(lang_code, ""),
             llm_name=settings.get(f"{prefix}.llm") or "",
         )
@@ -750,8 +1141,18 @@ class _MCPAgent(BaseReasoning):
             )
             return
 
+        # état de session : objectif, contraintes, hypothèse, dernier change_id
+        session = _session_for(self, conv_id, message, history)
+        base_prompt = self._system_prompt()
+
+        def session_prompt() -> str:
+            # le bloc n'est ajouté qu'à partir du deuxième tour : au premier, le
+            # message de l'utilisateur le porte déjà (aucun doublon).
+            block = _session_block(session) if history else ""
+            return f"{base_prompt}\n\n{block}" if block else base_prompt
+
         messages = [
-            SystemMessage(content=self._system_prompt()),
+            SystemMessage(content=session_prompt()),
             *_history_messages(history),
             HumanMessage(content=message),
         ]
@@ -799,6 +1200,7 @@ class _MCPAgent(BaseReasoning):
                     ),
                 )
                 call_started = time.monotonic()
+                _observe_call(session, call)
                 result = toolbox.call(call.name, call.arguments)
                 runs.append(
                     ToolCallRun(
@@ -813,6 +1215,11 @@ class _MCPAgent(BaseReasoning):
                         ),
                     )
                 )
+                _observe_run(session, runs[-1])
+                # le bloc est rafraîchi **en place** : un seul SystemMessage,
+                # jamais un message ajouté, donc aucune duplication d'un tour à
+                # l'autre, et le modèle voit le ``change_id`` dès le tour suivant.
+                messages[0] = SystemMessage(content=session_prompt())
                 messages.append(
                     ToolMessage(
                         content=result.text,
@@ -883,7 +1290,9 @@ class AgentRapidePipeline(_MCPAgent):
     def get_info(cls) -> dict:
         return {
             "id": "agent_rapide",
-            "name": "Chat agent with quick search",
+            # nom affiché dans le sélecteur « Agent » du chat : court, il
+            # décrit ce que fait l'agent (conversation + recherche rapide)
+            "name": "Chat and search",
             "description": (
                 "MCP tool client: for any factual question it calls fast_search "
                 "(4 URLs, 25 s, up to 3 keyword sets) over the indexed documents "
@@ -1367,7 +1776,8 @@ class AgentPluginPipeline(_MCPAgent):
     def get_info(cls) -> dict:
         return {
             "id": "agent_plugin",
-            "name": "Créateur de plugins",
+            # nom affiché dans le sélecteur « Agent » du chat
+            "name": "plugin creator",
             "description": (
                 "Plugin-creation assistant: system prompt "
                 "plugin-agent-system-prompt.md, answering through the MCP tools "
