@@ -35,6 +35,7 @@ from brained_search.llm_providers import (
     test_connection,
     update_provider,
 )
+from ktem.llms.provider_bridge import sync_provider_models
 from ktem.utils.status import StatusMarkdown
 
 logger = logging.getLogger(__name__)
@@ -141,9 +142,20 @@ def _save_models(provider_id: str, rows: Any) -> str:
     except Exception as exc:  # noqa: BLE001 - l'interface doit rester utilisable
         logger.warning("modèles de %s non enregistrés : %s", provider_id, exc)
         return f"❌ not saved: {exc}"
+    # les modèles du catalogue entrent dans le pool ktem (Resources → LLMs,
+    # menus de l'onglet Search) sans redémarrer : le pont est idempotent et ne
+    # lève pas ; un échec laisse l'enregistrement valide.
+    added = ""
+    try:
+        summary = sync_provider_models()
+        if summary.get("added"):
+            added = f" {len(summary['added'])} added to the model pool."
+    except Exception as exc:  # noqa: BLE001 - l'interface doit rester utilisable
+        logger.warning("pont fournisseurs → pool inapplicable : %s", exc)
+        added = " ⚠️ the model pool was not updated (see the logs)."
     return (
-        f"✅ {len(models)} model(s) saved in `{providers_path()}`"
-        " — click **Reload** to re-read the merged catalog."
+        f"✅ {len(models)} model(s) saved in `{providers_path()}`.{added}"
+        " Click **Reload** to re-read the merged catalog."
     )
 
 
@@ -249,18 +261,25 @@ def _provider_card(provider_id: str, entry: Mapping[str, Any]) -> None:
             save = gr.Button("Save", size="sm", scale=0)
             reset = gr.Button("Default", size="sm", scale=0)
         gr.Markdown(
-            "**Models** · context = input tokens (“token in”), vision = "
-            "yes/no; an empty cell means “unknown”. Base URL "
-            f"source: `{entry.get('base_url_source') or 'catalog'}`."
+            "**Models of this provider** — one row per model. *Name*: model ID "
+            "sent to the API. *Context*: maximum input tokens (“token in”); 0 or "
+            "empty = unknown. *Vision*: accepts images (yes/no; empty = unknown). "
+            "Base URL comes from the catalog by default and can be overridden "
+            f"above (`source: {entry.get('base_url_source') or 'catalog'}`)."
         )
         models = gr.Dataframe(
             headers=list(MODEL_HEADERS),
             datatype=["str", "number", "bool"],
+            # colonnes fixes : le bouton « New column » de Gradio 4.39 n'apparaît
+            # que pour un ``col_count`` dynamique, or le tableau a trois colonnes
+            # imposées (il ne peut pas en recevoir une quatrième).
+            col_count=(len(MODEL_HEADERS), "fixed"),
             value=_models_grid(entry.get("models")),
             type="array",
             interactive=True,
             wrap=True,
             label="Models (editable)",
+            elem_id=f"provider-models-{provider_id}",
         )
         save_models = gr.Button("Save models", size="sm")
         with gr.Row():

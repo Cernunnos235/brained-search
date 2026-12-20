@@ -30,6 +30,14 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from . import usage
+from .authority import (
+    FUSION_BOOST,
+    RERANK_BOOST,
+    TOP_N,
+    authority_tier,
+    normalize_authority_country,
+    normalize_authority_mode,
+)
 from .cascade import attempts_of
 from .categories import (
     ANYSEARCH_PROVIDER,
@@ -72,6 +80,7 @@ from .citations import (
 from .config import (
     BrainedSearchConfig,
     LLMCallable,
+    _env_float,
     normalize_quota_mode,
     resolve_profile,
 )
@@ -85,6 +94,7 @@ from .fusion import (
     most_restrictive_time_range,
     parse_date,
     rrf,
+    rrf_by_family,
     split_by_time_range,
 )
 from .llm1 import (
@@ -181,6 +191,13 @@ QUOTA_WEAK_SEARXNG_URLS = 5
 #: limité par adresse IP) et sert donc le créneau d'une installation qui n'a
 #: configuré ni Decodo ni ReefAPI (§4.39).
 PAID_PROVIDER_NAMES = ("decodo", "reefapi", "keenable")
+
+#: Délai (secondes) avant qu'un second relais payant ne parte **en parallèle**
+#: du premier (requête « hedged », :meth:`Orchestrator._relay_paid_call`) : un
+#: relais lent ne fait plus attendre toute la chaîne. ``0`` rend la chaîne
+#: strictement sérielle (relais suivant seulement après un échec). Lu à
+#: l'import depuis ``BRAINED_PAID_HEDGE_DELAY_S``.
+PAID_HEDGE_DELAY_S = _env_float("PAID_HEDGE_DELAY_S", 1.5)
 
 #: Fournisseur du **canal chinois** (Bright Data, moteur Baidu) : quatrième
 #: fournisseur payant, mais il ne prend pas le même créneau que les autres — il
@@ -1061,25 +1078,101 @@ class UnifiedSearchOrchestrator:
                     weights.append(base_weight * factor)
         return ranked_lists, weights
 
+    @staticmethod
+    def _tag_engine_ranks(hits: list[SearchHit], provider: str) -> None:
+        """Étiquette les hits d'un fournisseur : son nom et le rang qu'il leur a donné.
+
+        Le rang local est la seule information de classement que le moteur
+        transmet : ``SearchHit`` n'a ni fournisseur ni rang, on les attache
+        donc dynamiquement (même procédé que ``partial``). Ils servent à la
+        fusion par familles d'index et à la provenance publiée des passages.
+        """
+        for rank, hit in enumerate(hits, start=1):
+            setattr(hit, "provider", provider)
+            setattr(hit, "engine_rank", rank)
+
     def _merge_web_hits(
-        self, ranked_lists: list[list[SearchHit]], weights: list[float]
+        self,
+        ranked_lists: list[list[SearchHit]],
+        weights: list[float],
+        *,
+        authority_mode: str = "",
+        country: str = "auto",
+        lang: Optional[str] = None,
     ) -> list[SearchHit]:
-        """Fusion RRF des classements, puis déduplication par URL normalisée."""
+        """Fusion RRF des classements, puis déduplication par URL normalisée.
+
+        La fusion compte les **index**, pas les moteurs : la famille d'un hit
+        est son moteur ramené à l'index qu'il lit (Startpage et Decodo lisent
+        Google, DuckDuckGo lit Bing). Une URL trouvée par Google *et*
+        Startpage n'a donc pas la même corroboration qu'une URL trouvée par
+        Google *et* Brave. Chaque hit retenu porte le détail de sa fusion
+        (``fusion`` : rang, score, familles d'index, corroboration), que les
+        passages publient en ``provenance``.
+
+        Chaque hit reçoit aussi son niveau d'autorité (``authority_tier``,
+        ``""`` quand le registre ne connaît pas le domaine). En mode
+        ``weighted``, ce niveau pèse sur le score fusionné avant le tri : une
+        page officielle remonte ainsi jusqu'à la présélection de sel_LLM. En
+        mode ``registry``, l'ordre de la fusion reste intact — le registre ne
+        départage qu'au rerank.
+        """
         if not ranked_lists:
             return []
-        fused = rrf(
-            ranked_lists,
-            k=self.config.rrf_k,
-            id_of=lambda h: h.url,
-            weights=weights,
+        tagged = any(
+            getattr(hit, "provider", None) or getattr(hit, "engine", None)
+            for hits in ranked_lists
+            for hit in hits
         )
+        families: dict = {}
+        if tagged:
+            fused, families = rrf_by_family(
+                ranked_lists,
+                k=self.config.rrf_k,
+                id_of=lambda h: h.url,
+                weights=weights,
+                # le moteur d'abord : c'est lui qui nomme l'index réellement
+                # interrogé ; le fournisseur n'est qu'un repli quand le hit
+                # n'en porte pas (page de plugin, relais)
+                family_of=lambda h: getattr(h, "engine", None)
+                or getattr(h, "provider", None),
+            )
+        else:
+            # aucun hit étiqueté : toutes les familles seraient « unknown »,
+            # donc rien à corréler — le RRF simple donne le même classement
+            fused = rrf(
+                ranked_lists,
+                k=self.config.rrf_k,
+                id_of=lambda h: h.url,
+                weights=weights,
+            )
         all_hits: list[SearchHit] = []
         seen_urls: set[str] = set()
-        for hit, _score in fused:
+        merged: list[tuple[SearchHit, float, list[str]]] = []
+        boost = FUSION_BOOST.get(authority_mode) or {}
+        for hit, score in fused:
             url = normalize_url(hit.url)
             if url and url not in seen_urls:
                 seen_urls.add(url)
-                all_hits.append(hit)
+                index_families = families.get(hit.url, [])
+                tier = authority_tier(hit.url or "", country, lang)
+                setattr(hit, "authority_tier", tier)
+                merged.append((hit, score * boost.get(tier, 1.0), index_families))
+        if boost:
+            # tri stable : à score égal, l'ordre de la fusion est conservé
+            merged.sort(key=lambda item: item[1], reverse=True)
+        for position, (hit, score, index_families) in enumerate(merged, start=1):
+            setattr(
+                hit,
+                "fusion",
+                {
+                    "rank": position,
+                    "score": score,
+                    "families": index_families,
+                    "corroboration": len(index_families),
+                },
+            )
+            all_hits.append(hit)
         return all_hits
 
     # ------------------------------------------------------------- Parallel
@@ -2037,6 +2130,27 @@ class UnifiedSearchOrchestrator:
             getattr(opts, "quota_mode", None) or self.config.quota_mode
         )
 
+    # ----------------------------------------------------- réglage de l'autorité
+    def authority_settings(self, opts) -> tuple[str, str]:
+        """``(mode, pays)`` du registre d'autorité pour cette recherche.
+
+        ``SearchOptions`` explicite l'emporte ; ``None`` suit la configuration
+        (``registry`` et ``auto`` par défaut). Le mode ``registry`` ne touche
+        pas à la fusion, il départage au rerank ; ``weighted`` pèse aussi la
+        fusion et réserve des places officielles dans les ``k`` premières URL ;
+        ``off`` n'applique aucun bonus.
+        """
+        return (
+            normalize_authority_mode(
+                getattr(opts, "authority_mode", None)
+                or getattr(self.config, "authority_mode", None)
+            ),
+            normalize_authority_country(
+                getattr(opts, "authority_country", None)
+                or getattr(self.config, "authority_country", None)
+            ),
+        )
+
     def paid_allowed(self, opts) -> bool:
         """Les fournisseurs à quota sont-ils autorisés pour cette recherche ?
 
@@ -2107,19 +2221,24 @@ class UnifiedSearchOrchestrator:
         clé révoquée, 5xx) : l'appel échoué n'a consommé le quota de personne.
         Chaque échec est nommé dans ``errors`` (fournisseur fautif et relais
         retenu), pour que la trace dise qui a réellement répondu.
+
+        Avec au moins deux relais et :data:`PAID_HEDGE_DELAY_S` > 0, le relais
+        suivant part **en parallèle** du premier au bout de ce délai : le
+        premier qui répond **réussit** est retenu, l'autre est annulé (un
+        relais qui répond vite ne coûte donc jamais un second appel). Un relais
+        qui échoue laisse sa place dans la chaîne, comme en série.
         """
-        for name, provider in relays:
-            try:
-                hits = await provider.search(query, **kwargs)
-            except Exception as exc:
-                errors.append(
-                    PartialError(
-                        stage="web_search",
-                        target=f"{query} [{name}]",
-                        error=str(exc) or exc.__class__.__name__,
-                    )
+
+        def _record_failure(name: str, exc: BaseException) -> None:
+            errors.append(
+                PartialError(
+                    stage="web_search",
+                    target=f"{query} [{name}]",
+                    error=str(exc) or exc.__class__.__name__,
                 )
-                continue
+            )
+
+        def _record_relay(name: str) -> None:
             errors.append(
                 PartialError(
                     stage="web_search",
@@ -2130,8 +2249,81 @@ class UnifiedSearchOrchestrator:
                     ),
                 )
             )
-            return hits, name
-        return [], ""
+
+        if PAID_HEDGE_DELAY_S <= 0 or len(relays) < 2:
+            for name, provider in relays:
+                try:
+                    hits = await provider.search(query, **kwargs)
+                except Exception as exc:
+                    _record_failure(name, exc)
+                    continue
+                _record_relay(name)
+                return hits, name
+            return [], ""
+
+        pending: dict[asyncio.Task, str] = {}
+        next_index = 0
+        hedge_deadline = 0.0
+
+        def _launch(index: int) -> None:
+            """Démarre le relais ``index`` et repousse l'échéance du hedge."""
+            nonlocal next_index, hedge_deadline
+            name, provider = relays[index]
+            pending[asyncio.create_task(provider.search(query, **kwargs))] = name
+            next_index = index + 1
+            hedge_deadline = time.monotonic() + PAID_HEDGE_DELAY_S
+
+        try:
+            while True:
+                if not pending:
+                    if next_index >= len(relays):
+                        return [], ""
+                    _launch(next_index)
+                    continue
+                timeout = (
+                    None
+                    if next_index >= len(relays)
+                    else max(0.0, hedge_deadline - time.monotonic())
+                )
+                done, _ = await asyncio.wait(
+                    list(pending),
+                    timeout=timeout,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if not done:
+                    # aucun relais n'a répondu dans le délai : le suivant part
+                    logger.debug(
+                        "hedge : relais %s lancé sans réponse après %.2fs",
+                        relays[next_index][0],
+                        PAID_HEDGE_DELAY_S,
+                    )
+                    _launch(next_index)
+                    continue
+                winner: Optional[tuple[str, list[SearchHit]]] = None
+                for task in done:
+                    name = pending.pop(task)
+                    if task.cancelled():
+                        continue
+                    exc = task.exception()
+                    if exc is not None:
+                        if not isinstance(exc, Exception):
+                            # même contrat qu'en série : seule une ``Exception``
+                            # est nommée et relayée
+                            raise exc
+                        _record_failure(name, exc)
+                        continue
+                    if winner is None:
+                        winner = (name, task.result() or [])
+                if winner is not None:
+                    logger.debug("hedge : relais %s a répondu", winner[0])
+                    _record_relay(winner[0])
+                    return winner[1], winner[0]
+        finally:
+            # aucun appel de fournisseur ne reste en vol sans être attendu
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
 
     async def _langsearch_last_resort(
         self,
@@ -2748,6 +2940,7 @@ class UnifiedSearchOrchestrator:
                 provider = tasks[task]
                 task.cancel()
                 salvaged = self._partial_hits_of(provider)
+                self._tag_engine_ranks(salvaged, provider.name)
                 partial_hits.extend(salvaged)
                 detail = (
                     f"recherche interrompue après {budget:g} s"
@@ -2782,6 +2975,7 @@ class UnifiedSearchOrchestrator:
                     )
                     continue
                 hits.extend(result)
+                self._tag_engine_ranks(result, provider.name)
                 if provider is base_provider:
                     searx_hits.extend(result)
                 self._report_failed_engines(provider, result, group, trace, errors)
@@ -2997,7 +3191,16 @@ class UnifiedSearchOrchestrator:
                     )
                 )
             return [], errors
-        all_hits = self._merge_web_hits(ranked_lists, weights)
+        authority_mode, authority_country = self.authority_settings(opts)
+        all_hits = self._merge_web_hits(
+            ranked_lists,
+            weights,
+            authority_mode=authority_mode,
+            country=authority_country,
+            # la langue du premier ensemble : les suivants peuvent différer,
+            # mais la fusion ne rend qu'un classement
+            lang=request.web_queries[0].language if request.web_queries else None,
+        )
         return await self._scrape_web_hits(
             request,
             settings,
@@ -3249,6 +3452,7 @@ class UnifiedSearchOrchestrator:
                     salvaged = getattr(result, "hits", []) or []
                     for hit in salvaged:
                         setattr(hit, "partial", True)
+                    self._tag_engine_ranks(salvaged, provider.name)
                     hits.extend(salvaged)
                     errors.append(
                         PartialError(
@@ -3258,6 +3462,7 @@ class UnifiedSearchOrchestrator:
                         )
                     )
                     continue
+                self._tag_engine_ranks(result, provider.name)
                 hits.extend(result)
             for hit in hits:
                 hit.time_range = opts.freshness or "any"
@@ -3422,7 +3627,14 @@ class UnifiedSearchOrchestrator:
                     )
                 )
             return [], errors
-        all_hits = self._merge_web_hits(ranked_lists, weights)
+        authority_mode, authority_country = self.authority_settings(opts)
+        all_hits = self._merge_web_hits(
+            ranked_lists,
+            weights,
+            authority_mode=authority_mode,
+            country=authority_country,
+            lang=(opts.lang or [None])[0],
+        )
         return await self._scrape_web_hits(
             request,
             settings,
@@ -3527,6 +3739,15 @@ class UnifiedSearchOrchestrator:
         au lieu du seul quota d'étape, puisque rien ne suit.
         """
         opts = request.options
+        # réglages du registre d'autorité, résolus une fois pour la recherche :
+        # ``prefer_authority`` à la présélection et la langue du premier
+        # ensemble (celle de la requête en voie simple)
+        authority_mode, authority_country = self.authority_settings(opts)
+        page_lang = (
+            request.web_queries[0].language
+            if request.web_queries
+            else (opts.lang or [None])[0]
+        )
         # Unpaywall (4.md §4.38) : l'URL d'un DOI devient le lien **libre** du
         # même article, avant le scraping — une page de péage ne rend aucun
         # passage utile. L'enrichissement est borné (quelques DOI, temps
@@ -3569,6 +3790,11 @@ class UnifiedSearchOrchestrator:
         # Web ; ce qu'un tiers peut corréler, ce sont les URL publiques lues,
         # jamais le contenu ni l'identité des documents internes (4.md §8.2).
         use_jina = bool(settings.use_jina_fallback)
+        # requête du lot lu : un PDF est découpé sur les pages qui répondent à
+        # la demande (BM25) au lieu des premières du document. C'est la requête
+        # du premier ensemble — celle du groupe en voie groupée, la principale
+        # en voie simple.
+        scrape_query = next(iter(request.queries()), "")
 
         scrape_kwargs: dict[str, Any] = dict(
             timeout_s=settings.page_timeout_s,
@@ -3583,6 +3809,7 @@ class UnifiedSearchOrchestrator:
             page_cache_ttl_s=page_cache_ttl_s,
             robots_cache_ttl_s=self.config.robots_cache_ttl_s,
             use_cache=settings.use_cache,
+            query=scrape_query,
         )
         # le scraping est plafonné par le quota de l'étape : une page lente
         # n'emporte plus le budget (les pages déjà lues sont rendues)
@@ -3688,6 +3915,9 @@ class UnifiedSearchOrchestrator:
                 # température du preset pour **cet** appel : le plan de
                 # recherche et les variantes de requêtes ne la reçoivent pas
                 temperature=sel.temperature,
+                # mode ``weighted`` : une phrase de plus demande au modèle de
+                # préférer les sources officielles du registre
+                prefer_authority=(authority_mode == "weighted"),
             )
         except BaseException:
             # une présélection qui échoue ne doit pas laisser le scraping
@@ -3868,7 +4098,14 @@ class UnifiedSearchOrchestrator:
         trace.stages["scrape"] = round(time.monotonic() - scrape_started, 2)
         for e in scrape_errors:
             errors.append(
-                PartialError(stage="scrape", target=e["url"], error=e["error"])
+                PartialError(
+                    stage="scrape",
+                    target=e["url"],
+                    error=e["error"],
+                    # ``code`` (HTTP 403, timeout…) n'existe pas toujours : il
+                    # vient du scraper, qui l'ajoute quand il le connaît
+                    code=e.get("code"),
+                )
             )
             trace.pages_failed.append(e)
         passages: list[Passage] = []
@@ -3893,6 +4130,24 @@ class UnifiedSearchOrchestrator:
                     "fetched_at": p.get("memory_fetched_at", ""),
                     "published_at": p.get("date", ""),
                 }
+            page_label = p.get("page_label") or None
+            fusion_meta = getattr(hit, "fusion", None) or {}
+            provenance = {
+                "provider": getattr(hit, "provider", None),
+                "engine": getattr(hit, "engine", None),
+                "engine_rank": getattr(hit, "engine_rank", None),
+                "index_families": list(fusion_meta.get("families") or []),
+                "fusion_rank": fusion_meta.get("rank"),
+                "fusion_score": fusion_meta.get("score"),
+                "corroboration_count": fusion_meta.get("corroboration"),
+                # le scraper les ajoute quand il les connaît (PDF paginé,
+                # type de contenu) : absents, la provenance le dit
+                "content_type": p.get("content_type") or None,
+                "page_label": page_label,
+                # niveau du registre d'autorité (``None`` si le domaine est
+                # inconnu) : le rerank le relit pour pondérer la page
+                "authority_tier": getattr(hit, "authority_tier", "") or None,
+            }
             passages.append(
                 Passage(
                     id=f"w{i}",
@@ -3903,6 +4158,7 @@ class UnifiedSearchOrchestrator:
                     url=p["url"],
                     title=p.get("title") or "",
                     date=p.get("date") or info.get("date"),
+                    page_label=page_label,
                     metadata={
                         "selection": {
                             "score": info.get("score"),
@@ -3911,6 +4167,7 @@ class UnifiedSearchOrchestrator:
                             "reason": info.get("reason", ""),
                             "used_fallback": selection.used_fallback,
                         },
+                        "provenance": provenance,
                         **({"time_range": hit_range} if hit_range else {}),
                         **({"memory": memory_meta} if memory_meta else {}),
                     },
@@ -3943,9 +4200,16 @@ class UnifiedSearchOrchestrator:
                             "reason": "plugin scraper",
                             "used_fallback": False,
                             "score": None,
-                            "page_type": guess_page_type(url),
+                            "page_type": guess_page_type(
+                                url, authority_country, page_lang
+                            ),
                             "date": p.get("date"),
-                        }
+                        },
+                        # même convention que la trace (plugin_runtime) : le
+                        # plugin nommé, ou « plugin » quand il ne l'est pas
+                        "provenance": {
+                            "provider": f"plugin:{owner}" if owner else "plugin"
+                        },
                     },
                 )
             )
@@ -4015,6 +4279,19 @@ class UnifiedSearchOrchestrator:
             for p in allp:
                 if (p.metadata or {}).get("memory"):
                     p.rerank_score *= memory_weight
+        # registre d'autorité : une page Web officielle remonte au rerank, en
+        # ``registry`` comme en ``weighted``. La provenance du passage porte le
+        # niveau (``None`` pour un domaine inconnu) ; les passages non Web et
+        # le mode ``off`` ne sont jamais pondérés.
+        authority_mode = self.authority_settings(request.options)[0]
+        boosts = RERANK_BOOST.get(authority_mode) or {}
+        if boosts:
+            for p in allp:
+                if p.kind != "web":
+                    continue
+                provenance = (p.metadata or {}).get("provenance") or {}
+                tier = provenance.get("authority_tier") or ""
+                p.rerank_score *= boosts.get(tier, 1.0)
         allp.sort(key=lambda p: p.rerank_score, reverse=True)
         # une page très longue ne doit pas remplir tout le contexte
         allp = cap_per_source(
@@ -4022,7 +4299,64 @@ class UnifiedSearchOrchestrator:
             max_per_url=settings.max_passages_per_url,
             max_per_domain=settings.max_passages_per_domain,
         )
-        return cap_passages(allp, settings.max_passages, settings.max_tokens)
+        allp = cap_passages(allp, settings.max_passages, settings.max_tokens)
+        if authority_mode == "weighted":
+            allp = self._promote_official(allp)
+        return allp
+
+    @staticmethod
+    def _promote_official(passages: list[Passage]) -> list[Passage]:
+        """Réserve des places officielles dans les ``TOP_N`` premières (``weighted``).
+
+        Quand le vivier contient des pages officielles, ``min_official``
+        d'entre elles figurent dans les ``k`` premières. Une page officielle
+        classée au-delà de ``k`` prend la place de la moins bien classée des
+        non-officielles du top ``k`` (les ordres relatifs ne changent pas), à
+        condition que son score atteigne 20 % du plus faible score du top
+        ``k`` : une page officielle hors sujet ne remonte pas. Sans candidat
+        éligible, rien ne bouge.
+        """
+        rule = TOP_N.get("weighted") or {}
+        k = min(int(rule.get("k") or 0), len(passages))
+        needed = int(rule.get("min_official") or 0)
+        if k <= 0 or needed <= 0:
+            return passages
+
+        def tier(p: Passage) -> str:
+            provenance = (p.metadata or {}).get("provenance") or {}
+            return provenance.get("authority_tier") or ""
+
+        present = sum(1 for p in passages[:k] if tier(p) == "official")
+        if present >= needed:
+            return passages
+        floor = 0.2 * min((p.rerank_score or 0.0) for p in passages[:k])
+        # candidats au-delà de k, du meilleur au moins bon
+        candidates = [
+            index
+            for index in sorted(
+                range(k, len(passages)),
+                key=lambda i: passages[i].rerank_score or 0.0,
+                reverse=True,
+            )
+            if tier(passages[index]) == "official"
+            and (passages[index].rerank_score or 0.0) >= floor
+        ]
+        # victimes : les non-officielles du top k, de la moins bien classée
+        victims = [
+            index
+            for index in range(k - 1, -1, -1)
+            if tier(passages[index]) != "official"
+        ]
+        promoted = list(passages)
+        for victim, candidate in zip(victims, candidates):
+            promoted[victim], promoted[candidate] = (
+                promoted[candidate],
+                promoted[victim],
+            )
+            present += 1
+            if present >= needed:
+                break
+        return promoted
 
     # ------------------------------------------------------- synthèse sum_LLM
     async def _synthesize(
@@ -4294,6 +4628,7 @@ class UnifiedSearchOrchestrator:
                             "score": None,
                             "date": str(getattr(hit, "published_at", "") or ""),
                         },
+                        "provenance": {"provider": "memory"},
                     },
                 )
             )

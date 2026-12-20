@@ -30,6 +30,7 @@ from datetime import date
 from typing import Awaitable, Callable, Optional, cast
 from urllib.parse import urlsplit
 
+from .authority import authority_tier
 from .cache import TTLCache
 from .cascade import LLM_POOL, LLMCascade, is_async_callable
 from .categories import has_cjk
@@ -266,13 +267,20 @@ A candidate line may carry a publication date (YYYY-MM-DD) right after the domai
 Output ONLY the numbers of the chosen results, best first, separated by commas.
 No words, no explanation, no JSON."""
 
+#: Consigne ajoutée au message utilisateur quand le registre d'autorité est
+#: actif (``prefer_authority``) : une seule phrase, et rien de plus.
+AUTHORITY_PREFERENCE_LINE = (
+    "For administrative, health and consumer questions, prefer pages whose "
+    "type is official and cite them first.\n"
+)
+
 #: Message **utilisateur** : la demande, la date, le quota, la liste numérotée
 #: et le rappel du format de réponse. Aucun schéma de réponse n'est demandé
 #: (ni ``response_format`` ni JSON) : le modèle rend des numéros, ce que tous
 #: les modèles savent faire, et le parseur les reconnaît même dans une phrase.
 LLM2_PROMPT = """Query: {brief}
 Today: {today}
-{period_line}Choose exactly {k} results.
+{period_line}{authority_line}Choose exactly {k} results.
 
 {hits}
 
@@ -592,12 +600,21 @@ def normalize_date(value) -> Optional[str]:
     return f"{year:04d}-{month:02d}-{day:02d}"
 
 
-def guess_page_type(url: str) -> str:
-    """Type de page déduit de l'URL (repli sans LLM)."""
+def guess_page_type(url: str, country: str = "auto", lang: Optional[str] = None) -> str:
+    """Type de page déduit de l'URL (repli sans LLM).
+
+    Le registre d'autorité (:mod:`authority`) passe en premier : il connaît les
+    domaines officiels pays par pays (``ameli.fr``, ``bundesregierung.de``…)
+    que les suffixes ne disent pas, et il couvre aussi les établissements
+    institutionnels, comptés comme officiels pour la lecture. Les suffixes
+    historiques restent le repli quand le registre ne dit rien.
+    """
     low = (url or "").lower()
     host = root_domain(low)
     if any(marker in low for marker in _COMMERCIAL_MARKERS):
         return "commercial"
+    if authority_tier(url, country, lang) in ("official", "institutional"):
+        return "official"
     if host.endswith(_OFFICIAL_SUFFIXES):
         return "official"
     if any(marker in low for marker in _FORUM_MARKERS) or "/forum" in low:
@@ -978,6 +995,7 @@ async def select_urls(
     system_prompt: str = "",
     max_input_tokens: int = 0,
     temperature: Optional[float] = None,
+    prefer_authority: bool = False,
 ) -> URLSelection:
     """Présélection des URL : numéros rendus par sel_LLM, complétés par les règles.
 
@@ -1021,6 +1039,8 @@ async def select_urls(
     ktem depuis le preset) est utilisée.
     ``max_input_tokens`` plafonne la taille du message utilisateur : les
     derniers candidats sont alors retirés, jamais les consignes.
+    ``prefer_authority`` ajoute **une seule phrase** au message (registre
+    d'autorité actif) : les pages officielles d'abord.
     """
     include_domains = include_domains or []
     exclude_domains = exclude_domains or []
@@ -1118,6 +1138,7 @@ async def select_urls(
             brief=brief,
             today=today_iso(),
             period_line=period_line,
+            authority_line=AUTHORITY_PREFERENCE_LINE if prefer_authority else "",
             hits="\n".join(
                 f"[{index}] {line}" for index, line in enumerate(blocks_, 1)
             ),
@@ -1149,8 +1170,9 @@ async def select_urls(
     by_key = {key: info for key, (info, _hit) in zip(keys, candidates)}
 
     # le prompt demande « Choose exactly K results » : un même vivier ne donne
-    # pas la même réponse pour un autre quota, ni pour une autre requête
-    cache_token = [brief, int(quota), period_token, *keys]
+    # pas la même réponse pour un autre quota, ni pour une autre requête, ni
+    # avec la consigne « officiel d'abord » en plus
+    cache_token = [brief, int(quota), period_token, bool(prefer_authority), *keys]
     cached_keys = _selection_cache().get("sel_urls", cache_token)
     if isinstance(cached_keys, list) and cached_keys:
         picked = [by_key[key] for key in cached_keys if key in by_key]

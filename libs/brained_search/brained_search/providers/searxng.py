@@ -115,6 +115,11 @@ _HIT_FIELDS = ("title", "url", "snippet", "engine", "published", "query")
 # définitivement.
 DEFAULT_ENGINE_COOLDOWN_S = _env_float("SEARXNG_ENGINE_COOLDOWN_S", 3600.0)
 
+#: Amplitude du tirage appliqué au cooldown d'une suspension (±10 %) : les
+#: moteurs suspendus au même instant ne reviennent pas tous à la même seconde,
+#: sinon la première requête qui suit les réessaie tous d'un coup.
+ENGINE_COOLDOWN_JITTER = 0.1
+
 _search_caches: dict[int, TTLCache] = {}
 
 
@@ -396,12 +401,17 @@ class SearXNGProvider(SearchProvider):
             now = time.monotonic()
             self._rehabilitate_expired(now)
             for engine, _reason in engines:
-                self._suspended_until[engine] = now + self._engine_cooldown_s
+                # ±10 % : deux moteurs suspendus ensemble ne sont pas
+                # réhabilités à la même seconde (ENGINE_COOLDOWN_JITTER)
+                cooldown_s = self._engine_cooldown_s * random.uniform(
+                    1.0 - ENGINE_COOLDOWN_JITTER, 1.0 + ENGINE_COOLDOWN_JITTER
+                )
+                self._suspended_until[engine] = now + cooldown_s
                 logger.info(
                     "SearXNG: moteur %r suspendu pour %.0fs "
                     "(signalé en échec par l'instance)",
                     engine,
-                    self._engine_cooldown_s,
+                    cooldown_s,
                 )
 
     def _note_responsive(self, engines: list[str]) -> None:

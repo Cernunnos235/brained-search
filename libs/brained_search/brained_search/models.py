@@ -243,6 +243,24 @@ class SearchOptions(BaseModel):
         "très pertinents). None = réglage de l'environnement, "
         "BRAINED_QUOTA_MODE.",
     )
+    # --- Registre d'autorité (sources officielles, par pays) ---
+    # ``registry`` : les domaines officiels, institutionnels et de référence du
+    # pays passent devant à qualité comparable ; ``weighted`` : quatre leviers
+    # de classement les favorisent franchement ; ``off`` : rien n'est pondéré.
+    authority_mode: Optional[str] = Field(
+        None,
+        description="Poids du registre d'autorité : 'registry' (défaut, "
+        "favorise légèrement les sources officielles du pays), 'weighted' "
+        "(quatre leviers de classement) ou 'off' (aucune pondération). None = "
+        "réglage de l'environnement, BRAINED_AUTHORITY_MODE.",
+    )
+    authority_country: Optional[str] = Field(
+        None,
+        description="Pays du registre d'autorité (fr, be, ch, ca, uk, us, de, "
+        "es, it, pt, nl) ; 'auto' (défaut) le déduit de la langue de la "
+        "requête, puis du domaine de la page. L'entrée internationale s'applique "
+        "toujours. None = BRAINED_AUTHORITY_COUNTRY.",
+    )
     paid_web: Optional[bool] = Field(
         None,
         description="Autorise les fournisseurs Web à quota (Decodo, ReefAPI, "
@@ -687,6 +705,7 @@ class PartialError(BaseModel):
     stage: str = Field(description="rag|web_search|url_select|scrape|synthesis")
     target: str = ""
     error: str
+    code: Optional[str] = None
 
 
 class Trace(BaseModel):

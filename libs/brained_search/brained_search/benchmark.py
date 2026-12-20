@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import random
 import time
@@ -30,6 +31,9 @@ from typing import Any, Callable, Iterable, Optional
 from . import trace_journal, usage
 from .citations import normalize_for_match
 from .models import MAX_KEYWORD_SETS, MAX_TERMS_PER_SET, SearchOptions, SearchRequest
+from .relevance import RELEVANCE_METRICS, evaluate_passages
+
+logger = logging.getLogger(__name__)
 
 #: Fichier des cas (dans les sauvegardes), et fichier des résultats.
 CASES_FILE_NAME = "benchmark_cases.json"
@@ -218,6 +222,12 @@ METRICS: dict[str, str] = {
     "memory_recall_ms": "lower",
     "urls_from_memory": "higher",
     "passages_expected_found": "higher",
+    # pertinence mesurée contre un gold set : nDCG et MRR à 10, rappel à 20,
+    # part de sources officielles dans les 5 premières
+    "ndcg_at_10": "higher",
+    "mrr_at_10": "higher",
+    "recall_at_20": "higher",
+    "authority_share_at_5": "higher",
 }
 
 #: Écart minimal qui a un sens pour chaque métrique (au-delà : bruit).
@@ -232,6 +242,10 @@ MIN_DELTA: dict[str, float] = {
     "memory_recall_ms": 50.0,
     "urls_from_memory": 1.0,
     "passages_expected_found": 0.05,
+    "ndcg_at_10": 0.02,
+    "mrr_at_10": 0.02,
+    "recall_at_20": 0.05,
+    "authority_share_at_5": 0.02,
 }
 
 #: Métriques qui disent quelque chose de la **qualité du résultat** : celles
@@ -240,7 +254,14 @@ MIN_DELTA: dict[str, float] = {
 #: ``urls_from_memory`` sont des volumes (des moyens), pas des fins — un gain
 #: de volume ne rachète donc jamais une latence tolérée.
 QUALITY_METRICS: frozenset[str] = frozenset(
-    {"claims_verified_ratio", "passages_expected_found"}
+    {
+        "claims_verified_ratio",
+        "passages_expected_found",
+        "ndcg_at_10",
+        "mrr_at_10",
+        "recall_at_20",
+        "authority_share_at_5",
+    }
 )
 
 #: Métriques dont on accepte une **perte bornée** sans la compter comme une
@@ -710,7 +731,10 @@ def run(
     Chaque ligne porte les métriques du journal plus ``passages_expected_found``
     (part des éléments de réponse du cas — ``expect`` — retrouvés dans les
     passages : ``0.0`` quand un cas annoté ne rend aucun passage, ``None`` quand
-    le cas n'est pas annoté), et un bloc ``diagnosis`` **seulement** quand un
+    le cas n'est pas annoté), les métriques de **pertinence** quand le cas
+    porte un gold set (``relevant`` : ``ndcg_at_10``, ``mrr_at_10``,
+    ``recall_at_20``, ``authority_share_at_5``, voir :mod:`brained_search.relevance`),
+    et un bloc ``diagnosis`` **seulement** quand un
     signal utile existe (erreurs, aucun passage, réponse attendue absente, RAG
     demandé sans passage RAG, étape dominante, repli de présélection). ``stages``
     (durées arrondies) est présent sur chaque ligne, diagnostic ou non. Ni
@@ -777,6 +801,18 @@ def run(
         # ne conserve jamais) : un ratio, jamais un extrait
         quality = _passage_quality(result, case)
         row["metrics"].update(quality)
+        # pertinence : seulement quand le cas porte une vérité terrain
+        # (``relevant``, produit par ``relevance.gold_cases``) ; une entrée mal
+        # formée ne doit pas faire tomber le banc — les métriques valent alors
+        # ``None``, ce qui est une absence de donnée, pas un zéro
+        if case.get("relevant"):
+            try:
+                row["metrics"].update(evaluate_passages(result.passages, case))
+            except Exception as exc:  # noqa: BLE001 - le banc continue
+                logger.warning(
+                    "pertinence non mesurée pour %s : %s", case.get("id"), exc
+                )
+                row["metrics"].update(dict.fromkeys(RELEVANCE_METRICS))
         diagnosis = _diagnosis(record, result, quality)
         if diagnosis:
             row["diagnosis"] = diagnosis

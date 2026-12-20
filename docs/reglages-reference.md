@@ -4,7 +4,7 @@
 > Ne pas l'éditer à la main : lancer
 > `python scripts/generate_settings_reference.py`.
 
-Empreinte des réglages : `129d39744ae9`.
+Empreinte des réglages : `656557f48595`.
 
 ## Comment une valeur effective est choisie
 
@@ -141,6 +141,8 @@ Chaque option explicite remplace la valeur du profil pour cet appel.
 | anysearch_params | dict | — | — | Paramètres obligatoires du tag AnySearch de cette recherche (``{"target": "198.51.100.7"}`` pour ``cybersecurity.threat_intel``). None = ceux de la catégorie, remplis par les mots-clés (``categories.ANYSEARCH_CATEGORY_PARAMS``). |
 | anysearch_timeout_s | float | > 0 | — | Délai de l'appel AnySearch (défaut : BRAINED_ANYSEARCH_TIMEOUT_S, 10 s) |
 | quota_mode | str | — | — | Usage des fournisseurs à quota : 'light' (défaut, sollicités sur toutes les recherches) ou 'frequent' (seulement quand ils sont très pertinents). None = réglage de l'environnement, BRAINED_QUOTA_MODE. |
+| authority_mode | str | — | — | Poids du registre d'autorité : 'registry' (défaut, favorise légèrement les sources officielles du pays), 'weighted' (quatre leviers de classement) ou 'off' (aucune pondération). None = réglage de l'environnement, BRAINED_AUTHORITY_MODE. |
+| authority_country | str | — | — | Pays du registre d'autorité (fr, be, ch, ca, uk, us, de, es, it, pt, nl) ; 'auto' (défaut) le déduit de la langue de la requête, puis du domaine de la page. L'entrée internationale s'applique toujours. None = BRAINED_AUTHORITY_COUNTRY. |
 | paid_web | bool | — | — | Autorise les fournisseurs Web à quota (Decodo, ReefAPI, brightdata/Baidu) pendant cette recherche : False = SearXNG et LangSearch seuls. None = selon le réglage d'usage (BRAINED_QUOTA_MODE). Le second tour du mode 'frequent' le met à False. |
 | brightdata_enabled | bool | — | — | Interroge le SERP Baidu de Bright Data pour l'ensemble de mots-clés en chinois d'une catégorie technique ou scientifique (None = réglage de l'environnement, BRAINED_BRIGHTDATA_ENABLED). Sans clé ni zone, cette recherche est ignorée. |
 | brightdata_zone | str | — | — | Zone SERP ouverte dans la console Bright Data (elle ouvre le moteur Baidu ; défaut : BRAINED_BRIGHTDATA_ZONE) |

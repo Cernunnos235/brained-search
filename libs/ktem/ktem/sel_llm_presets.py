@@ -23,6 +23,12 @@ presets d'exemple quand il manque. Un preset porte :
   = rien n'est envoyé ; ``0`` pour un modèle qu'un tirage rend instable). Les
   autres appels du rôle (plan de recherche, variantes) ne la reçoivent pas.
 
+Le preset ``none`` est le défaut : il ne règle **rien** (le modèle garde son
+prompt intégré, son niveau de raisonnement, ses plafonds et sa température),
+parce qu'un preset réglé pour un modèle nommé envoie des réglages muets dès que
+l'utilisateur change de sel_LLM. Il est toujours offert, même quand le fichier
+ne le porte pas encore (ajouté en mémoire, sans le réécrire).
+
 Un fichier illisible ou un preset incomplet ne casse pas l'onglet : les
 valeurs valides sont gardées, le reste retombe sur les défauts, et les
 problèmes sont journalisés (``presets_status`` les affiche aussi).
@@ -98,9 +104,20 @@ class SelLLMPreset:
         return " · ".join(parts)
 
 
-#: Preset que l'installation neuve applique : celui du sel_LLM par défaut
-#: (``flowsettings.KH_LLM2``, ``liquid/lfm-3-1.7b:free`` depuis le 2026-12-14).
-DEFAULT_PRESET_NAME = "lfm-3-1.7b"
+#: Preset neutre : aucun réglage, donc exactement le comportement sans preset
+#: (``settings_of``). Un preset de modèle nommé (``lfm-3-1.7b`` & co.) envoie
+#: des réglages muets dès que l'utilisateur change de sel_LLM : celui-ci suit
+#: les défauts du modèle, quel qu'il soit.
+NEUTRAL_PRESET = SelLLMPreset(
+    name="none",
+    label=(
+        "None — model defaults: built-in prompt, no reasoning level, no caps, "
+        "no temperature"
+    ),
+)
+
+#: Preset que l'installation neuve applique : le preset neutre.
+DEFAULT_PRESET_NAME = NEUTRAL_PRESET.name
 
 #: Preset appliqué quand le fichier est absent, vide, ou ne porte aucun preset
 #: valide : celui d'avant les presets (comportement inchangé).
@@ -136,8 +153,8 @@ def default_presets() -> list[SelLLMPreset]:
     raisonnement qui reçoit une consigne de brièveté et un plafond de sortie.
 
     Les deux derniers presets sont réglés **pour un modèle nommé** — ce sont
-    les seuls gratuits qui tiennent la présélection en quelques secondes, et
-    une installation neuve doit en hériter sans réglage (``default``, plus bas).
+    les seuls gratuits qui tiennent la présélection en quelques secondes — et
+    ne servent donc pas de défaut : ``none`` l'est (``DEFAULT_PRESET_NAME``).
     """
     return [
         SelLLMPreset(
@@ -210,10 +227,12 @@ def example_document() -> dict:
             "(0 = no cap; the last candidates are dropped, never the "
             "instructions). 'max_output_tokens': output cap sent with every "
             "sel_LLM call (0 = model default). 'temperature': temperature of "
-            "the selection call only (empty = nothing sent; 0 = no sampling)."
+            "the selection call only (empty = nothing sent; 0 = no sampling). "
+            "The 'none' preset (default) sets nothing: the model keeps its "
+            "built-in prompt, reasoning level, caps and temperature."
         ),
-        # le preset doit décrire le sel_LLM par défaut de ``flowsettings``,
-        # sinon une installation neuve lui envoie des réglages muets
+        # le preset neutre est le défaut : une installation neuve ne règle rien
+        # et suit les défauts du modèle de sel_LLM, quel qu'il soit
         "default": DEFAULT_PRESET_NAME,
         "presets": [
             {
@@ -226,7 +245,7 @@ def example_document() -> dict:
                 "max_output_tokens": preset.max_output_tokens,
                 "temperature": preset.temperature,
             }
-            for preset in default_presets()
+            for preset in [NEUTRAL_PRESET, *default_presets()]
         ],
     }
 
@@ -382,6 +401,10 @@ def load_presets(
         if raw:
             problems.append("no usable preset in the file; built-in preset in use")
         presets = default_presets()[:1]
+    if not any(preset.name == NEUTRAL_PRESET.name for preset in presets):
+        # fichier antérieur au preset neutre : il est ajouté en mémoire (le
+        # fichier n'est pas réécrit), pour que ``default: none`` le trouve
+        presets.append(NEUTRAL_PRESET)
     default_name = _as_text(raw.get("default")) if isinstance(raw, dict) else ""
     names = [preset.name for preset in presets]
     if default_name and default_name not in names:

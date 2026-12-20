@@ -206,11 +206,10 @@ PROVIDERS: dict[str, dict[str, Any]] = {
         "api_key_env": "OPENROUTER_API_KEY",
         "default_chat_model_env": None,
         "models": [
-            _model("baidu/ernie-5.5-flash-preview:free"),
+            _model("prime-intellect/intellect-4:free"),
             _model("liquid/lfm-3-1.7b:free"),
             _model("nvidia/nemotron-3.5-super-vl:free"),
             _model("nvidia/nemotron-3.5-lightning:free"),
-            _model("meta/muse-ember-1.1:free"),
         ],
     },
 }

@@ -36,10 +36,22 @@ class LLMManagement(BasePage):
 
     def on_building_ui(self):
         with gr.Tab(label="View"):
+            # La vue ne montre par défaut que les modèles ajoutés dans
+            # Settings → Provider settings ; l'entrée semée par flowsettings
+            # reste accessible pour y déplacer un défaut de rôle.
+            self.show_seeded = gr.Checkbox(
+                label="Show seeded models (flowsettings)",
+                value=False,
+                info=(
+                    "Off: only the models added in Settings → Provider settings. "
+                    "On: also the entries the app seeded from the provider "
+                    "catalog, so a role default can be moved."
+                ),
+            )
             self.llm_list = gr.DataFrame(
-                headers=["name", "provider", "default for"],
+                headers=["name", "provider", "origin", "default for"],
                 interactive=False,
-                column_widths=[25, 30, 45],
+                column_widths=[25, 25, 15, 35],
             )
             # Sauvegarde de la partie « LLMs » : entrées du pool et défauts,
             # secrets masqués, jamais relue par l'appli.
@@ -118,79 +130,20 @@ class LLMManagement(BasePage):
                             with gr.Column():
                                 self.btn_close = gr.Button("Close", min_width=10)
 
-        with gr.Tab(label="Add"):
-            with gr.Row():
-                with gr.Column():
-                    self.name = gr.Textbox(
-                        label="LLM name",
-                        info=(
-                            "Must be unique. The name will be used to identify the LLM."
-                        ),
-                    )
-                    self.llm_choices = gr.Dropdown(
-                        label="LLM providers",
-                        info=(
-                            "Choose the provider for the LLM. Each provider has a "
-                            "different specification. “Provider 1/2/3 OpenAI "
-                            "compatible API” are three distinct OpenAI-compatible "
-                            "endpoints (own base URL and key)."
-                        ),
-                    )
-                    self.spec = gr.Textbox(
-                        label="Specification",
-                        info="Specification of the LLM in YAML format",
-                    )
-                    self.default = gr.Checkbox(
-                        label="Set as default — Chat and search",
-                        info=(
-                            "Also the model of every component without a model of "
-                            "its own. The other two defaults (deep research, "
-                            "optimization) are set in the View tab."
-                        ),
-                    )
-                    self.btn_new = gr.Button("Add LLM", variant="primary")
-
     def _on_app_created(self):
         """Called when the app is created"""
         self._app.app.load(
             self.list_llms,
-            inputs=[],
+            inputs=[self.show_seeded],
             outputs=[self.llm_list],
         )
-        self._app.app.load(
-            lambda: gr.update(choices=list(llms.vendors().keys())),
-            outputs=[self.llm_choices],
-        )
-
-    def on_llm_vendor_change(self, vendor):
-        vendor = llms.vendors()[vendor]
-
-        required: dict = {}
-        desc = vendor.describe()
-        for key, value in desc["params"].items():
-            if value.get("required", False):
-                required[key] = None
-
-        return yaml.dump(required)
 
     def on_register_events(self):
-        self.llm_choices.select(
-            self.on_llm_vendor_change,
-            inputs=[self.llm_choices],
-            outputs=[self.spec],
-        )
-        self.btn_new.click(
-            self.create_llm,
-            inputs=[self.name, self.llm_choices, self.spec, self.default],
-            outputs=[],
-        ).success(self.list_llms, inputs=[], outputs=[self.llm_list]).success(
-            lambda: ("", None, "", False),
-            outputs=[
-                self.name,
-                self.llm_choices,
-                self.spec,
-                self.default,
-            ],
+        self.show_seeded.change(
+            self.list_llms,
+            inputs=[self.show_seeded],
+            outputs=[self.llm_list],
+            show_progress="hidden",
         )
         self.llm_list.select(
             self.select_llm,
@@ -273,30 +226,25 @@ class LLMManagement(BasePage):
             outputs=[self.connection_logs],
         )
 
-    def create_llm(self, name, choices, spec, default):
-        try:
-            name = name.strip()
-            spec = yaml.load(spec, Loader=YAMLNoDateSafeLoader)
-            spec["__type__"] = (
-                llms.vendors()[choices].__module__
-                + "."
-                + llms.vendors()[choices].__qualname__
-            )
+    def list_llms(self, show_seeded: bool = False):
+        """Liste les entrées du **pool** ktem (jamais le catalogue des fournisseurs).
 
-            llms.add(name, spec=spec, default=default)
-            gr.Info(f"LLM '{name}' created successfully")
-        except ValueError as e:
-            raise gr.Error(str(e))
-        except Exception as e:
-            raise gr.Error(f"Failed to create LLM '{name}': {e}")
-
-    def list_llms(self):
-        """List the LLMs"""
+        Une entrée n'existe ici que si elle est en base (``LLMTable``). Elle est
+        « Added » quand le pont des fournisseurs l'a créée (``provider_settings``,
+        c'est-à-dire un modèle du catalogue de Settings → Provider settings) et
+        « Seeded » quand ``flowsettings.KH_LLMS`` l'a semée au démarrage. Par
+        défaut seules les entrées ajoutées sont listées ; ``show_seeded`` révèle
+        les entrées semées pour y déplacer un défaut de rôle.
+        """
         items = []
         for item in llms.info().values():
+            added = bool(item.get("provider_settings", False))
+            if not added and not show_seeded:
+                continue
             record = {}
             record["name"] = item["name"]
             record["provider"] = llm_vendor(item["spec"])
+            record["origin"] = "Added" if added else "Seeded"
             record["default"] = _default_roles_text(item)
             items.append(record)
 
@@ -304,7 +252,7 @@ class LLMManagement(BasePage):
             llm_list = pd.DataFrame.from_records(items)
         else:
             llm_list = pd.DataFrame.from_records(
-                [{"name": "-", "provider": "-", "default": "-"}]
+                [{"name": "-", "provider": "-", "origin": "-", "default": "-"}]
             )
 
         return llm_list

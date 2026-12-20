@@ -472,6 +472,11 @@ def parse_search_result(text: str) -> Optional[SearchResult]:
         return None
     if not isinstance(payload, dict) or "passages" not in payload:
         return None
+    for passage in payload.get("passages") or []:
+        # ``score: null`` (sortie MCP) = passage non noté ; ``Passage.score``
+        # est un float, donc le modèle refuserait toute la charge utile
+        if isinstance(passage, dict) and passage.get("score") is None:
+            passage["score"] = 0.0
     try:
         return SearchResult.model_validate(payload)
     except Exception as e:  # schéma inattendu : le texte brut suffit

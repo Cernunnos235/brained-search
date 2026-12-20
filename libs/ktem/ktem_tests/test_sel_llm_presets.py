@@ -47,11 +47,13 @@ def test_missing_file_is_created_with_examples_then_left_alone():
 
     assert target.is_file()
     assert problems == []
-    assert [preset.name for preset in loaded] == [
+    # le preset neutre est écrit en tête du fichier d'exemple
+    assert [preset.name for preset in loaded][1:] == [
         item.name for item in presets.default_presets()
     ]
-    # l'installation neuve applique le preset du sel_LLM par défaut
-    assert default == presets.DEFAULT_PRESET_NAME
+    assert loaded[0].name == presets.NEUTRAL_PRESET.name == "none"
+    # l'installation neuve applique le preset neutre, qui ne règle rien
+    assert default == presets.DEFAULT_PRESET_NAME == "none"
     assert "muse-ember" in [preset.name for preset in loaded]
     assert "lfm-3-1.7b" in [preset.name for preset in loaded]
 
@@ -59,9 +61,79 @@ def test_missing_file_is_created_with_examples_then_left_alone():
     target.write_text("{}", encoding="utf-8")
     preset_list, default, _problems = presets.load_presets()
     assert target.read_text(encoding="utf-8") == "{}"
-    # fichier vide de presets : le preset d'avant les presets s'applique
-    assert [preset.name for preset in preset_list] == ["little"]
+    # fichier vide de presets : le preset d'avant les presets s'applique,
+    # le preset neutre restant offert juste après
+    assert [preset.name for preset in preset_list] == ["little", "none"]
     assert default == "little"
+
+
+def test_a_fresh_file_defaults_to_the_neutral_preset():
+    """Fichier absent : le défaut est ``none``, et il est en tête du menu."""
+    _loaded, default, _problems = presets.load_presets()
+
+    document = json.loads(presets.presets_path().read_text(encoding="utf-8"))
+    assert document["default"] == "none"
+    assert document["presets"][0]["name"] == "none"
+    assert default == "none"
+
+
+def test_the_neutral_preset_is_merged_when_the_file_lacks_it():
+    """Un fichier antérieur à ``none`` le reçoit en mémoire, sans réécriture."""
+    target = _write(
+        presets.presets_path(),
+        {
+            "default": "none",
+            "presets": [{"name": "petit", "size": "little", "reasoning": "high"}],
+        },
+    )
+    before = target.read_text(encoding="utf-8")
+
+    loaded, default, problems = presets.load_presets()
+
+    assert [preset.name for preset in loaded] == ["petit", "none"]
+    assert default == "none"
+    assert problems == []
+    assert target.read_text(encoding="utf-8") == before, "fichier réécrit"
+    # un preset ``none`` réglé à la main garde ses valeurs (pas de doublon)
+    _write(
+        target,
+        {"presets": [{"name": "none", "reasoning": "high"}, {"name": "petit"}]},
+    )
+    loaded, _default, _problems = presets.load_presets()
+    assert [preset.name for preset in loaded] == ["none", "petit"]
+    assert loaded[0].reasoning == "high"
+
+
+def test_the_neutral_preset_sets_nothing():
+    """``none`` : réglages vides, exactement le comportement sans preset."""
+    preset = presets.NEUTRAL_PRESET
+
+    assert preset.name == "none"
+    assert preset.label == (
+        "None — model defaults: built-in prompt, no reasoning level, no caps, "
+        "no temperature"
+    )
+    assert preset.size == "little"
+    settings = presets.settings_of(preset)
+    assert settings.generation_kwargs() == {}
+    assert settings.system_prompt == ""
+    assert settings.max_input_tokens == 0
+    assert settings.max_output_tokens == 0
+    assert settings.temperature is None
+
+
+def test_a_default_naming_a_missing_preset_falls_back_as_before():
+    """``default`` introuvable : premier preset du fichier, ``none`` offert."""
+    _write(
+        presets.presets_path(),
+        {"default": "disparu", "presets": [{"name": "petit"}, {"name": "gros"}]},
+    )
+
+    loaded, default, problems = presets.load_presets()
+
+    assert default == "petit"
+    assert [preset.name for preset in loaded] == ["petit", "gros", "none"]
+    assert any("default preset `disparu` not found" in text for text in problems)
 
 
 def test_preset_fields_are_read_and_normalized():
@@ -124,8 +196,9 @@ def test_incomplete_file_keeps_what_is_usable_and_reports_the_rest():
 
     names = [preset.name for preset in loaded]
     # l'entrée sans nom et la chaîne sont écartées, la taille inconnue
-    # retombe sur ``little``, le doublon est renommé au lieu d'être perdu
-    assert names == ["ok", "ok-2"]
+    # retombe sur ``little``, le doublon est renommé au lieu d'être perdu,
+    # et le preset neutre absent du fichier vient à la fin
+    assert names == ["ok", "ok-2", "none"]
     assert all(preset.size == "little" for preset in loaded)
     assert default == "ok", "le défaut du fichier est introuvable : le premier preset"
     text = " · ".join(problems)
@@ -142,7 +215,8 @@ def test_unreadable_file_falls_back_without_writing():
     loaded, default, problems = presets.load_presets()
 
     assert target.read_text(encoding="utf-8") == "{ pas du json"
-    assert [preset.name for preset in loaded] == ["little"]
+    # preset d'avant les presets, plus le preset neutre toujours offert
+    assert [preset.name for preset in loaded] == ["little", "none"]
     assert default == "little"
     assert problems and "unreadable" in problems[0]
 
@@ -348,8 +422,13 @@ def test_nemotron_is_the_default_sel_llm_and_opens_the_chain():
     chain = flowsettings.KH_LLM2_OPENROUTER_CHAIN
     assert chain[0] == "nvidia/nemotron-3.5-super-vl:free"
     assert flowsettings.KH_LLM2_DEFAULT == chain[0]
-    # liquid reste le dernier recours (11 à 26 s : hors budget de fast_search)
-    assert chain[-1] == "liquid/lfm-3-1.7b:free"
+    # depuis le 2026-12-20 : liquid puis intellect-4 (muse-ember a quitté la
+    # chaîne). liquid reste lent (11 à 26 s : hors budget de fast_search) mais
+    # passe devant intellect-4.
+    assert chain[1:] == [
+        "liquid/lfm-3-1.7b:free",
+        "prime-intellect/intellect-4:free",
+    ]
     assert bridge.FALLBACK_MODELS["llm2"] == chain
 
 
@@ -412,7 +491,7 @@ def test_the_selection_call_tries_nemotron_first_and_only_once(monkeypatch):
 
 
 def test_the_default_preset_for_nemotron_disables_reasoning_and_sets_temperature():
-    """Réglage enregistré de l'utilisateur : preset actif = lfm-3-1.7b."""
+    """Réglage enregistré de l'utilisateur : preset ``lfm-3-1.7b`` (plus le défaut)."""
     preset = presets.get_preset(presets.default_presets(), "lfm-3-1.7b")
 
     assert preset.name == "lfm-3-1.7b"
@@ -438,6 +517,22 @@ def test_the_config_default_llm2_cascade_carries_the_preset(monkeypatch):
         indices = []
 
     app = types.SimpleNamespace(index_manager=_IndexManager(), user_id="u1")
+
+    # un preset réglé pour un modèle : c'est lui qui doit voyager, pas ``none``
+    _write(
+        presets.presets_path(),
+        {
+            "default": "bounded",
+            "presets": [
+                {
+                    "name": "bounded",
+                    "reasoning": "disabled",
+                    "max_output_tokens": 4000,
+                    "temperature": 0.0,
+                }
+            ],
+        },
+    )
 
     orchestrator = bridge.build_orchestrator(app, "u1")
 

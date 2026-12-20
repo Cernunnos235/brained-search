@@ -330,6 +330,20 @@ ADVANCED_PARAMETER_DOCS = {
         "'frequent' only when it is relevant or SearXNG returns fewer than 5 "
         "URLs."
     ),
+    "authority_mode": (
+        "How much the official-source registry counts. 'registry' (default) "
+        "lightly favours the official, institutional and reference domains the "
+        "registry knows for the country; 'weighted' applies four ranking levers "
+        "(rerank, fusion weight, a reserved place for official pages); 'off' "
+        "keeps the ranking untouched. The registry is a pure, offline table: an "
+        "unknown domain is never treated as official."
+    ),
+    "authority_country": (
+        "Country of the official-source registry: fr, be, ch, ca, uk, us, de, "
+        "es, it, pt, nl, or 'auto' (default) to take it from the query "
+        "language, then from the page's own domain. The international entry "
+        "(EU, UN, WHO, OECD, World Bank) always applies."
+    ),
     "langsearch_enabled": (
         "Enable LangSearch: the LAST keyword group in category general (10 "
         "results, 15 with a medium sel_LLM), the second and later groups in "
@@ -866,6 +880,39 @@ def _hit_info(pid: str, hit: RAGHit) -> dict:
     }
 
 
+def _passage_payload(passage: dict, rank: int) -> dict:
+    """Passage sérialisé : provenance, rang et score **honnête**.
+
+    ``score`` ne prétend plus être une note quand il n'y en a pas : le score
+    du reranker s'il a tourné, sinon celui du RAG, sinon ``null`` — un ``0.0``
+    laissait croire à un passage noté zéro (les pages Web n'ont aucun score).
+    ``score_kind`` nomme celui des deux champs qui a servi, ``rank`` donne la
+    position dans la liste rendue et ``provenance`` reprend ce que le pipeline
+    a écrit dans ``metadata`` (fournisseur, rang dans le moteur, familles
+    d'index, corroboration).
+    """
+    provenance = (passage.get("metadata") or {}).get("provenance") or {}
+    rerank = passage.get("rerank_score") or 0.0
+    score = passage.get("score") or 0.0
+    passage["provenance"] = dict(provenance) if isinstance(provenance, dict) else {}
+    passage["rank"] = rank
+    if rerank > 0:
+        passage["score"], passage["score_kind"] = rerank, "rerank"
+    elif score > 0:
+        passage["score"], passage["score_kind"] = score, "rag"
+    else:
+        passage["score"], passage["score_kind"] = None, "none"
+    return passage
+
+
+def _passages_payload(passages: list[dict]) -> list[dict]:
+    """Applique :func:`_passage_payload` à une liste dans l'ordre rendu."""
+    for rank, passage in enumerate(passages, start=1):
+        if isinstance(passage, dict):
+            _passage_payload(passage, rank)
+    return passages
+
+
 #: Champs d'un ``SearchResult`` qui ne partent **pas** vers le modèle appelant :
 #: ce sont les données de debug de l'onglet « Unified search » (trace d'étapes,
 #: écho de la demande). Ils doublaient le volume de la réponse sans servir à
@@ -938,6 +985,7 @@ def _partial_result(
         dump = getattr(passage, "model_dump", None)
         if callable(dump):
             passages.append(dump(mode="json"))
+    _passages_payload(passages)
     # Extraits Parallel : hors ``passages`` par contrat (4.md §4.43), donc perdus
     # si on ne les reprend pas ici — et c'est justement le cas d'une garde
     # d'échéance, où la lecture des pages a été coupée alors que l'appel MCP
@@ -1190,6 +1238,8 @@ def _effective_config_payload(config, section: str) -> dict[str, Any]:
         "deployment": _deployment_info(),
         "providers": _provider_states(config),
         "quota_mode": getattr(config, "quota_mode", ""),
+        "authority_mode": getattr(config, "authority_mode", ""),
+        "authority_country": getattr(config, "authority_country", ""),
         "notes": [
             "Aucune valeur secrète n'est rendue : `configured` dit seulement si "
             "une clé est présente.",
@@ -1387,6 +1437,8 @@ def create_server(
             engines=None,
             categories=[],
             quota_mode=values.get("quota_mode"),
+            authority_mode=values.get("authority_mode"),
+            authority_country=values.get("authority_country"),
             langsearch_enabled=values.get("langsearch_enabled"),
             anysearch_enabled=values.get("anysearch_enabled"),
             parallel_enabled=values.get("parallel_enabled"),
@@ -1475,7 +1527,9 @@ def create_server(
             register(result.search_id, result.passages)
         else:
             orchestrator.last_passages = {p.id: p for p in result.passages}
-        return llm_payload(result.model_dump(mode="json"), raw=raw)
+        body = result.model_dump(mode="json")
+        _passages_payload(body.get("passages") or [])
+        return llm_payload(body, raw=raw)
 
     @_maybe_tool("brained_search")
     async def brained_search(
@@ -1488,6 +1542,8 @@ def create_server(
         exclude_domains: Optional[list[str] | str] = None,
         second_pass: Optional[bool] = None,
         quota_mode: Optional[str] = None,
+        authority_mode: Optional[str] = None,
+        authority_country: Optional[str] = None,
         langsearch_enabled: Optional[bool] = None,
         anysearch_enabled: Optional[bool] = None,
         parallel_enabled: Optional[bool] = None,
@@ -1567,6 +1623,8 @@ def create_server(
         query_variants: Optional[int] = None,
         second_pass: Optional[bool] = None,
         quota_mode: Optional[str] = None,
+        authority_mode: Optional[str] = None,
+        authority_country: Optional[str] = None,
         langsearch_enabled: Optional[bool] = None,
         anysearch_enabled: Optional[bool] = None,
         parallel_enabled: Optional[bool] = None,
@@ -1912,6 +1970,8 @@ def create_server(
             "decodo": {...}, "reefapi": {...}, "brightdata": {...},
             "anysearch": {...}, "parallel": {...}, "serpapi": {...},
             "quota_mode": str, "quota_hint": str, "category_hint": str,
+            "authority_mode": str, "authority_country": str,
+            "authority_hint": str,
             "advanced_parameters": {...}}``.
 
             ``search_categories`` sont les **seules valeurs admises** par
@@ -1932,6 +1992,9 @@ def create_server(
             ``quota_mode`` dit sur quelles recherches ce fournisseur est
             sollicité (``light`` : tous les ensembles ; ``frequent`` : les
             recherches où il est très pertinent, au plus un appel par recherche).
+            ``authority_mode`` et ``authority_country`` disent si le registre
+            d'autorité pèse sur le classement (``registry``, ``weighted``,
+            ``off``) et sur quel pays il est résolu.
 
             ``searxng_engines`` liste les moteurs que cette instance sait
             interroger : brave, duckduckgo, google et startpage par défaut,
@@ -1958,6 +2021,20 @@ def create_server(
                 for name, engines in _category_engines(orchestrator).items()
             },
             "quota_mode": getattr(orchestrator.config, "quota_mode", "light"),
+            "authority_mode": getattr(
+                orchestrator.config, "authority_mode", "registry"
+            ),
+            "authority_country": getattr(
+                orchestrator.config, "authority_country", "auto"
+            ),
+            "authority_hint": (
+                "'registry' (default) lightly favours the official, "
+                "institutional and reference domains of the registry; "
+                "'weighted' favours them strongly (rerank, fusion weight, a "
+                "reserved place for official pages); 'off' leaves the ranking "
+                "untouched. The registry country comes from the query language "
+                "('auto'), then from each page's own domain."
+            ),
             "quota_hint": (
                 "'light' asks the provider with a quota for every keyword set; "
                 "'frequent' only for vertical views, localised searches, and "
@@ -2078,7 +2155,7 @@ def create_server(
         if passages is None:
             return {"error": f"unknown search_id: {search_id}"}
         if id in passages:
-            return passages[id].model_dump(mode="json")
+            return _passage_payload(passages[id].model_dump(mode="json"), 1)
         if search_id:
             # identifiant de recherche vérifié : ne rien resservir d'ailleurs
             return {"error": f"source inconnue: {id} (search_id {search_id})"}

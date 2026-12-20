@@ -38,13 +38,12 @@ import os
 import shutil
 import tempfile
 import time
-from typing import Any
+from typing import Any, Mapping
 
 import gradio as gr
 from brained_search import SearchRequest
+from brained_search.authority import normalize_authority_mode
 from brained_search.config import (
-    DEFAULT_SEARXNG_CATEGORIES,
-    DEFAULT_SEARXNG_ENGINES,
     PROFILES,
     BrainedSearchConfig,
     normalize_quota_mode,
@@ -63,7 +62,6 @@ from brained_search.planner import ResearchPlan, plan_research
 from brained_search.providers.searxng import STANDARD_CATEGORIES
 from ktem import optimizer_kit
 from ktem.app import BasePage
-from ktem.brained_search_bridge import FALLBACK_PROVIDERS as LLM_FALLBACK_PROVIDERS
 from ktem.brained_search_bridge import (
     apply_saved_profiles,
     default_profile_tool,
@@ -93,6 +91,7 @@ from ktem.sel_llm_presets import (
 )
 from ktem.utils import plugins as plugins_api
 from ktem.utils.plugin_results import external_results_html, plugin_results_html
+from ktem.utils.provider_env import provider_catalog
 from ktem.utils.status import StatusMarkdown
 from theflow.settings import settings as flowsettings
 
@@ -142,7 +141,7 @@ LANG_CHOICES = [
 ]
 
 OUTPUT_CHOICES = [
-    ("Synthesis citing sources", "synthesis"),
+    ("Synthesis citing sources (not for fast_search)", "synthesis"),
     ("Extracts copied verbatim", "extracts"),
 ]
 
@@ -183,8 +182,6 @@ SAVE_FIELD_COMPONENTS = (
     "lang",
     "deadline",
     "output",
-    "include_domains",
-    "exclude_domains",
     "verify",
     "semantic",
     "strict",
@@ -215,6 +212,8 @@ SAVE_FIELD_COMPONENTS = (
     "anysearch_api_key",
     "parallel_enabled",
     "quota_mode",
+    "authority_mode",
+    "authority_country",
     "decodo_enabled",
     "decodo_api_key",
     "decodo_timeout",
@@ -342,23 +341,23 @@ def limit_profile_keyword_sets(
 
 
 def _llm1_choices() -> list[tuple[str, str]]:
-    """Choix réduits de sum_LLM : un modèle par fournisseur, nommé explicitement.
+    """Choix de sum_LLM : tout le pool ktem, sans pseudo-choix « défaut ».
 
-    La liste vient de ``flowsettings.KH_LLM1_CHOICES`` ; les modèles dont le
-    fournisseur n'a pas de clé API ne sont pas dans le pool et sont masqués.
-    Aucun choix « par défaut » n'est proposé. Si aucun modèle curaté n'est
-    disponible, on retombe sur le pool complet (toujours sans pseudo-défaut).
+    Chaque modèle du pool est proposé : ceux que ``flowsettings.KH_LLM1_CHOICES``
+    (paires « (étiquette, nom) ») nomment gardent leur étiquette de fournisseur,
+    les autres — dont ceux ajoutés dans les réglages des fournisseurs —
+    s'affichent sous leur nom. Trié par nom.
     """
-    curated = getattr(flowsettings, "KH_LLM1_CHOICES", []) or []
+    curated = {
+        name: label
+        for label, name in getattr(flowsettings, "KH_LLM1_CHOICES", []) or []
+    }
     try:
-        available = set(llms.info().keys())
+        names = sorted(llms.info().keys())
     except Exception as e:
         logger.warning("pool LLM indisponible pour le dropdown sum_LLM: %s", e)
         return []
-    choices = [(label, name) for label, name in curated if name in available]
-    if choices:
-        return choices
-    return [(name, name) for name in sorted(available)]
+    return [(curated.get(name, name), name) for name in names]
 
 
 def _llm1_value(choices: list[tuple[str, str]]) -> str:
@@ -391,6 +390,53 @@ def _llm2_value(choices: list[tuple[str, str]]) -> str:
     if default_name in names:
         return default_name
     return names[0] if names else ""
+
+
+def _fallback_provider_choices() -> list[tuple[str, str]]:
+    """Fournisseurs de repli : tout le catalogue OpenAI-compatible (Ollama inclus).
+
+    Même style défensif que ``_llm1_choices`` : un catalogue illisible rend une
+    liste vide plutôt qu'une page qui ne se construit pas. Le libellé porte
+    « — no key » quand la variable de clé n'est pas posée, pour qu'un repli
+    choisi ne surprenne pas au premier appel. OpenRouter reste en tête (c'est le
+    défaut de la chaîne).
+    """
+    try:
+        entries = provider_catalog()
+    except Exception as e:  # noqa: BLE001 - l'écran doit rester utilisable
+        logger.warning("catalogue des fournisseurs indisponible : %s", e)
+        return []
+    choices: list[tuple[str, str]] = []
+    for provider_id, entry in entries.items():
+        if str(entry.get("api") or "") != "openai":
+            continue
+        label = str(entry.get("label") or provider_id)
+        if not entry.get("configured"):
+            label = f"{label} — no key"
+        choices.append((label, provider_id))
+    choices.sort(key=lambda item: (item[1] != "openrouter", item[0].lower()))
+    return choices
+
+
+def _provider_model_choices(provider_id: str) -> list[str]:
+    """Modèles connus d'un fournisseur du catalogue (``[]`` si inconnu)."""
+    try:
+        entries = provider_catalog()
+    except Exception as e:  # noqa: BLE001 - l'écran doit rester utilisable
+        logger.warning("catalogue des fournisseurs indisponible : %s", e)
+        return []
+    entry = entries.get((provider_id or "").strip().lower()) or {}
+    models = [
+        str(model.get("id") or "").strip()
+        for model in entry.get("models") or []
+        if isinstance(model, Mapping)
+    ]
+    return [model for model in models if model]
+
+
+def _provider_models_update(provider_id: str):
+    """Mise à jour du menu des modèles quand le fournisseur de repli change."""
+    return gr.update(choices=_provider_model_choices(provider_id))
 
 
 def _fallback_defaults(chain) -> list[str]:
@@ -602,9 +648,8 @@ class BrainedSearchPage(BasePage):
                             choices=llm1_choices,
                             value=_llm1_value(llm1_choices),
                             info=(
-                                "Model that writes the final answer: one model per "
-                                "provider, the pool default being preselected under "
-                                "its name."
+                                "Model that writes the final answer: every model of "
+                                "the pool, the default one preselected under its name."
                             ),
                         )
                         llm2_choices = _llm2_choices()
@@ -657,45 +702,60 @@ class BrainedSearchPage(BasePage):
                         llm2_defaults = _fallback_defaults(
                             getattr(flowsettings, "KH_LLM2_OPENROUTER_CHAIN", [])
                         )
+                        # Fournisseurs de repli : tout le catalogue
+                        # OpenAI-compatible (voir ``_fallback_provider_choices``),
+                        # et modèles proposés par le fournisseur choisi — le
+                        # champ reste libre (``allow_custom_value``) pour un
+                        # modèle absent du catalogue.
+                        fallback_providers = _fallback_provider_choices()
+                        fallback_models = _provider_model_choices("openrouter")
                         with gr.Row():
                             self.llm1_fb1_provider = gr.Dropdown(
                                 label="sum_LLM — fallback 1: provider",
-                                choices=LLM_FALLBACK_PROVIDERS,
+                                choices=fallback_providers,
                                 value="openrouter",
                             )
-                            self.llm1_fb1_model = gr.Textbox(
+                            self.llm1_fb1_model = gr.Dropdown(
                                 label="sum_LLM — fallback 1: model",
+                                choices=fallback_models,
                                 value=llm1_defaults[0],
+                                allow_custom_value=True,
                             )
                         with gr.Row():
                             self.llm1_fb2_provider = gr.Dropdown(
                                 label="sum_LLM — fallback 2: provider",
-                                choices=LLM_FALLBACK_PROVIDERS,
+                                choices=fallback_providers,
                                 value="openrouter",
                             )
-                            self.llm1_fb2_model = gr.Textbox(
+                            self.llm1_fb2_model = gr.Dropdown(
                                 label="sum_LLM — fallback 2: model",
+                                choices=fallback_models,
                                 value=llm1_defaults[1],
+                                allow_custom_value=True,
                             )
                         with gr.Row():
                             self.llm2_fb1_provider = gr.Dropdown(
                                 label="sel_LLM — fallback 1: provider",
-                                choices=LLM_FALLBACK_PROVIDERS,
+                                choices=fallback_providers,
                                 value="openrouter",
                             )
-                            self.llm2_fb1_model = gr.Textbox(
+                            self.llm2_fb1_model = gr.Dropdown(
                                 label="sel_LLM — fallback 1: model",
+                                choices=fallback_models,
                                 value=llm2_defaults[0],
+                                allow_custom_value=True,
                             )
                         with gr.Row():
                             self.llm2_fb2_provider = gr.Dropdown(
                                 label="sel_LLM — fallback 2: provider",
-                                choices=LLM_FALLBACK_PROVIDERS,
+                                choices=fallback_providers,
                                 value="openrouter",
                             )
-                            self.llm2_fb2_model = gr.Textbox(
+                            self.llm2_fb2_model = gr.Dropdown(
                                 label="sel_LLM — fallback 2: model",
+                                choices=fallback_models,
                                 value=llm2_defaults[1],
+                                allow_custom_value=True,
                             )
                 with gr.Accordion("Limits, budget & web scraping", open=False):
                     gr.Markdown("### Limits & budget")
@@ -785,12 +845,6 @@ class BrainedSearchPage(BasePage):
                         "request per language. Empty = the auto plan decides, "
                         "otherwise English (SearXNG default).",
                     )
-                    self.include_domains = gr.Textbox(
-                        label="Preferred domains (comma-separated)", value=""
-                    )
-                    self.exclude_domains = gr.Textbox(
-                        label="Excluded domains (comma-separated)", value=""
-                    )
                     with gr.Row():
                         self.max_urls_per_domain = gr.Slider(
                             1,
@@ -805,6 +859,54 @@ class BrainedSearchPage(BasePage):
                             value=7,
                             step=1,
                             label="Max passages per URL",
+                        )
+                    with gr.Row():
+                        self.authority_mode = gr.Radio(
+                            label="Official sources (authority)",
+                            choices=[
+                                (
+                                    "Registry — official sources recognised "
+                                    "per country, lightly favoured (default)",
+                                    "registry",
+                                ),
+                                (
+                                    "Weighted — four ranking levers favour "
+                                    "official sources",
+                                    "weighted",
+                                ),
+                                ("Off — no authority weighting", "off"),
+                            ],
+                            value=normalize_authority_mode(
+                                BrainedSearchConfig().authority_mode
+                            ),
+                            info="Registry: administration, health insurance, "
+                            "consumer bodies and recognised reference sites "
+                            "pass ahead of equally relevant pages. Weighted: "
+                            "rerank, fusion weight and a reserved place make "
+                            "them lead. The registry is a fixed, offline list: "
+                            "an unknown domain is never called official.",
+                        )
+                        self.authority_country = gr.Dropdown(
+                            label="Authority registry country",
+                            choices=[
+                                ("Auto (from the query language)", "auto"),
+                                ("France", "fr"),
+                                ("Belgium", "be"),
+                                ("Switzerland", "ch"),
+                                ("Canada", "ca"),
+                                ("United Kingdom", "uk"),
+                                ("United States", "us"),
+                                ("Germany", "de"),
+                                ("Spain", "es"),
+                                ("Italy", "it"),
+                                ("Portugal", "pt"),
+                                ("Netherlands", "nl"),
+                            ],
+                            value="auto",
+                            info="Auto follows the query language (fr-CA → "
+                            "Canada), then each page's own domain. The "
+                            "international entries (EU, UN, WHO, OECD, World "
+                            "Bank) always apply.",
                         )
                     with gr.Row():
                         self.page_timeout = gr.Slider(
@@ -841,13 +943,14 @@ class BrainedSearchPage(BasePage):
                 with gr.Accordion("Engines, providers & quota", open=False):
                     gr.Markdown("### SearXNG engines")
                     self.engines = gr.Textbox(
-                        label="Engines to query (comma-separated, empty = those "
-                        "of the category)",
-                        value=", ".join(DEFAULT_SEARXNG_ENGINES),
+                        label="Engines to query (comma-separated, empty = the "
+                        "service's engines)",
+                        value="",
                         placeholder="brave, duckduckgo, google, startpage",
                         info=(
-                            "Default: brave, duckduckgo, google, startpage. Any "
-                            "engine loaded by the instance is accepted (arxiv, "
+                            "Empty, the engines configured for the service and "
+                            "the per-language routing decide. Filled, any engine "
+                            "loaded by the instance is accepted (arxiv, "
                             "wikipedia, stackoverflow…). Engines that do not "
                             "serve the language of a keyword set are skipped "
                             "(github and arxiv are English, gmx German, baidu "
@@ -858,20 +961,21 @@ class BrainedSearchPage(BasePage):
                         self.categories = gr.Dropdown(
                             label="SearXNG categories",
                             choices=list(STANDARD_CATEGORIES),
-                            value=list(DEFAULT_SEARXNG_CATEGORIES),
+                            value=[],
                             multiselect=True,
                             allow_custom_value=True,
                             info=(
-                                "A category adds its engines to the selection "
-                                "(SearXNG takes the union); “general” adds "
-                                "nothing. Empty, or only “general”, means the "
-                                "engines above. The exact list comes from the "
-                                "instance. “science” also queries the OpenAlex "
-                                "and Semantic Scholar APIs (free, no quota): "
-                                "papers keyed on the language and recency of "
-                                "each keyword set (Semantic Scholar, English "
-                                "only, mostly answers 429 without a key — its "
-                                "SearXNG engine then relays it)."
+                                "Empty, the default categories of the service "
+                                "decide. A category adds its engines to the "
+                                "selection (SearXNG takes the union with the "
+                                "engines above); “general” adds nothing. The "
+                                "exact list comes from the instance. “science” "
+                                "also queries the OpenAlex and Semantic Scholar "
+                                "APIs (free, no quota): papers keyed on the "
+                                "language and recency of each keyword set "
+                                "(Semantic Scholar, English only, mostly answers "
+                                "429 without a key — its SearXNG engine then "
+                                "relays it)."
                             ),
                         )
                         self.safesearch = gr.Dropdown(
@@ -1307,6 +1411,10 @@ class BrainedSearchPage(BasePage):
                         label="Output format",
                         choices=OUTPUT_CHOICES,
                         value="synthesis",
+                        info=(
+                            "fast_search always returns raw passages, without "
+                            "synthesis: the synthesis option does not apply to it."
+                        ),
                     )
                     self.use_reranker = gr.Checkbox(
                         value=False,
@@ -2302,6 +2410,20 @@ class BrainedSearchPage(BasePage):
             inputs=[self.lang],
             outputs=[self.lang],
         )
+        # replis : le menu des modèles suit le fournisseur choisi (le champ
+        # reste libre : un modèle hors catalogue se tape quand même)
+        for provider_field, model_field in (
+            (self.llm1_fb1_provider, self.llm1_fb1_model),
+            (self.llm1_fb2_provider, self.llm1_fb2_model),
+            (self.llm2_fb1_provider, self.llm2_fb1_model),
+            (self.llm2_fb2_provider, self.llm2_fb2_model),
+        ):
+            provider_field.change(
+                _provider_models_update,
+                inputs=[provider_field],
+                outputs=[model_field],
+                show_progress="hidden",
+            )
         self.llm2_preset.change(
             self._preset_summary,
             inputs=[self.llm2_preset],
@@ -2359,8 +2481,6 @@ class BrainedSearchPage(BasePage):
                 self.lang,
                 self.deadline,
                 self.output,
-                self.include_domains,
-                self.exclude_domains,
                 self.verify,
                 self.semantic,
                 self.strict,
@@ -2391,6 +2511,8 @@ class BrainedSearchPage(BasePage):
                 self.anysearch_api_key,
                 self.parallel_enabled,
                 self.quota_mode,
+                self.authority_mode,
+                self.authority_country,
                 self.decodo_enabled,
                 self.decodo_api_key,
                 self.decodo_timeout,
@@ -2945,8 +3067,6 @@ class BrainedSearchPage(BasePage):
         lang,
         deadline,
         output,
-        include_domains,
-        exclude_domains,
         verify,
         semantic,
         strict,
@@ -2977,6 +3097,8 @@ class BrainedSearchPage(BasePage):
         anysearch_api_key,
         parallel_enabled,
         quota_mode,
+        authority_mode,
+        authority_country,
         decodo_enabled,
         decodo_api_key,
         decodo_timeout,
@@ -3184,8 +3306,11 @@ class BrainedSearchPage(BasePage):
                 max_tokens=int(max_tokens),
                 deadline_s=float(deadline),
                 output=output,
-                include_domains=_csv(include_domains),
-                exclude_domains=_csv(exclude_domains),
+                # domaines : plus de champs dans l'onglet (les outils MCP les
+                # gardent) — la requête n'en impose aucun. Le modèle attend une
+                # liste (``None`` est refusé par ``SearchOptions``) : liste vide.
+                include_domains=[],
+                exclude_domains=[],
                 verify_citations=bool(verify),
                 semantic_verify=bool(semantic),
                 strict_citations=bool(strict),
@@ -3233,6 +3358,8 @@ class BrainedSearchPage(BasePage):
                 anysearch_api_key=(anysearch_api_key or "").strip() or None,
                 parallel_enabled=bool(parallel_enabled),
                 quota_mode=quota_mode,
+                authority_mode=authority_mode,
+                authority_country=authority_country,
                 decodo_enabled=bool(decodo_enabled),
                 decodo_api_key=(decodo_api_key or "").strip() or None,
                 decodo_timeout_s=(float(decodo_timeout) if decodo_enabled else None),

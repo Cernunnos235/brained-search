@@ -700,11 +700,73 @@ def test_the_quality_metric_is_a_comparable_bounded_metric():
     assert bench.METRICS["passages_expected_found"] == "higher"
     assert bench.MIN_DELTA["passages_expected_found"] == 0.05
     assert "passages_expected_found" in bench.QUALITY_METRICS
+    # pertinence : quatre métriques bornées, plus grand = meilleur
+    for name in bench.RELEVANCE_METRICS:
+        assert bench.METRICS[name] == "higher"
+        assert name in bench.QUALITY_METRICS
+        assert bench.MIN_DELTA[name] > 0
     # qualité = résultats seulement : les volumes ne rachètent rien
-    assert bench.QUALITY_METRICS == {"claims_verified_ratio", "passages_expected_found"}
+    assert bench.QUALITY_METRICS == {
+        "claims_verified_ratio",
+        "passages_expected_found",
+        "ndcg_at_10",
+        "mrr_at_10",
+        "recall_at_20",
+        "authority_share_at_5",
+    }
     assert not {"urls_selected", "passages", "urls_from_memory"} & set(
         bench.QUALITY_METRICS
     )
+
+
+def _gold_case() -> dict:
+    """Cas de banc annoté : trois sources attendues, deux officielles."""
+    return {
+        "id": "conso-internet",
+        "category": "general",
+        "brief": "Résilier un abonnement internet : préavis et démarches.",
+        "expect": ["resiliation"],
+        "relevant": [
+            {"domain": "ameli.fr", "grade": 2, "official": True},
+            {"domain": "quechoisir.org", "grade": 1, "official": False},
+            {"domain": "service-public.gouv.fr", "grade": 2, "official": True},
+        ],
+    }
+
+
+def test_gold_relevance_is_measured_on_the_final_ranking():
+    """Le classement des passages donne les quatre métriques, sans réseau."""
+    result = _search_result(["a", "b", "c"])
+    urls = [
+        "https://www.ameli.fr/assure",
+        "https://www.service-public.gouv.fr/particuliers",
+        "https://www.quechoisir.org/conseils/",
+    ]
+    for passage, url in zip(result.passages, urls):
+        passage.url = url
+        passage.source = url
+
+    metrics = _run_one(_gold_case(), result)["metrics"]
+
+    assert metrics["ndcg_at_10"] == 1.0
+    assert metrics["mrr_at_10"] == 1.0
+    assert metrics["recall_at_20"] == 1.0
+    # deux sources officielles sur trois
+    assert metrics["authority_share_at_5"] == 2 / 3
+
+
+def test_a_malformed_gold_entry_cannot_abort_the_run(monkeypatch):
+    """L'évaluation en échec laisse des ``None`` explicites, pas une exception."""
+
+    def boom(_passages, _case):
+        raise ValueError("entrée mal formée")
+
+    monkeypatch.setattr(bench, "evaluate_passages", boom)
+
+    metrics = _run_one(_gold_case(), _search_result(["a"]))["metrics"]
+
+    assert set(bench.RELEVANCE_METRICS) <= set(metrics)
+    assert all(metrics[name] is None for name in bench.RELEVANCE_METRICS)
 
 
 # ---------------------------------------------------------------------------

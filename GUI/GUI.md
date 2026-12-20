@@ -57,20 +57,21 @@ Un seul serveur, trois modes de service choisis au lancement (`app.py:17-32`,
 | `libs/ktem/ktem/main.py`                               | 219    | **déclaration des onglets** et de leurs `elem_id`                                              |
 | `libs/ktem/ktem/pages/brained_search.py`               | 3268   | onglet « Unified search » : formulaire, exécution, rendu des résultats                         |
 | `libs/ktem/ktem/pages/settings.py`                     | 518    | page Settings : onglets de réglages, rendu générique, enregistrement par utilisateur           |
-| `libs/ktem/ktem/pages/providers_settings.py`           | 358    | sous-onglet « Provider settings » (catalogue d'inférence)                                      |
+| `libs/ktem/ktem/llms/provider_bridge.py`               | 269    | pont « Settings → Provider settings » → pool `llm_table` (origine `provider_settings`)          |
+| `libs/ktem/ktem/pages/providers_settings.py`           | 375    | sous-onglet « Provider settings » (catalogue d'inférence, tableau des modèles → pool)          |
 | `libs/ktem/ktem/pages/search_api_settings.py`          | 96     | sous-onglet « Search API settings » (clés de recherche)                                        |
 | `libs/ktem/ktem/pages/resources/__init__.py`           | 1943   | onglet Resources : Index Collections, LLMs, Embeddings, Rerankings, Categories, Plugins, MCP … |
 | `libs/ktem/ktem/pages/chat/`                           | 2255   | onglet Chat (panneau, contrôles, suggestions, rapport)                                         |
 | `libs/ktem/ktem/pages/setup.py`, `login.py`, `help.py` | 699    | premier démarrage, connexion, aide                                                             |
-| `libs/ktem/ktem/assets/css/main.css`                   | 1110   | **feuille unique** : `@font-face`, jetons `--brained-*`, variables Gradio dérivées, atomes, composants, pages |
-| `libs/ktem/ktem/assets/js/main.js`                     | 355    | déplacement de boutons dans le DOM, globals appelés depuis Python (`toggleChatColumn`, …), thème persistant |
+| `libs/ktem/ktem/assets/css/main.css`                   | 1167   | **feuille unique** : `@font-face`, jetons `--brained-*`, variables Gradio dérivées, atomes, composants, pages |
+| `libs/ktem/ktem/assets/js/main.js`                     | 395    | déplacement de boutons dans le DOM, globals appelés depuis Python (`toggleChatColumn`, …), thème persistant, renommage du bouton d'ajout du tableau des modèles |
 | `libs/ktem/ktem/assets/theme.py`                       | 195    | `KotaemonTheme` (dérivé de `gradio.themes.Soft`) : familles locales, palette, rayons, clair + sombre |
 | `libs/ktem/ktem/assets/fonts/`                         | 9 fichiers | `.woff2` embarqués (Inter 400/500/600/700, Space Grotesk 600/700, IBM Plex Mono 400/500/600), servis par `/file=` |
 | `libs/ktem/ktem/utils/status.py`                       | 82     | `StatusMarkdown` : remplace ✅/❌/⚠️/🔁 par les badges `.brained-badge` **au rendu**            |
 | `libs/ktem/ktem/settings.py`                           | 166    | `SettingItem` / `BaseSettingGroup` : le contrat de données des réglages                        |
 | `flowsettings.py`                                      | 971    | valeurs `KH_*` lues à l'import : nom, docstrings, réglages exposés                             |
 | `libs/ktem/ktem_tests/test_app_ui_builds.py`           | 119    | **construit toute l'UI** et vérifie que les contrôles existent et sont câblés                  |
-| `libs/ktem/ktem_tests/test_providers_settings.py`      | 205    | construit la section Fournisseurs et vérifie qu'aucune clé ne s'affiche                        |
+| `libs/ktem/ktem_tests/test_providers_settings.py`      | 245    | construit la section Fournisseurs, vérifie qu'aucune clé ne s'affiche, que le tableau est fixe et que « Save models » alimente le pool |
 
 Le paquet `libs/kotaemon` ne contient pas d'écran : c'est le moteur. Toute
 modification d'interface se fait dans `libs/ktem/ktem`.
@@ -291,13 +292,18 @@ avec le `RuntimeError`, c'est le garde-fou.
 
 ## 8. L'onglet « Unified search » (la page à connaître avant d'y toucher)
 
-`pages/brained_search.py` fait 3268 lignes pour un seul écran. Structure :
+`pages/brained_search.py` fait 3505 lignes pour un seul écran. Structure :
 
 - **colonne de saisie (`scale=2`, `#search-settings-col`)** : hors accordéon, la
   barre de recherche seulement — brief, pastilles de sources, profil et bouton
   `#search-run-btn` ; puis **sept** blocs repliés — `Search plan — queries and
   documents` (mots-clés, plan auto sel_LLM, collections), `Models (LLM)`
-  (sum_LLM/sel_LLM, preset sel_LLM, replis), `Limits, budget & web scraping`,
+  (sum_LLM/sel_LLM, preset sel_LLM, replis : fournisseur choisi dans **tout**
+  le catalogue OpenAI-compatible — `_fallback_provider_choices()`, « — no key »
+  quand la clé manque — et modèle proposé par ce fournisseur, champ libre),
+  `Limits, budget & web scraping`
+  (limites, budget, scraping, et le registre d'autorité : mode
+  `registry`/`weighted`/`off` et pays),
   `Engines, providers & quota` (SearXNG, LangSearch, AnySearch, Parallel,
   « How much do you search? », Decodo, Keenable, Bright Data, ReefAPI en
   sections `###`), `Plugins & direct query`, `Answer quality & export`,
@@ -308,8 +314,8 @@ avec le `RuntimeError`, c'est le garde-fou.
 
 ### Le callback monolithique
 
-`self.run_btn.click(self._run, inputs=[…74 composants…], outputs=[…19 sorties…])`
-(`brained_search.py:2328`) et `async def _run(...)` (`:2824`). **Ajouter une
+`self.run_btn.click(self._run, inputs=[…75 composants…], outputs=[…19 sorties…])`
+(`brained_search.py:2457`) et `async def _run(...)` (`:3044`). **Ajouter une
 option demande cinq modifications cohérentes** :
 
 1. le composant dans `on_building_ui()` ;
@@ -317,8 +323,14 @@ option demande cinq modifications cohérentes** :
 3. le paramètre correspondant dans la signature de `_run` (**même position**) ;
 4. son passage dans `SearchRequest` / `SearchOptions` (ou dans le réglage
    d'environnement prévu) ;
-5. son ajout à `SAVE_FIELD_COMPONENTS` (`:158`) si l'option doit être
-   sauvegardée/rechargée, et à `SECRET_FIELDS` (`:260`) si c'est un secret.
+5. son ajout à `SAVE_FIELD_COMPONENTS` (`:160`) si l'option doit être
+   sauvegardée/rechargée, et à `SECRET_FIELDS` (`:263`) si c'est un secret.
+
+Les domaines préférés/exclus ne sont **plus** des champs de cet onglet (2026-12-20) :
+le formulaire passe des listes vides (`SearchOptions` refuse `None`) et seuls
+les outils MCP portent `include_domains`/`exclude_domains`. Un fichier de
+réglages antérieur qui les contient reste lisible : `_settings_updates` ne lit
+que les clés de `SAVE_FIELD_COMPONENTS`, les autres sont ignorées.
 
 Une inversion de deux entrées produit un bug silencieux (aucune erreur de type) :
 relisez la paire `inputs` / signature ligne à ligne. Les sorties sont aussi
@@ -447,8 +459,8 @@ par défaut et la collecte échoue sur `KH_DATABASE`).
 | But                                          | Commande                                                                                                     | Attendu (mesuré)     |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | -------------------- |
 | L'UI complète se construit, contrôles câblés | `THEFLOW_SETTINGS_MODULE=flowsettings .venv/bin/python -m pytest libs/ktem/ktem_tests/test_app_ui_builds.py` | 1 test passé         |
-| Une section/carte se construit seule         | `… -m pytest libs/ktem/ktem_tests/test_providers_settings.py`                                                | 13 tests passés      |
-| Suite ktem complète (garde-fou réel)         | `THEFLOW_SETTINGS_MODULE=flowsettings .venv/bin/python -m pytest libs/ktem/ktem_tests -q`                    | **422 passés**, 35 s |
+| Une section/carte se construit seule         | `… -m pytest libs/ktem/ktem_tests/test_providers_settings.py`                                                | 15 tests passés      |
+| Suite ktem complète (garde-fou réel)         | `THEFLOW_SETTINGS_MODULE=flowsettings .venv/bin/python -m pytest libs/ktem/ktem_tests -q`                    | **565 passés**, 48 s |
 | Vérification visuelle                        | `.venv/bin/python app.py` (port 7861, `launch.sh` pour le conteneur)                                         | —                    |
 | Style avant commit                           | `pre-commit run --files <fichiers modifiés>`                                                                 | —                    |
 
@@ -525,3 +537,39 @@ Cinq propriétés sont visibles depuis l'UI et sont des exigences, pas des déta
 
 Si une demande de modification casse l'un de ces cinq points, signalez-le avant
 d'implémenter.
+
+## 15. Resources → LLMs : la vue, et le pont « Provider settings »
+
+L'onglet **Add** a été retiré (nom, « LLM providers », spec YAML, case défaut) :
+un modèle s'ajoute dans **Settings → Provider settings**, pas dans Resources.
+Il reste le sous-onglet **View** : défauts par rôle, édition de la spec,
+suppression, test de connexion, export `llms.json`.
+
+Deux propriétés de la vue :
+
+- **Colonne `origin`** : `Added` pour une entrée créée par le pont des
+  fournisseurs (`provider_settings = True`), `Seeded` pour une entrée semée par
+  `flowsettings.KH_LLMS`.
+- **Case « Show seeded models (flowsettings) »**, décochée par défaut :
+  `list_llms(show_seeded=False)` ne liste que les entrées `Added`. La cocher
+  révèle les entrées semées — utile pour y déplacer un défaut de rôle, sans quoi
+  un défaut semé serait invisible (le défaut bridgé, lui, est toujours listé).
+
+Le pont vit dans `libs/ktem/ktem/llms/provider_bridge.py`
+(`sync_provider_models`) : il lit le catalogue résolu (`load_providers`, clés
+lues dans `os.environ` **et** `.env` par `decouple.config`, comme
+`flowsettings`), crée l'entrée `LLMTable` manquante pour chaque modèle d'un
+fournisseur `configured` et OpenAI-compatible (spec `ChatOpenAI` : base URL,
+modèle, clé, délai 60 s), et retire ses propres entrées quand le modèle quitte
+le catalogue (`retire_pool_entries`, défauts de rôle préservés). Il est appelé
+au démarrage (`LLMManager.__init__`, après semis/renommages/élagages) et après
+chaque enregistrement du tableau des modèles (`_save_models`) : un « Save
+models » suffit, pas de redémarrage. Deux garde-fous à ne pas retirer : sans
+aucun fournisseur `configured` il ne purge rien, et un `providers.json` illisible
+laisse le pool inchangé. La provenance est une **colonne booléenne**
+(`provider_settings`), migrée par `ensure_boolean_columns` — ne pas la mettre
+dans `spec`, qui doit rester désérialisable telle quelle.
+
+Conséquence à garder en tête : les entrées bridgées apparaissent dans **tous**
+les menus qui listent le pool (sum_LLM/sel_LLM de l'onglet Search, agents du
+chat, réglages des collections), pas seulement dans Resources.

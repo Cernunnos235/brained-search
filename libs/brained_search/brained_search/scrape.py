@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import functools
+import io
 import ipaddress
 import logging
 import re
@@ -23,13 +24,14 @@ import time
 import urllib.robotparser
 import weakref
 from collections import OrderedDict
-from typing import Optional
+from typing import Mapping, Optional
 from urllib.parse import urlsplit
 
 import httpcore
 
 from .cache import TTLCache
 from .config import _env_float, _env_int
+from .fusion import bm25_scores
 from .llm2 import looks_like_page_chrome
 from .providers.base import normalize_url
 
@@ -68,9 +70,86 @@ class HTTPStatusError(ValueError):
         self.status = int(status)
 
 
+class ScrapeError(Exception):
+    """Échec de scraping portant un **code stable** (``scrape_urls`` le publie).
+
+    Le message reste lisible pour l'humain (la trace de recherche le montre
+    tel quel) ; ``code`` est la clé courte que l'orchestrateur et l'UI peuvent
+    tester sans lire de phrase française (``captcha_wall``, ``rate_limited``…).
+    """
+
+    code: Optional[str] = None
+
+
+class CaptchaWallError(HTTPStatusError, ScrapeError):
+    """Page de défi anti-bot (Cloudflare, Incapsula, DataDome…) sans contenu.
+
+    Rendue comme contenu, la page de défi remontait un extrait creux (« Just a
+    moment… ») : la page n'est ni lue, ni mise en cache, ni découpée. Elle
+    reste un :class:`HTTPStatusError` parce qu'un vrai défi Cloudflare répond
+    ``403``/``503`` : le statut est conservé quand il est connu.
+    """
+
+    code = "captcha_wall"
+
+    def __init__(self, url: str, status: Optional[int] = None, detail: str = "captcha"):
+        Exception.__init__(self, f"page protégée par un mur anti-bot ({detail}): {url}")
+        self.url = url
+        self.status = None if status is None else int(status)
+
+
+class RateLimitedError(HTTPStatusError, ScrapeError):
+    """``429`` : le site limite le débit, la page suivante de la réserve est lue."""
+
+    code = "rate_limited"
+
+
+class AccessDeniedError(HTTPStatusError, ScrapeError):
+    """``403`` sans défi anti-bot : accès refusé."""
+
+    code = "access_denied"
+
+
+class PdfExtractionError(ScrapeError):
+    """PDF illisible (pypdf échoue, aucune page ne rend de texte, délai dépassé)."""
+
+    code = "pdf_extraction_failed"
+
+    def __init__(self, url: str, detail: str = ""):
+        message = f"extraction PDF impossible pour {url}"
+        if detail:
+            message = f"{message} ({detail})"
+        super().__init__(message)
+        self.url = url
+
+
+class PdfUnsupportedError(ScrapeError):
+    """``pypdf`` absent : la page PDF ne peut pas être lue localement."""
+
+    code = "pdf_unsupported"
+
+    def __init__(self, url: str):
+        super().__init__(f"extraction PDF impossible pour {url} (pypdf non installé)")
+        self.url = url
+
+
 #: Statuts qui sont un **refus** et non une page absente : le rendu tiers y a
 #: une chance (une seule), et sans lui la page suivante de la réserve est lue.
 JINA_REFUSAL_STATUSES = frozenset({401, 403, 429})
+
+
+def _refusal_error(url: str, status: int) -> HTTPStatusError:
+    """Erreur typée d'un refus HTTP : ``429``/``403`` ont leur propre code.
+
+    Les deux restent des :class:`HTTPStatusError` (le statut est conservé, les
+    appelants qui testaient 403/429 continuent de fonctionner) ; ``401`` et les
+    autres statuts gardent l'erreur d'origine.
+    """
+    if status == 429:
+        return RateLimitedError(url, status)
+    if status == 403:
+        return AccessDeniedError(url, status)
+    return HTTPStatusError(url, status)
 
 
 # Résolution DNS : une recherche web déclenche 10 à 15 fetch (+ redirections),
@@ -564,13 +643,12 @@ class RobotsCache:
         return rp.can_fetch(self._user_agent, url)
 
 
-async def _read_capped(resp: "httpcore.Response", max_bytes: int) -> str:
+async def _read_bytes_capped(resp: "httpcore.Response", max_bytes: int) -> bytes:
     """Lit le corps d'une réponse streamée en s'arrêtant dès ``max_bytes``
     octets lus : une page énorme ne sature jamais la mémoire.
 
     httpcore 1.x : itération du flux via ``aiter_stream()`` (et non
-    ``aiter_bytes()`` qui est une API httpx) ; pas d'attribut ``encoding``,
-    le jeu de caractères vient de l'en-tête content-type.
+    ``aiter_bytes()`` qui est une API httpx).
     """
     chunks: list[bytes] = []
     size = 0
@@ -579,12 +657,43 @@ async def _read_capped(resp: "httpcore.Response", max_bytes: int) -> str:
         size += len(chunk)
         if size >= max_bytes:
             break
-    body = b"".join(chunks)[:max_bytes]
-    encoding = _charset_of(_header(resp, "content-type") or "")
-    return body.decode(encoding or "utf-8", errors="replace")
+    return b"".join(chunks)[:max_bytes]
 
 
-async def fetch_page(
+def _decode_body(body: bytes, content_type: str) -> str:
+    """Décode un corps selon le ``charset`` du content-type (utf-8 par défaut)."""
+    return body.decode(_charset_of(content_type) or "utf-8", errors="replace")
+
+
+#: Marqueurs **non ambigus** d'un défi, cherchés dans le corps d'une réponse
+#: ``403``/``503`` : un vrai défi Cloudflare répond souvent en erreur, et sans
+#: cette lecture il serait codé « accès refusé » au lieu de « captcha ».
+_CHALLENGE_BODY_MARKERS = (
+    "cdn-cgi/challenge-platform",
+    "cf_chl_opt",
+    "_incapsula_resource",
+    "captcha-delivery",
+    "just a moment",
+    "attention required! | cloudflare",
+    "checking your browser before accessing",
+)
+#: Corps d'erreur lu au plus : un défi tient dans les premiers kilo-octets.
+_CHALLENGE_BODY_MAX_BYTES = 64 * 1024
+
+
+def _challenge_markers_in(html: str) -> bool:
+    """Vrai si le document porte un marqueur de défi (insensible à la casse)."""
+    head = (html or "")[:_CHALLENGE_BODY_MAX_BYTES].lower()
+    return any(marker in head for marker in _CHALLENGE_BODY_MARKERS)
+
+
+async def _read_capped(resp: "httpcore.Response", max_bytes: int) -> str:
+    """Corps texte d'une réponse streamée (borné, décodé selon le charset)."""
+    body = await _read_bytes_capped(resp, max_bytes)
+    return _decode_body(body, _header(resp, "content-type") or "")
+
+
+async def fetch_document(
     url: str,
     *,
     timeout_s: float = 10.0,
@@ -592,17 +701,16 @@ async def fetch_page(
     user_agent: str = "brained-search/0.1 (+kotaemon)",
     respect_robots: bool = True,
     robots: Optional[RobotsCache] = None,
-) -> str:
-    """Télécharge une page en suivant les redirections avec re-vérification SSRF.
+) -> tuple[bytes, str, dict[str, str]]:
+    """Télécharge une URL et rend ``(corps, content-type, en-têtes)`` bruts.
 
-    Anti DNS rebinding : à chaque étape (redirection incluse), le host est
-    re-résolu, les IP obtenues sont validées publiques, puis la connexion part
-    vers l'IP validée (épinglage) — le nom n'est jamais re-résolu au connect.
+    Même boucle que :func:`fetch_page` (redirections re-vérifiées, SSRF,
+    robots.txt, épinglage DNS, plafond d'octets), mais **sans filtrer le type
+    de contenu** : l'appelant décide quoi faire des octets (HTML, PDF). Les
+    en-têtes sont rendus en minuscules, dernière valeur gagnante.
 
-    Lecture en streaming : retourne le HTML tronqué à ``max_bytes`` octets
-    sans jamais lire le corps complet en mémoire. Lève :class:`RefusedURLError`
-    quand l'URL est écartée par nos gardes (SSRF, robots.txt) et ``ValueError``
-    pour un échec de récupération (HTTP 4xx/5xx, type de contenu).
+    Lève :class:`RefusedURLError` quand l'URL est écartée par nos gardes et
+    :class:`HTTPStatusError` pour un statut ``>= 400``.
     """
     current = normalize_url(url)
     for _ in range(MAX_REDIRECTS):
@@ -630,14 +738,61 @@ async def fetch_page(
                 current = normalize_url(urljoin(current, location))
                 continue
             if resp.status >= 400:
+                # défi anti-bot déguisé en erreur HTTP : l'en-tête Cloudflare
+                # d'abord, sinon les marqueurs du corps (borné à 64 Ko)
+                if "challenge" in (_header(resp, "cf-mitigated") or "").lower():
+                    raise CaptchaWallError(current, resp.status)
+                if resp.status in (403, 503):
+                    ctype = _header(resp, "content-type") or ""
+                    head = _decode_body(
+                        await _read_bytes_capped(resp, _CHALLENGE_BODY_MAX_BYTES),
+                        ctype,
+                    )
+                    if _challenge_markers_in(head):
+                        raise CaptchaWallError(current, resp.status)
                 raise HTTPStatusError(current, resp.status)
-            ctype = _header(resp, "content-type") or ""
-            if "html" not in ctype and "text" not in ctype and "xml" not in ctype:
-                raise ValueError(f"type de contenu non supporté: {ctype}")
-            return await _read_capped(resp, max_bytes)
+            body = await _read_bytes_capped(resp, max_bytes)
+            headers = {
+                key.decode("latin-1").lower(): value.decode("latin-1")
+                for key, value in resp.headers
+            }
+            return body, _header(resp, "content-type") or "", headers
         finally:
             await resp.aclose()
     raise ValueError("trop de redirections")
+
+
+async def fetch_page(
+    url: str,
+    *,
+    timeout_s: float = 10.0,
+    max_bytes: int = 2_000_000,
+    user_agent: str = "brained-search/0.1 (+kotaemon)",
+    respect_robots: bool = True,
+    robots: Optional[RobotsCache] = None,
+) -> str:
+    """Télécharge une page en suivant les redirections avec re-vérification SSRF.
+
+    Anti DNS rebinding : à chaque étape (redirection incluse), le host est
+    re-résolu, les IP obtenues sont validées publiques, puis la connexion part
+    vers l'IP validée (épinglage) — le nom n'est jamais re-résolu au connect.
+
+    Lecture en streaming : retourne le HTML tronqué à ``max_bytes`` octets
+    sans jamais lire le corps complet en mémoire. Lève :class:`RefusedURLError`
+    quand l'URL est écartée par nos gardes (SSRF, robots.txt) et ``ValueError``
+    pour un échec de récupération (HTTP 4xx/5xx, type de contenu).
+    """
+    body, ctype, _headers = await fetch_document(
+        url,
+        timeout_s=timeout_s,
+        max_bytes=max_bytes,
+        user_agent=user_agent,
+        respect_robots=respect_robots,
+        robots=robots,
+    )
+    if "html" not in ctype and "text" not in ctype and "xml" not in ctype:
+        raise ValueError(f"type de contenu non supporté: {ctype}")
+    return _decode_body(body, ctype)
 
 
 def extract_main_content(html: str, url: str) -> tuple[str, Optional[str]]:
@@ -764,6 +919,246 @@ def _get_robots_cache(user_agent: str, ttl_s: Optional[int] = None) -> RobotsCac
     return cache
 
 
+#: Marqueurs d'une page de **défi** anti-bot (Cloudflare, Incapsula, DataDome,
+#: DDoS-Guard), en minuscules. Cherchés seulement dans l'en-tête du document et
+#: seulement quand le texte extrait est court : une phrase marqueur citée par un
+#: long article ne doit pas jeter la page.
+_BOT_WALL_MARKERS = (
+    "cdn-cgi/challenge-platform",
+    "cf_chl_opt",
+    "_incapsula_resource",
+    "captcha-delivery",
+    "just a moment",
+    "enable javascript and cookies to continue",
+    "attention required! | cloudflare",
+    "checking your browser before accessing",
+    "verify you are human",
+    "pardon our interruption",
+    "request unsuccessful. incapsula",
+    "ddos protection by",
+    "press & hold",
+)
+#: Un défi tient dans les premiers kilo-octets ; au-delà, c'est du contenu.
+_BOT_WALL_SCAN_CHARS = 200_000
+
+
+def detect_bot_wall(
+    status: int,
+    headers: Mapping[str, str],
+    html: str,
+    text: Optional[str],
+    *,
+    min_chars: int,
+) -> Optional[str]:
+    """Nomme le mur anti-bot d'une réponse, sinon ``None``.
+
+    Le test est **signature** (en-tête, statut, marqueurs connus) : aucun rendu
+    JavaScript, aucune dépendance. Un défi est toujours une page courte — le
+    texte extrait est donc le second discriminant, sans quoi un article qui
+    mentionne « just a moment » serait pris pour un captcha.
+
+    Retourne ``"captcha_wall"``, ``"rate_limited"``, ``"access_denied"`` ou
+    ``None`` (le code stable des exceptions correspondantes).
+    """
+    if "challenge" in (headers.get("cf-mitigated") or "").lower():
+        return "captcha_wall"
+    if status == 429:
+        return "rate_limited"
+    short_page = text is None or len(text.strip()) < min_chars
+    if short_page:
+        head = (html or "")[:_BOT_WALL_SCAN_CHARS].lower()
+        if any(marker in head for marker in _BOT_WALL_MARKERS):
+            return "captcha_wall"
+    if status == 403:
+        return "access_denied"
+    return None
+
+
+async def _wall_page_content(
+    url: str,
+    error: CaptchaWallError,
+    *,
+    use_jina_fallback: bool,
+    jina_base: str,
+    jina_api_key: str,
+    timeout_s: float,
+    max_bytes: int,
+    min_trafilatura_chars: int,
+    title: str = "",
+    date: Optional[str] = None,
+) -> tuple[str, str, Optional[str]]:
+    """Contenu d'une page de défi : le rendu tiers, s'il rend vraiment du texte.
+
+    Un défi n'est pas un contenu : le rendu tiers n'est gardé que s'il dépasse
+    ``min_trafilatura_chars`` (un second défi ne remplace pas la page). Rien
+    n'est mis en cache — la page de défi n'est pas la page.
+    """
+    if use_jina_fallback:
+        jina = await extract_via_jina(
+            url,
+            jina_base=jina_base,
+            jina_api_key=jina_api_key,
+            timeout_s=timeout_s * 2,
+            max_bytes=max_bytes,
+            min_chars=min_trafilatura_chars,
+        )
+        if jina is not None and len(jina[0]) >= min_trafilatura_chars:
+            text, jina_date, jina_title = jina
+            return jina_title or title or url, text, jina_date or date
+    raise error
+
+
+def _is_pdf_document(content_type: str, body: bytes) -> bool:
+    """Vrai si le corps est un PDF : type déclaré, ou ``%PDF-`` deviné.
+
+    Un PDF servi en ``application/octet-stream`` (ou sans type) est courant :
+    les cinq premiers octets tranchent. Tout autre type binaire reste écarté.
+    """
+    ctype = (content_type or "").split(";")[0].strip().lower()
+    if ctype == "application/pdf":
+        return True
+    if ctype in ("", "application/octet-stream"):
+        return body[:5] == b"%PDF-"
+    return False
+
+
+#: Pages dont le texte est extrait pour le classement BM25 d'un document long.
+#: Extraire les 200 pages d'un PDF pour n'en garder 12 dépassait ``pdf_budget_s``
+#: et perdait le document entier (``pdf_extraction_failed``) ; les pages au-delà
+#: restent lisibles, elles ne sont simplement pas candidates.
+_PDF_SCAN_MAX_PAGES = 60
+
+
+def _pdf_page_text(page) -> str:
+    """Texte d'une page pypdf (``""`` si la page n'en rend pas)."""
+    try:
+        return (page.extract_text() or "").strip()
+    except Exception as e:  # page corrompue : elle ne rend simplement rien
+        logger.info("page PDF illisible: %s", e)
+        return ""
+
+
+def _pdf_pages(
+    data: bytes, *, max_pages: int, query: str = ""
+) -> tuple[str, list[tuple[int, str]]]:
+    """Titre des métadonnées et ``(numéro, texte)`` des pages retenues.
+
+    Une seule ouverture du document : le titre et les pages viennent du même
+    ``PdfReader``. ``ImportError`` remonte si ``pypdf`` n'est pas installé.
+    """
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(data))
+    title = ""
+    try:
+        metadata = reader.metadata
+        title = (getattr(metadata, "title", None) or "").strip() if metadata else ""
+    except Exception as e:  # métadonnées illisibles : le titre vaut l'URL
+        logger.info("métadonnées PDF illisibles: %s", e)
+    total = len(reader.pages)
+    if total <= 0:
+        return title, []
+    if total <= max_pages or not query:
+        numbers = list(range(min(total, max_pages)))
+        return title, [(n + 1, _pdf_page_text(reader.pages[n])) for n in numbers]
+    # document long : les pages qui répondent à la requête d'abord, puis l'ordre
+    # du document (le lecteur doit pouvoir suivre le fil). Le classement ne lit
+    # que la fenêtre de tête : au-delà, le budget serait dépensé en extraction.
+    scanned = min(total, max(1, int(_PDF_SCAN_MAX_PAGES)))
+    page_texts = [_pdf_page_text(reader.pages[i]) for i in range(scanned)]
+    scores = bm25_scores(query, page_texts)
+    kept = sorted(range(scanned), key=lambda i: scores[i], reverse=True)[:max_pages]
+    return title, [(n + 1, page_texts[n]) for n in sorted(kept)]
+
+
+def extract_pdf_pages(
+    data: bytes, *, max_pages: int, query: str = ""
+) -> list[tuple[int, str]]:
+    """Texte par page d'un PDF (pypdf, pur Python), ``max_pages`` pages au plus.
+
+    Sans ``query`` : les premières pages. Avec ``query`` et un document plus
+    long que ``max_pages`` : les pages les mieux classées par BM25, rendues dans
+    l'ordre du document. Seules les pages qui rendent du texte sont retournées.
+    """
+    _title, pages = _pdf_pages(data, max_pages=max_pages, query=query)
+    return [(number, text) for number, text in pages if text]
+
+
+async def _pdf_page_content(
+    url: str,
+    body: bytes,
+    *,
+    pdf_max_pages: int,
+    pdf_budget_s: float,
+    query: str,
+    passage_chars: int,
+    passages_out: Optional[list[dict]],
+    use_jina_fallback: bool,
+    jina_base: str,
+    jina_api_key: str,
+    timeout_s: float,
+    max_bytes: int,
+    min_trafilatura_chars: int,
+) -> tuple[str, str, Optional[str]]:
+    """Contenu d'un PDF lu localement, des passages étiquetés par page.
+
+    pypdf tourne hors de la boucle (``_CPU_POOL``) sous ``pdf_budget_s`` : un
+    PDF scanné ou énorme ne retient pas les autres pages du scraping au-delà.
+    L'échec typé (:class:`PdfExtractionError`, :class:`PdfUnsupportedError`)
+    laisse une seule chance au rendu tiers, puis remonte tel quel. Ni le PDF ni
+    son repli ne sont mis en cache (les pages lues dépendent de la requête).
+    """
+    loop = asyncio.get_running_loop()
+    job = functools.partial(
+        _pdf_pages, body, max_pages=max(1, int(pdf_max_pages)), query=query
+    )
+    title, pages = "", []
+    failure: Optional[ScrapeError] = None
+    try:
+        title, pages = await asyncio.wait_for(
+            loop.run_in_executor(_CPU_POOL, job),
+            timeout=max(0.0, float(pdf_budget_s)),
+        )
+    except asyncio.TimeoutError:
+        failure = PdfExtractionError(url, f"délai de {pdf_budget_s:g} s dépassé")
+    except ImportError:
+        failure = PdfUnsupportedError(url)
+    except Exception as e:
+        failure = PdfExtractionError(url, str(e) or type(e).__name__)
+    if failure is None and not pages:
+        failure = PdfExtractionError(url, "aucun texte exploitable")
+    if failure is not None:
+        if use_jina_fallback:
+            jina = await extract_via_jina(
+                url,
+                jina_base=jina_base,
+                jina_api_key=jina_api_key,
+                timeout_s=timeout_s * 2,
+                max_bytes=max_bytes,
+                min_chars=min_trafilatura_chars,
+            )
+            if jina is not None:
+                text, date, jina_title = jina
+                return jina_title or url, text, date
+        raise failure
+
+    title = title or url
+    rendered: list[str] = []
+    for number, page_text in pages:
+        rendered.append(page_text)
+        for passage in html_to_passages(
+            page_text,
+            url=url,
+            title=title,
+            passage_chars=passage_chars,
+            page_label=f"p. {number}",
+        ):
+            passage["content_type"] = "application/pdf"
+            if passages_out is not None:
+                passages_out.append(passage)
+    return title, "\n\n".join(rendered), None
+
+
 async def extract_page_content(
     url: str,
     *,
@@ -778,6 +1173,11 @@ async def extract_page_content(
     min_trafilatura_chars: int = 400,
     page_cache: Optional[TTLCache] = None,
     use_cache: bool = True,
+    pdf_max_pages: int = 12,
+    pdf_budget_s: float = 3.0,
+    query: str = "",
+    passage_chars: int = 1200,
+    passages_out: Optional[list[dict]] = None,
 ) -> tuple[str, str, Optional[str]]:
     """Cascade hybride : Trafilatura d'abord, Jina Reader en repli.
 
@@ -798,6 +1198,18 @@ async def extract_page_content(
     La clé de cache inclut le mode de récupération : ``respect_robots`` et le
     repli Jina changent le contenu obtenu, donc une page mise en cache sans
     robots.txt ne doit pas être resservie à une requête qui l'exige.
+
+    Un PDF est lu **localement** (pypdf, en pur Python, hors de la boucle) sur
+    ``pdf_max_pages`` pages au plus, choisies par BM25 quand ``query`` est
+    fournie : les octets sont déjà là, le rendu tiers n'est plus la seule voie.
+    Ses passages — un par page, étiqueté ``p. N`` — sont déposés dans
+    ``passages_out`` quand l'appelant en fournit une liste ; le texte rendu les
+    concatène pour les appelants qui n'en veulent qu'un. Une page de **défi**
+    anti-bot (:func:`detect_bot_wall`) n'est jamais rendue comme contenu.
+
+    Les extractions PDF et les pages de défi ne sont pas mises en cache : le
+    premier dépend de ``pdf_max_pages``/``query`` (deux appels différents ne
+    lisent pas les mêmes pages), la seconde n'est pas la page.
     """
     page_cache = page_cache if page_cache is not None else _get_page_cache()
     cache_key = {
@@ -826,7 +1238,7 @@ async def extract_page_content(
     raw_url = github_raw_url(url)
     if raw_url:
         try:
-            raw_text = await fetch_page(
+            raw_body, raw_ctype, _raw_headers = await fetch_document(
                 raw_url,
                 timeout_s=timeout_s,
                 max_bytes=max_bytes,
@@ -834,6 +1246,7 @@ async def extract_page_content(
                 respect_robots=respect_robots,
                 robots=robots,
             )
+            raw_text = _decode_body(raw_body, raw_ctype)
         except Exception as e:
             logger.info("lecture brute de %s en échec (%s)", raw_url, e)
         else:
@@ -841,7 +1254,7 @@ async def extract_page_content(
                 return _remember(github_file_title(url), raw_text, None)
 
     try:
-        html = await fetch_page(
+        body, content_type, headers = await fetch_document(
             url,
             timeout_s=timeout_s,
             max_bytes=max_bytes,
@@ -851,6 +1264,18 @@ async def extract_page_content(
         )
     except RefusedURLError:
         raise
+    except CaptchaWallError as e:
+        # défi détecté sur la réponse en erreur (403/503 + en-tête ou marqueurs)
+        return await _wall_page_content(
+            url,
+            e,
+            use_jina_fallback=use_jina_fallback,
+            jina_base=jina_base,
+            jina_api_key=jina_api_key,
+            timeout_s=timeout_s,
+            max_bytes=max_bytes,
+            min_trafilatura_chars=min_trafilatura_chars,
+        )
     except Exception as e:
         # page inaccessible : le repli Jina n'était tenté que sur une page
         # *courte*, donc un 403, un 404, un délai de lecture ou un PDF perdait
@@ -862,7 +1287,7 @@ async def extract_page_content(
         status = getattr(e, "status", None)
         if not use_jina_fallback:
             if status in JINA_REFUSAL_STATUSES:
-                raise HTTPStatusError(url, status) from e
+                raise _refusal_error(url, status) from e
             raise
         logger.info(
             "lecture de %s en échec (%s), un seul essai via Jina Reader", url, e
@@ -876,13 +1301,53 @@ async def extract_page_content(
             min_chars=min_trafilatura_chars,
         )
         if jina is None:
+            if status in JINA_REFUSAL_STATUSES:
+                raise _refusal_error(url, status) from e
             raise
         text, date, title = jina
         return _remember(title, text, date)
 
+    if _is_pdf_document(content_type, body):
+        return await _pdf_page_content(
+            url,
+            body,
+            pdf_max_pages=pdf_max_pages,
+            pdf_budget_s=pdf_budget_s,
+            query=query,
+            passage_chars=passage_chars,
+            passages_out=passages_out,
+            use_jina_fallback=use_jina_fallback,
+            jina_base=jina_base,
+            jina_api_key=jina_api_key,
+            timeout_s=timeout_s,
+            max_bytes=max_bytes,
+            min_trafilatura_chars=min_trafilatura_chars,
+        )
+
+    html = _decode_body(body, content_type)
+
     # titre + extraction Trafilatura : calcul pur, hors de la boucle (voir
     # ``_CPU_POOL``), sinon les autres pages du scraping attendent
     title, text, date = await _parse_html(html, url)
+
+    # page de défi anti-bot : son texte (« Just a moment… ») n'est pas la page.
+    # Elle n'est ni rendue, ni mise en cache, ni découpée en passages ; le rendu
+    # tiers a une chance, à condition de rendre vraiment du contenu.
+    wall = detect_bot_wall(200, headers, html, text, min_chars=min_trafilatura_chars)
+    if wall == "captcha_wall":
+        return await _wall_page_content(
+            url,
+            CaptchaWallError(url),
+            use_jina_fallback=use_jina_fallback,
+            jina_base=jina_base,
+            jina_api_key=jina_api_key,
+            timeout_s=timeout_s,
+            max_bytes=max_bytes,
+            min_trafilatura_chars=min_trafilatura_chars,
+            title=title,
+            date=date,
+        )
+
     if len(text) < min_trafilatura_chars and use_jina_fallback:
         # page SPA / protégée : fallback Jina Reader (rend le JavaScript)
         jina = await extract_via_jina(
@@ -906,9 +1371,14 @@ def html_to_passages(
     title: str = "",
     date: Optional[str] = None,
     passage_chars: int = 1200,
+    page_label: Optional[str] = None,
 ) -> list[dict]:
     """Découpe le texte nettoyé en passages de taille homogène (même ordre de
-    grandeur que les chunks RAG pour un reranking équitable)."""
+    grandeur que les chunks RAG pour un reranking équitable).
+
+    ``page_label`` (``"p. 3"``) marque les passages d'un document paginé : le
+    lecteur d'une synthèse sait alors de quelle page il parle.
+    """
     text = re.sub(r"\s+", " ", text or "").strip()
     if not text:
         return []
@@ -940,11 +1410,15 @@ def html_to_passages(
                 buf = f"{buf} {piece}".strip()
     if buf:
         passages.append(buf.strip())
-    return [
-        {"text": p, "url": url, "title": title, "date": date}
-        for p in passages
-        if len(p) > 40  # écarte les miettes (menus, pubs résiduelles)
-    ]
+    out: list[dict] = []
+    for p in passages:
+        if len(p) <= 40:  # écarte les miettes (menus, pubs résiduelles)
+            continue
+        passage = {"text": p, "url": url, "title": title, "date": date}
+        if page_label is not None:
+            passage["page_label"] = page_label
+        out.append(passage)
+    return out
 
 
 async def scrape_urls(
@@ -963,12 +1437,20 @@ async def scrape_urls(
     robots_cache_ttl_s: Optional[int] = None,
     use_cache: bool = True,
     budget_s: Optional[float] = None,
+    pdf_max_pages: int = 12,
+    pdf_budget_s: float = 3.0,
+    query: str = "",
 ) -> tuple[list[dict], list[dict]]:
     """Scrape une liste d'URL en parallèle limité (cascade Trafilatura -> Jina).
 
     Retourne (passages, erreurs) où chaque passage est un dict
-    {text, url, title, date} et chaque erreur {url, error}. ``use_cache`` à
-    False ignore le cache de pages (bouton « ignorer le cache »).
+    {text, url, title, date} et chaque erreur {url, error} — plus ``code``
+    quand l'échec porte un code stable (``captcha_wall``, ``rate_limited``,
+    ``access_denied``, ``pdf_extraction_failed``, ``pdf_unsupported``).
+    ``use_cache`` à False ignore le cache de pages (bouton « ignorer le
+    cache »). Un PDF est lu localement sur ``pdf_max_pages`` pages (les mieux
+    classées par BM25 pour ``query``) en ``pdf_budget_s`` secondes ; ses
+    passages portent ``page_label`` et ``content_type``.
 
     ``budget_s`` borne l'**ensemble** du scraping : chaque page reçoit le temps
     qui reste à l'échéance commune, et les pages déjà lues sont rendues même
@@ -1004,13 +1486,22 @@ async def scrape_urls(
         use_jina_fallback=use_jina_fallback,
         page_cache=page_cache,
         use_cache=use_cache,
+        pdf_max_pages=pdf_max_pages,
+        pdf_budget_s=pdf_budget_s,
+        query=query,
+        passage_chars=passage_chars,
     )
 
     async def one(url: str):
         async with sem:
+            # passages déjà construits par la lecture d'un PDF (étiquetés par
+            # page) : ils ne repassent pas par le découpage du texte
+            document_passages: list[dict] = []
             try:
                 if deadline is None:
-                    title, text, date = await extract_page_content(url, **fetch_kwargs)
+                    title, text, date = await extract_page_content(
+                        url, passages_out=document_passages, **fetch_kwargs
+                    )
                 else:
                     left = deadline - loop.time()
                     if left <= 0:
@@ -1019,8 +1510,14 @@ async def scrape_urls(
                         unread.append(url)
                         return
                     title, text, date = await asyncio.wait_for(
-                        extract_page_content(url, **fetch_kwargs), timeout=left
+                        extract_page_content(
+                            url, passages_out=document_passages, **fetch_kwargs
+                        ),
+                        timeout=left,
                     )
+                if document_passages:
+                    passages.extend(document_passages)
+                    return
                 # page de suivi JavaScript : le texte extrait n'est que le menu
                 # et les mentions du site. Le rendre comme passage faisait
                 # remonter une vidéo YouTube au-dessus des vraies pages
@@ -1051,7 +1548,11 @@ async def scrape_urls(
                 unread.append(url)
             except Exception as e:
                 logger.info("scrape failed %s: %s", url, e)
-                errors.append({"url": url, "error": str(e)})
+                error = {"url": url, "error": str(e)}
+                code = getattr(e, "code", None)
+                if code is not None:
+                    error["code"] = code
+                errors.append(error)
 
     await asyncio.gather(*(one(u) for u in urls))
     if unread:

@@ -168,6 +168,7 @@ def test_the_table_shows_the_roles_of_each_entry(monkeypatch):
                         "deep_research": False,
                         "optimization": False,
                     },
+                    "provider_settings": True,
                 },
                 "gros-modele": {
                     "name": "gros-modele",
@@ -178,6 +179,7 @@ def test_the_table_shows_the_roles_of_each_entry(monkeypatch):
                         "deep_research": True,
                         "optimization": True,
                     },
+                    "provider_settings": True,
                 },
             }
 

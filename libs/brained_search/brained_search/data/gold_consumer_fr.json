@@ -1,0 +1,279 @@
+{
+  "name": "gold_consumer_fr",
+  "description": "20 requêtes de consommation courante en français (démarches, santé, conso), avec sources officielles et non officielles vérifiées.",
+  "cases": [
+    {
+      "id": "demarches-carte-identite",
+      "query": "Renouveler une carte d'identité : quels délais et quelles pièces fournir ?",
+      "category": "legal",
+      "lang": "fr",
+      "country": "fr",
+      "expect": ["pièces justificatives", "mairie", "rendez-vous"],
+      "relevant": [
+        {"domain": "service-public.gouv.fr", "grade": 2, "official": true},
+        {"domain": "ants.gouv.fr", "grade": 2, "official": true},
+        {"domain": "demarchesadministratives.fr", "grade": 1, "official": false}
+      ]
+    },
+    {
+      "id": "demarches-adresse",
+      "query": "Changer d'adresse en ligne après un déménagement : quelles démarches ?",
+      "category": "legal",
+      "lang": "fr",
+      "country": "fr",
+      "expect": ["justificatif de domicile", "impots.gouv.fr", "assurance maladie"],
+      "relevant": [
+        {"domain": "service-public.gouv.fr", "grade": 2, "official": true},
+        {"domain": "impots.gouv.fr", "grade": 2, "official": true},
+        {"domain": "ameli.fr", "grade": 2, "official": true},
+        {"domain": "laposte.fr", "grade": 1, "official": false}
+      ]
+    },
+    {
+      "id": "demarches-aides-logement",
+      "query": "Aides au logement : quelles conditions de ressources et quel montant ?",
+      "category": "legal",
+      "lang": "fr",
+      "country": "fr",
+      "expect": ["caf", "ressources", "loyer"],
+      "relevant": [
+        {"domain": "caf.fr", "grade": 2, "official": true},
+        {"domain": "service-public.gouv.fr", "grade": 2, "official": true},
+        {"domain": "mesdroitssociaux.gouv.fr", "grade": 2, "official": true},
+        {"domain": "previssima.fr", "grade": 1, "official": false}
+      ]
+    },
+    {
+      "id": "demarches-prime-activite",
+      "query": "Prime d'activité : conditions d'attribution et démarche pour la demander",
+      "category": "legal",
+      "lang": "fr",
+      "country": "fr",
+      "expect": ["caf", "ressources", "prime d'activité"],
+      "relevant": [
+        {"domain": "caf.fr", "grade": 2, "official": true},
+        {"domain": "mesdroitssociaux.gouv.fr", "grade": 2, "official": true},
+        {"domain": "service-public.gouv.fr", "grade": 2, "official": true},
+        {"domain": "previssima.fr", "grade": 1, "official": false}
+      ]
+    },
+    {
+      "id": "demarches-declaration-revenus",
+      "query": "Déclaration de revenus en ligne : quelle est la date limite ?",
+      "category": "legal",
+      "lang": "fr",
+      "country": "fr",
+      "expect": ["date limite", "declaration en ligne", "impots.gouv.fr"],
+      "relevant": [
+        {"domain": "impots.gouv.fr", "grade": 2, "official": true},
+        {"domain": "service-public.gouv.fr", "grade": 2, "official": true},
+        {"domain": "moneyvox.fr", "grade": 1, "official": false}
+      ]
+    },
+    {
+      "id": "demarches-certificat-non-gage",
+      "query": "Certificat de non-gage : comment le demander en ligne ?",
+      "category": "legal",
+      "lang": "fr",
+      "country": "fr",
+      "expect": ["certificat de non-gage", "ants", "gratuit"],
+      "relevant": [
+        {"domain": "service-public.gouv.fr", "grade": 2, "official": true},
+        {"domain": "ants.gouv.fr", "grade": 2, "official": true},
+        {
+          "url": "https://www.legalstart.fr/fiches-pratiques/vehicule-professionnel/certificat-de-non-gage/",
+          "grade": 1,
+          "official": false
+        }
+      ]
+    },
+    {
+      "id": "demarches-avis-imposition",
+      "query": "Erreur sur mon avis d'imposition : comment faire une réclamation ?",
+      "category": "legal",
+      "lang": "fr",
+      "country": "fr",
+      "expect": ["réclamation", "avis d'imposition", "impots.gouv.fr"],
+      "relevant": [
+        {"domain": "impots.gouv.fr", "grade": 2, "official": true},
+        {"domain": "service-public.gouv.fr", "grade": 2, "official": true},
+        {"domain": "moneyvox.fr", "grade": 1, "official": false}
+      ]
+    },
+    {
+      "id": "sante-carte-vitale-perdue",
+      "query": "Carte vitale perdue : quelles démarches pour en obtenir une nouvelle ?",
+      "category": "medical",
+      "lang": "fr",
+      "country": "fr",
+      "expect": ["ameli", "carte vitale", "attestation"],
+      "relevant": [
+        {"domain": "ameli.fr", "grade": 2, "official": true},
+        {"domain": "service-public.gouv.fr", "grade": 2, "official": true},
+        {"domain": "previssima.fr", "grade": 1, "official": false}
+      ]
+    },
+    {
+      "id": "sante-arret-travail",
+      "query": "Arrêt de travail : indemnités journalières et délai de carence",
+      "category": "medical",
+      "lang": "fr",
+      "country": "fr",
+      "expect": ["indemnités journalières", "carence", "3 jours"],
+      "relevant": [
+        {"domain": "ameli.fr", "grade": 2, "official": true},
+        {"domain": "service-public.gouv.fr", "grade": 2, "official": true},
+        {"domain": "previssima.fr", "grade": 1, "official": false}
+      ]
+    },
+    {
+      "id": "sante-vaccination-dt",
+      "query": "Rappel du vaccin diphtérie-tétanos chez l'adulte : quand et où se faire vacciner ?",
+      "category": "medical",
+      "lang": "fr",
+      "country": "fr",
+      "expect": ["rappel", "20 ans", "vaccin"],
+      "relevant": [
+        {"domain": "vaccination-info-service.fr", "grade": 2, "official": true},
+        {"domain": "ameli.fr", "grade": 2, "official": true},
+        {"domain": "passeportsante.net", "grade": 1, "official": false}
+      ]
+    },
+    {
+      "id": "sante-remboursement-lunettes",
+      "query": "Remboursement des lunettes : quels montants et quelles conditions ?",
+      "category": "medical",
+      "lang": "fr",
+      "country": "fr",
+      "expect": ["monture", "verres", "100 % santé"],
+      "relevant": [
+        {"domain": "ameli.fr", "grade": 2, "official": true},
+        {"domain": "service-public.gouv.fr", "grade": 2, "official": true},
+        {"domain": "quechoisir.org", "grade": 1, "official": false}
+      ]
+    },
+    {
+      "id": "sante-medicament-perime",
+      "query": "Médicament périmé : que faire et où le rapporter ?",
+      "category": "medical",
+      "lang": "fr",
+      "country": "fr",
+      "expect": ["pharmacie", "cyclamed", "périmé"],
+      "relevant": [
+        {"domain": "ansm.sante.fr", "grade": 2, "official": true},
+        {"domain": "ameli.fr", "grade": 2, "official": true},
+        {"domain": "vidal.fr", "grade": 1, "official": false}
+      ]
+    },
+    {
+      "id": "sante-medecin-traitant",
+      "query": "Déclarer son médecin traitant : démarches et conséquences sur le remboursement",
+      "category": "medical",
+      "lang": "fr",
+      "country": "fr",
+      "expect": ["médecin traitant", "parcours de soins", "ameli"],
+      "relevant": [
+        {"domain": "ameli.fr", "grade": 2, "official": true},
+        {"domain": "service-public.gouv.fr", "grade": 2, "official": true},
+        {"domain": "passeportsante.net", "grade": 1, "official": false}
+      ]
+    },
+    {
+      "id": "conso-resilier-internet",
+      "query": "Résilier un abonnement internet : préavis et démarches",
+      "category": "general",
+      "lang": "fr",
+      "country": "fr",
+      "expect": ["résiliation", "préavis", "opérateur"],
+      "relevant": [
+        {"domain": "arcep.fr", "grade": 2, "official": true},
+        {"domain": "service-public.gouv.fr", "grade": 2, "official": true},
+        {"domain": "quechoisir.org", "grade": 1, "official": false},
+        {"domain": "inc-conso.fr", "grade": 1, "official": false}
+      ]
+    },
+    {
+      "id": "conso-retractation",
+      "query": "Droit de rétractation pour un achat en ligne : comment faire dans les 14 jours ?",
+      "category": "general",
+      "lang": "fr",
+      "country": "fr",
+      "expect": ["14 jours", "rétractation", "remboursement"],
+      "relevant": [
+        {"domain": "service-public.gouv.fr", "grade": 2, "official": true},
+        {"domain": "inc-conso.fr", "grade": 1, "official": false},
+        {"domain": "quechoisir.org", "grade": 1, "official": false},
+        {"domain": "60millions-mag.com", "grade": 1, "official": false}
+      ]
+    },
+    {
+      "id": "conso-garantie-legale",
+      "query": "Garantie légale de conformité : quelle durée et quels recours ?",
+      "category": "general",
+      "lang": "fr",
+      "country": "fr",
+      "expect": ["garantie légale de conformité", "2 ans", "vendeur"],
+      "relevant": [
+        {"domain": "service-public.gouv.fr", "grade": 2, "official": true},
+        {"domain": "inc-conso.fr", "grade": 1, "official": false},
+        {"domain": "quechoisir.org", "grade": 1, "official": false},
+        {"domain": "60millions-mag.com", "grade": 1, "official": false}
+      ]
+    },
+    {
+      "id": "conso-signaler-arnaque",
+      "query": "Signaler une arnaque en ligne : où et comment porter plainte ?",
+      "category": "general",
+      "lang": "fr",
+      "country": "fr",
+      "expect": ["internet-signalement", "plainte", "cybermalveillance"],
+      "relevant": [
+        {"domain": "internet-signalement.gouv.fr", "grade": 2, "official": true},
+        {"domain": "cybermalveillance.gouv.fr", "grade": 2, "official": true},
+        {"domain": "service-public.gouv.fr", "grade": 2, "official": true},
+        {"domain": "inc-conso.fr", "grade": 1, "official": false}
+      ]
+    },
+    {
+      "id": "conso-resiliation-assurance-auto",
+      "query": "Résilier son assurance auto : quel préavis et quelle lettre envoyer ?",
+      "category": "general",
+      "lang": "fr",
+      "country": "fr",
+      "expect": ["résiliation", "préavis", "assureur"],
+      "relevant": [
+        {"domain": "service-public.gouv.fr", "grade": 2, "official": true},
+        {"domain": "quechoisir.org", "grade": 1, "official": false},
+        {"domain": "60millions-mag.com", "grade": 1, "official": false}
+      ]
+    },
+    {
+      "id": "conso-mediateur",
+      "query": "Médiateur de la consommation : comment le saisir en cas de litige ?",
+      "category": "general",
+      "lang": "fr",
+      "country": "fr",
+      "expect": ["médiateur", "litige", "gratuit"],
+      "relevant": [
+        {"domain": "service-public.gouv.fr", "grade": 2, "official": true},
+        {"domain": "inc-conso.fr", "grade": 1, "official": false},
+        {"domain": "quechoisir.org", "grade": 1, "official": false},
+        {"domain": "litige.fr", "grade": 1, "official": false}
+      ]
+    },
+    {
+      "id": "conso-litige-carte-bancaire",
+      "query": "Paiement par carte bancaire contesté : comment faire opposition et réclamation ?",
+      "category": "general",
+      "lang": "fr",
+      "country": "fr",
+      "expect": ["opposition", "contestation", "banque"],
+      "relevant": [
+        {"domain": "banque-france.fr", "grade": 2, "official": true},
+        {"domain": "service-public.gouv.fr", "grade": 2, "official": true},
+        {"domain": "quechoisir.org", "grade": 1, "official": false},
+        {"domain": "litige.fr", "grade": 1, "official": false}
+      ]
+    }
+  ]
+}

@@ -19,6 +19,7 @@ from unittest import mock
 import pytest
 from brained_search import SearchRequest, SearchResult
 from brained_search.planner import ResearchPlan
+from ktem.pages import brained_search as page_module
 from ktem.pages.brained_search import BrainedSearchPage
 from ktem.sel_llm_presets import default_presets
 
@@ -95,8 +96,6 @@ def kwargs(**overrides):
         lang=[],
         deadline=67.5,
         output="synthesis",
-        include_domains="",
-        exclude_domains="",
         verify=False,
         semantic=False,
         strict=False,
@@ -114,7 +113,7 @@ def kwargs(**overrides):
         jina_api_key="",
         ignore_cache=False,
         engines="",
-        categories=["general"],
+        categories=[],
         safesearch="0",
         langsearch_enabled=True,
         langsearch_api_key="",
@@ -127,6 +126,8 @@ def kwargs(**overrides):
         anysearch_api_key="",
         parallel_enabled=True,
         quota_mode="light",
+        authority_mode="registry",
+        authority_country="auto",
         decodo_enabled=True,
         decodo_api_key="",
         decodo_timeout=10,
@@ -432,3 +433,38 @@ def test_parallel_switch_reaches_the_request(page):
         )
 
         assert orchestrator.requests[0].options.parallel_enabled is enabled
+
+
+def test_authority_settings_reach_the_request(page):
+    """Les deux réglages du registre d'autorité arrivent dans la requête."""
+    orchestrator = FakeOrchestrator(FakeLLM2())
+    run(
+        page,
+        orchestrator,
+        keyword_raw="rag hybride",
+        auto_plan=False,
+        authority_mode="weighted",
+        authority_country="be",
+    )
+
+    options = orchestrator.requests[0].options
+    assert options.authority_mode == "weighted"
+    assert options.authority_country == "be"
+
+
+def test_empty_engines_and_categories_defer_to_the_service(page):
+    """Champs vides (le défaut de la page) : ni liste d'engins ni catégorie ne
+    sont imposées à l'orchestrateur, le service et le routage décident."""
+    orchestrator = FakeOrchestrator(FakeLLM2())
+    run(page, orchestrator, auto_plan=False, keyword_raw="rag hybride")
+
+    options = orchestrator.requests[0].options
+    assert options.engines is None
+    assert options.categories == []
+
+
+def test_the_synthesis_output_label_excludes_fast_search():
+    """L'option de synthèse dit qu'elle ne vaut pas pour ``fast_search``."""
+    label = {value: label for label, value in page_module.OUTPUT_CHOICES}["synthesis"]
+
+    assert label == "Synthesis citing sources (not for fast_search)"

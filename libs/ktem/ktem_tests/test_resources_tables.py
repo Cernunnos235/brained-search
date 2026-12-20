@@ -17,8 +17,9 @@ class FakeManager:
         return self._info
 
 
-def _entry(name, spec, default=False):
-    return {"name": name, "spec": spec, "default": default}
+def _entry(name, spec, default=False, added=True):
+    """Entrée de pool factice ; ``added`` = origine « Provider settings »."""
+    return {"name": name, "spec": spec, "default": default, "provider_settings": added}
 
 
 def test_llm_table_shows_the_api_provider_of_each_entry(monkeypatch):
@@ -129,7 +130,9 @@ def test_empty_pools_keep_the_placeholder_row(monkeypatch):
 
     table = llm_ui.LLMManagement.list_llms(object())
 
-    assert table.to_dict("records") == [{"name": "-", "provider": "-", "default": "-"}]
+    assert table.to_dict("records") == [
+        {"name": "-", "provider": "-", "origin": "-", "default": "-"}
+    ]
 
 
 def test_resources_pages_build_together():
@@ -139,6 +142,6 @@ def test_resources_pages_build_together():
         embedding_page = embedding_ui.EmbeddingManagement(object())
         reranking_page = reranking_ui.RerankingManagement(object())
 
-    assert llm_page.llm_list.headers == ["name", "provider", "default for"]
+    assert llm_page.llm_list.headers == ["name", "provider", "origin", "default for"]
     assert embedding_page.emb_list.headers == ["name", "provider", "default"]
     assert reranking_page.rerank_list.headers == ["name", "provider", "default"]

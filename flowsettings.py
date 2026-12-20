@@ -208,30 +208,35 @@ _OPENROUTER_FLASH_MODEL = config(
 # | google/gemma-4-31b-it:free, meta/muse-ember-1.1:free | < 1 s   | 429 « rate-limited upstream » |
 #
 # Le petit modèle libre est donc le défaut : il rend un JSON complet en 10,7 s,
-# dans les 33 s que `balanced` réserve à la synthèse (4.md §4.29). Le gros
-# nemotron libre reste le premier repli — plus lent, mais il répond — et le
-# modèle à très grand contexte ferme la marche.
+# dans les 33 s que `balanced` réserve à la synthèse (4.md §4.29). Les deux
+# replis ont changé le 2026-12-20 (le gros nemotron et le modèle à très grand
+# contexte ont quitté le catalogue utile) : `prime-intellect/intellect-4:free`
+# puis `z-ai/glm-5.3:free`. Le tableau ci-dessus reste l'historique de la mesure
+# du 2026-12-11.
 _OPENROUTER_LLM1_MODEL = config(
     "OPENROUTER_LLM1_MODEL",
     default="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
 )
 _OPENROUTER_LLM1_FALLBACK1_MODEL = config(
     "OPENROUTER_LLM1_FALLBACK1_MODEL",
-    default="nvidia/nemotron-3-ultra-550b-a55b:free",
+    default="prime-intellect/intellect-4:free",
 )
 _OPENROUTER_LLM1_FALLBACK2_MODEL = config(
     "OPENROUTER_LLM1_FALLBACK2_MODEL",
-    default="nvidia/nemotron-3.5-super-vl:free",
+    default="z-ai/glm-5.3:free",
 )
 # LLM2 (présélection des URL de la recherche unifiée) : modèle OpenRouter
-# dédié, puis deux replis en cascade chez le même fournisseur. Depuis le
-# 2026-12-14 le défaut est `liquid/lfm-3-1.7b:free` — 1,7 B, sans niveau de
-# raisonnement à demander (preset `lfm-3-1.7b` : consigne de brièveté et
-# 4 000 jetons de sortie) —, et `meta/muse-ember-1.1:free` devient son premier
-# repli.
+# dédié, puis deux replis en cascade chez le même fournisseur. Depuis
+# 2026-12-20 : défaut `nvidia/nemotron-3.5-super-vl:free` (mesuré à ~0,9 s avec
+# `reasoning: {"enabled": false}`, preset actif `lfm-3-1.7b` dont seul le
+# raisonnement a changé), premier repli `liquid/lfm-3-1.7b:free` (11 à 26 s sur
+# le prompt de présélection), second repli
+# `prime-intellect/intellect-4:free`. `meta/muse-ember-1.1:free` n'est plus un
+# repli : il a quitté le catalogue (`KH_POOL_RETIRED`).
 #
-# ⚠️ **Les deux sont des raisonneurs**, et c'est mesuré sur le prompt réel de
-# présélection (24 candidats, 6 215 caractères) :
+# Historique utile — `muse-ember` a été le premier repli jusqu'au 2026-12-20.
+# C'est un **raisonneur**, et c'est mesuré sur le prompt réel de présélection
+# (24 candidats, 6 215 caractères) :
 #
 # | modèle | réglage | délai | sortie | réponse |
 # |---|---|---|---|---|
@@ -241,27 +246,21 @@ _OPENROUTER_LLM1_FALLBACK2_MODEL = config(
 # | muse-ember | `reasoning.effort=low`, 1 500 | 10,0 s | 1 500 (845) | tronqué |
 # | nano-omni | `max_tokens` 3 000 | 29,4 s | 3 000 (3 000) | **vide** |
 #
-# Conséquence à connaître : le raisonnement est **obligatoire** chez muse-ember
-# (un `reasoning.enabled=false` rend `400 « Reasoning is mandatory for this
-# endpoint »`) et il consomme tout le plafond de sortie avant la première
-# ligne utile. Depuis que la présélection répond par des **numéros** (plus de
-# JSON), c'est `nvidia/nemotron-3.5-super-vl:free` qui présélectionne : mesuré
-# à ~0,9 s avec `reasoning: {"enabled": false}` (preset actif
-# `lfm-3-1.7b`, dont seul le raisonnement a changé). Il vient de la chaîne
-# OpenRouter du rôle, pas du pool ktem, et la présélection ne tente **qu'un**
-# modèle (`max_attempts=1`) : l'ordre de la chaîne est donc l'ordre d'essai
-# réel. `meta/muse-ember-1.1:free` (raisonneur, raisonnement obligatoire) est
-# le premier repli, `liquid/lfm-3-1.7b:free` (11 à 26 s) le dernier — réservé
-# aux autres outils, qui n'ont pas le budget d'étape de `fast_search`.
+# Conséquence à connaître : le raisonnement était **obligatoire** chez
+# muse-ember (un `reasoning.enabled=false` rendait `400 « Reasoning is mandatory
+# for this endpoint »`) et il consommait tout le plafond de sortie avant la
+# première ligne utile — d'où son retrait de la chaîne. La présélection ne tente
+# **qu'un** modèle (`max_attempts=1`) : l'ordre de la chaîne est l'ordre
+# d'essai réel.
 _OPENROUTER_LLM2_MODEL = config(
     "OPENROUTER_LLM2_MODEL", default="nvidia/nemotron-3.5-super-vl:free"
 )
 _OPENROUTER_LLM2_FALLBACK1_MODEL = config(
     "OPENROUTER_LLM2_FALLBACK1_MODEL",
-    default="meta/muse-ember-1.1:free",
+    default="liquid/lfm-3-1.7b:free",
 )
 _OPENROUTER_LLM2_FALLBACK2_MODEL = config(
-    "OPENROUTER_LLM2_FALLBACK2_MODEL", default="liquid/lfm-3-1.7b:free"
+    "OPENROUTER_LLM2_FALLBACK2_MODEL", default="prime-intellect/intellect-4:free"
 )
 _OPENROUTER_EMBEDDINGS_MODEL = config(
     "OPENROUTER_EMBEDDINGS_MODEL",
@@ -871,7 +870,8 @@ KH_LLM1_OPENROUTER_CHAIN = [
     _OPENROUTER_LLM1_FALLBACK2_MODEL,
 ]
 # LLM2 : `nvidia/nemotron-3.5-super-vl:free` présélectionne (~0,9 s sur le
-# prompt « numéros », raisonnement désactivé par le preset) ; Gemini n'est
+# prompt « numéros », raisonnement désactivé par le preset), puis
+# `liquid/lfm-3-1.7b:free` et `prime-intellect/intellect-4:free` ; Gemini n'est
 # qu'une entrée du pool, à choisir dans l'onglet (même quota gratuit de 20
 # requêtes par jour et par modèle).
 KH_LLM2_DEFAULT = _p("or", _OPENROUTER_LLM2_MODEL)
@@ -888,14 +888,17 @@ KH_LLM2_OPENROUTER_CHAIN = [
 # mesuré : « baidu/ernie-5.5-flash-preview:free » n'existe plus chez OpenRouter
 # (le catalogue ne sert que « baidu/ernie-5.5-flash-preview », payant), et
 # « mistralai/mistral-small-3.2-24b-instruct » répond 404 « no provider serves
-# this model ». Les noms préfixés (« or-… ») sont retirés aussi : ils viennent
-# de la convention d'avant le renommage.
+# this model ». « meta/muse-ember-1.1:free » est retiré du catalogue par le
+# même geste (modèle remplacé). Les noms préfixés (« or-… ») sont retirés
+# aussi : ils viennent de la convention d'avant le renommage.
 KH_POOL_RETIRED = {
     "llm": (
         "baidu/ernie-5.5-flash-preview:free",
         "or-baidu/ernie-5.5-flash-preview:free",
         "mistralai/mistral-small-3.2-24b-instruct",
         "or-mistralai/mistral-small-3.2-24b-instruct",
+        "meta/muse-ember-1.1:free",
+        "or-meta/muse-ember-1.1:free",
     ),
 }
 

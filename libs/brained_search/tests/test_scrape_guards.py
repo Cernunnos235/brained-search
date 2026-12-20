@@ -32,6 +32,11 @@ HTML = (
 )
 
 
+def _document(html: str) -> tuple[bytes, str, dict]:
+    """Réponse de ``fetch_document`` : corps, content-type, en-têtes."""
+    return html.encode("utf-8"), "text/html; charset=utf-8", {}
+
+
 class SSRFGuardTests(unittest.TestCase):
     def test_private_and_reserved_targets_are_blocked(self):
         for url in (
@@ -152,9 +157,9 @@ class PageCacheKeyTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_fetch(url, *, respect_robots=True, **kwargs):
             fetched.append(respect_robots)
-            return HTML
+            return _document(HTML)
 
-        with mock.patch.object(scrape, "fetch_page", fake_fetch):
+        with mock.patch.object(scrape, "fetch_document", fake_fetch):
             await scrape.extract_page_content(
                 "https://example.com/x", respect_robots=True, page_cache=cache
             )
@@ -174,9 +179,9 @@ class PageCacheKeyTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_fetch(url, **kwargs):
             fetched.append(True)
-            return HTML
+            return _document(HTML)
 
-        with mock.patch.object(scrape, "fetch_page", fake_fetch):
+        with mock.patch.object(scrape, "fetch_document", fake_fetch):
             for use_jina in (True, False, True):
                 await scrape.extract_page_content(
                     "https://example.com/y",
@@ -191,9 +196,9 @@ class PageCacheKeyTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_fetch(url, **kwargs):
             fetched.append(1)
-            return HTML
+            return _document(HTML)
 
-        with mock.patch.object(scrape, "fetch_page", fake_fetch):
+        with mock.patch.object(scrape, "fetch_document", fake_fetch):
             await scrape.extract_page_content("https://example.com/z", page_cache=cache)
             await scrape.extract_page_content(
                 "https://example.com/z", page_cache=cache, use_cache=False
@@ -235,7 +240,9 @@ class JinaCascadeTests(unittest.IsolatedAsyncioTestCase):
             seen.append(url)
             return ("contenu rendu par le lecteur " * 20, "2024-05-12", "Titre Jina")
 
-        with mock.patch.object(scrape, "fetch_page", failing_fetch), mock.patch.object(
+        with mock.patch.object(
+            scrape, "fetch_document", failing_fetch
+        ), mock.patch.object(
             scrape, "extract_via_jina", fake_jina
         ):
             title, text, date = await scrape.extract_page_content(
@@ -254,7 +261,9 @@ class JinaCascadeTests(unittest.IsolatedAsyncioTestCase):
         async def fake_jina(url, **kwargs):
             return ("page lente rendue par jina " * 20, None, "")
 
-        with mock.patch.object(scrape, "fetch_page", slow_fetch), mock.patch.object(
+        with mock.patch.object(
+            scrape, "fetch_document", slow_fetch
+        ), mock.patch.object(
             scrape, "extract_via_jina", fake_jina
         ):
             _title, text, _date = await scrape.extract_page_content(
@@ -272,7 +281,9 @@ class JinaCascadeTests(unittest.IsolatedAsyncioTestCase):
         async def fake_jina(url, **kwargs):
             raise AssertionError("un refus de politique ne doit pas partir chez Jina")
 
-        with mock.patch.object(scrape, "fetch_page", refusing_fetch), mock.patch.object(
+        with mock.patch.object(
+            scrape, "fetch_document", refusing_fetch
+        ), mock.patch.object(
             scrape, "extract_via_jina", fake_jina
         ):
             with self.assertRaises(scrape.RefusedURLError):
@@ -285,7 +296,7 @@ class JinaCascadeTests(unittest.IsolatedAsyncioTestCase):
         async def failing_fetch(url, **kwargs):
             raise ValueError("HTTP 500")
 
-        with mock.patch.object(scrape, "fetch_page", failing_fetch):
+        with mock.patch.object(scrape, "fetch_document", failing_fetch):
             with self.assertRaises(ValueError):
                 await scrape.extract_page_content(
                     "https://example.com/x",
@@ -304,7 +315,9 @@ class JinaCascadeTests(unittest.IsolatedAsyncioTestCase):
             calls.append(url)
             return None  # le rendu tiers est refusé lui aussi
 
-        with mock.patch.object(scrape, "fetch_page", failing_fetch), mock.patch.object(
+        with mock.patch.object(
+            scrape, "fetch_document", failing_fetch
+        ), mock.patch.object(
             scrape, "extract_via_jina", refusing_jina
         ):
             with self.assertRaises(scrape.HTTPStatusError) as ctx:
@@ -325,7 +338,9 @@ class JinaCascadeTests(unittest.IsolatedAsyncioTestCase):
         async def fake_jina(url, **kwargs):
             raise AssertionError("le repli est désactivé")
 
-        with mock.patch.object(scrape, "fetch_page", failing_fetch), mock.patch.object(
+        with mock.patch.object(
+            scrape, "fetch_document", failing_fetch
+        ), mock.patch.object(
             scrape, "extract_via_jina", fake_jina
         ):
             with self.assertRaises(scrape.HTTPStatusError) as ctx:
@@ -342,7 +357,7 @@ class JinaCascadeTests(unittest.IsolatedAsyncioTestCase):
         async def failing_fetch(url, **kwargs):
             raise scrape.HTTPStatusError(url, 403)
 
-        with mock.patch.object(scrape, "fetch_page", failing_fetch):
+        with mock.patch.object(scrape, "fetch_document", failing_fetch):
             _passages, errors = await scrape.scrape_urls(
                 ["https://example.com/interdit"],
                 use_jina_fallback=False,

@@ -96,6 +96,18 @@ def test_the_retired_list_comes_from_the_settings():
 
     assert "baidu/ernie-5.5-flash-preview:free" in names
     assert "or-baidu/ernie-5.5-flash-preview:free" in names
+    # le modèle sorti du catalogue OpenRouter par cette passe, et son ancien nom
+    assert "meta/muse-ember-1.1:free" in names
+    assert "or-meta/muse-ember-1.1:free" in names
     # le remplacement n'est pas retiré, lui
     assert flowsettings.KH_LLM1_DEFAULT not in names
     assert retired_names("embedding") == set()
+
+    # muse-ember n'est plus dans la chaîne de repli LLM2 (2026-12-20) : elle est
+    # désormais super-vl -> liquid/lfm-3-1.7b:free -> intellect-4
+    assert flowsettings.KH_LLM2_OPENROUTER_CHAIN[1] == "liquid/lfm-3-1.7b:free"
+    assert flowsettings.KH_LLM2_OPENROUTER_CHAIN[2] == "prime-intellect/intellect-4:free"
+    assert flowsettings.KH_LLM1_OPENROUTER_CHAIN[1:] == [
+        "prime-intellect/intellect-4:free",
+        "z-ai/glm-5.3:free",
+    ]

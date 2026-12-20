@@ -93,13 +93,26 @@ def test_the_catalog_lists_the_configured_models() -> None:
             "mimo-v2.6-flash:cloud",
         },
         "openrouter": {
-            "meta/muse-ember-1.1:free",
+            "prime-intellect/intellect-4:free",
             "nvidia/nemotron-3.5-lightning:free",
         },
     }
     for provider, model_ids in expected.items():
         catalog = {model["id"] for model in PROVIDERS[provider]["models"]}
         assert model_ids <= catalog, provider
+
+
+def test_the_openrouter_catalog_drops_the_retired_models() -> None:
+    """``intellect-4`` entre, ``ernie-5.5-flash-preview`` et ``muse-ember`` sortent.
+
+    Les deux sortants sont aussi dans ``flowsettings.KH_POOL_RETIRED`` : un
+    modèle absent du catalogue ne doit pas rester dans le pool.
+    """
+    catalog = {model["id"] for model in PROVIDERS["openrouter"]["models"]}
+
+    assert "prime-intellect/intellect-4:free" in catalog
+    assert "baidu/ernie-5.5-flash-preview:free" not in catalog
+    assert "meta/muse-ember-1.1:free" not in catalog
 
 
 def test_is_configured_checks_provider_key(monkeypatch: pytest.MonkeyPatch) -> None:

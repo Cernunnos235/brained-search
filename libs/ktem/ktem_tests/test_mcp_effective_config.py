@@ -46,6 +46,8 @@ SECTION_KEYS = {
         "deployment",
         "providers",
         "quota_mode",
+        "authority_mode",
+        "authority_country",
         "notes",
     },
     "profiles": {"profiles_file", "profiles", "overrides_applied"},

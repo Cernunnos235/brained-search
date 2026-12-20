@@ -892,14 +892,15 @@ class ParseOffloadTests(unittest.IsolatedAsyncioTestCase):
         urls = [f"https://ex{i}.example/p" for i in range(4)]
 
         async def fake_fetch_page(url, **kwargs):
-            return f"<html><title>{url}</title><p>{'x' * 600}</p></html>"
+            html = f"<html><title>{url}</title><p>{'x' * 600}</p></html>"
+            return html.encode("utf-8"), "text/html; charset=utf-8", {}
 
         def slow_extract(html, url):
             time.sleep(0.3)  # extraction Trafilatura simulée
             return "x" * 600, None
 
         with mock.patch.object(
-            bs_scrape, "fetch_page", fake_fetch_page
+            bs_scrape, "fetch_document", fake_fetch_page
         ), mock.patch.object(bs_scrape, "extract_main_content", slow_extract):
             start = time.monotonic()
             passages, errors = await bs_scrape.scrape_urls(

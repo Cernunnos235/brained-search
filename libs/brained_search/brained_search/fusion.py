@@ -40,6 +40,29 @@ def ranking_key(identifier) -> str:
         return f"<{type(identifier).__name__}>"
 
 
+#: Index réel derrière chaque moteur ou fournisseur. Les moteurs ne sont pas
+#: indépendants : Startpage, Decodo, ReefAPI et SerpApi lisent l'index Google,
+#: DuckDuckGo interroge Bing. Deux d'entre eux qui rendent la même URL n'ont
+#: donc pas corroboré l'information. La table est **extensible** : tout nom
+#: absent est sa propre famille, il suffit d'ajouter une ligne pour rattacher
+#: un nouveau fournisseur à un index déjà connu.
+INDEX_FAMILIES: dict[str, str] = {
+    "startpage": "google",
+    "duckduckgo": "bing",
+    "decodo": "google",
+    "reefapi": "google",
+    "keenable": "google",
+    "serpapi": "google",
+}
+
+
+def index_family(name: Optional[str]) -> Optional[str]:
+    """Famille (index réel) d'un nom de moteur ou de fournisseur, None si vide."""
+    if not name:
+        return None
+    return INDEX_FAMILIES.get(name, name)
+
+
 def rrf(
     ranked_lists: Iterable[list],
     k: int = 60,
@@ -76,6 +99,62 @@ def rrf(
             items.setdefault(key, item)
     ranked = sorted(scores.items(), key=lambda kv: (-kv[1], ranking_key(kv[0])))
     return [(items[key], score) for key, score in ranked]
+
+
+def rrf_by_family(
+    ranked_lists: Iterable[list],
+    k: int = 60,
+    *,
+    id_of=lambda x: x,
+    weights: Optional[list[float]] = None,
+    family_of=lambda item: None,
+) -> tuple[list[tuple], dict]:
+    """RRF où un **index** ne vote qu'une fois par identifiant.
+
+    La contribution d'un item reste ``weight/(k+rank)``, comme dans :func:`rrf`,
+    mais elle est plafonnée par couple ``(id, famille)`` : pour chaque famille
+    on garde le **maximum** des contributions, et le score d'un identifiant est
+    la somme de ses familles. Deux moteurs qui lisent le même index ne
+    comptent donc qu'une fois — Startpage et Google ne valent pas Google et
+    Brave —, tandis qu'une URL réellement reprise par plusieurs index remonte.
+
+    ``family_of(item)`` rend le nom de famille (un moteur, un fournisseur ou
+    déjà un index : le nom est ramené à son index par :data:`INDEX_FAMILIES`),
+    ou None quand il est inconnu — on retombe alors sur ``engine``, puis sur
+    ``"unknown"``. Quand chaque famille n'apparaît qu'une fois par identifiant,
+    le classement est identique à celui de :func:`rrf`.
+
+    Retourne ``(classement [(item, score)], {id: familles triées})`` : le
+    second membre porte la corroboration réelle de chaque identifiant.
+    """
+    best: dict = {}
+    items: dict = {}
+    families: dict = {}
+    for i, lst in enumerate(ranked_lists):
+        weight = 1.0
+        if weights is not None and i < len(weights) and weights[i] is not None:
+            weight = float(weights[i])
+        if weight <= 0:
+            continue
+        for rank, item in enumerate(lst, start=1):
+            key = id_of(item)
+            family = index_family(
+                family_of(item) or getattr(item, "engine", None) or "unknown"
+            )
+            contribution = weight / (k + rank)
+            pair = (key, family)
+            if contribution > best.get(pair, 0.0):
+                best[pair] = contribution
+            families.setdefault(key, set()).add(family)
+            items.setdefault(key, item)
+    scores: dict = {}
+    for (key, _family), contribution in best.items():
+        scores[key] = scores.get(key, 0.0) + contribution
+    ranked = sorted(scores.items(), key=lambda kv: (-kv[1], ranking_key(kv[0])))
+    return (
+        [(items[key], score) for key, score in ranked],
+        {key: sorted(names) for key, names in families.items()},
+    )
 
 
 def dedupe_by_text(

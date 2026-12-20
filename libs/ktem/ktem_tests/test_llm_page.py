@@ -3,6 +3,10 @@
 Le panneau de droite affichait la docstring de la classe d'implémentation
 (« OpenAI chat model ») et le tableau de ses paramètres, identiques pour tous
 les fournisseurs OpenAI-compatibles : il a été retiré.
+
+L'onglet « Add » est retiré lui aussi (les modèles s'ajoutent par le catalogue
+des fournisseurs, Settings → Provider settings) : la vue ne liste que les
+entrées du pool ktem, jamais le catalogue.
 """
 
 import gradio as gr
@@ -11,29 +15,12 @@ from ktem.llms import ui as llm_ui
 from ktem.utils.file import YAMLNoDateSafeLoader
 
 
-class FakeVendor:
-    __doc__ = "OpenAI chat model"
-
-    @classmethod
-    def describe(cls):
-        return {
-            "params": {
-                "api_key": {"required": True, "type": "str", "help": "clé"},
-                "model": {"required": True, "type": "str", "help": "modèle"},
-                "timeout": {"required": False, "type": "int", "help": "délai"},
-            }
-        }
-
-
 class FakeManager:
     def __init__(self, info=None):
         self._info = info or {}
 
     def info(self):
         return self._info
-
-    def vendors(self):
-        return {"OpenAI (API compatible)": FakeVendor}
 
 
 def _build_page():
@@ -49,16 +36,77 @@ def test_llm_page_has_no_spec_description_panel():
     assert not hasattr(page, "edit_spec_desc")
 
 
-def test_vendor_selection_only_fills_the_spec_skeleton(monkeypatch):
-    monkeypatch.setattr(llm_ui, "llms", FakeManager())
+def test_the_add_tab_and_its_handlers_are_gone():
+    """L'ajout manuel n'existe plus : plus de composant, plus de handler."""
     page = _build_page()
 
-    spec = page.on_llm_vendor_change("OpenAI (API compatible)")
+    for attribute in ("name", "llm_choices", "spec", "default", "btn_new"):
+        assert not hasattr(page, attribute), attribute
+    for handler in ("create_llm", "on_llm_vendor_change"):
+        assert not hasattr(page, handler), handler
 
-    assert isinstance(spec, str)
-    assert yaml.load(spec, Loader=YAMLNoDateSafeLoader) == {
-        "api_key": None,
-        "model": None,
+
+def test_the_view_lists_only_the_pool_entries(monkeypatch):
+    """La vue = le pool ktem, jamais le catalogue des fournisseurs."""
+    pool = {
+        "nvidia/nemotron-3.5-super-vl:free": {
+            "name": "nvidia/nemotron-3.5-super-vl:free",
+            "spec": {
+                "__type__": "kotaemon.llms.ChatOpenAI",
+                "base_url": "https://openrouter.ai/api/v1",
+                "model": "nvidia/nemotron-3.5-super-vl:free",
+            },
+            "default": True,
+            "defaults": {"chat": True},
+            "provider_settings": True,
+        }
+    }
+    monkeypatch.setattr(llm_ui, "llms", FakeManager(pool))
+    page = _build_page()
+
+    table = page.list_llms()
+
+    # une ligne par entrée du pool, rien d'autre (aucune ligne de catalogue)
+    assert list(table["name"]) == ["nvidia/nemotron-3.5-super-vl:free"]
+    assert list(table["provider"]) == ["openrouter"]
+    assert list(table["origin"]) == ["Added"]
+
+
+def test_the_view_hides_seeded_models_until_asked(monkeypatch):
+    """Par défaut : les modèles ajoutés ; la case révèle les entrées semées."""
+    def entry(name, added):
+        return {
+            "name": name,
+            "spec": {
+                "__type__": "kotaemon.llms.ChatOpenAI",
+                "base_url": "https://openrouter.ai/api/v1",
+                "model": name,
+            },
+            "default": True,
+            "defaults": {"chat": True},
+            "provider_settings": added,
+        }
+
+    pool = {
+        "prime-intellect/intellect-4:free": entry(
+            "prime-intellect/intellect-4:free", True
+        ),
+        "gemini-3.5-flash-lite": entry("gemini-3.5-flash-lite", False),
+    }
+    monkeypatch.setattr(llm_ui, "llms", FakeManager(pool))
+    page = _build_page()
+
+    hidden = page.list_llms()
+    shown = page.list_llms(show_seeded=True)
+
+    assert list(hidden["name"]) == ["prime-intellect/intellect-4:free"]
+    assert sorted(shown["name"]) == [
+        "gemini-3.5-flash-lite",
+        "prime-intellect/intellect-4:free",
+    ]
+    assert dict(zip(shown["name"], shown["origin"])) == {
+        "prime-intellect/intellect-4:free": "Added",
+        "gemini-3.5-flash-lite": "Seeded",
     }
 
 

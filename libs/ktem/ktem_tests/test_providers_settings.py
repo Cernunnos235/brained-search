@@ -67,6 +67,27 @@ def test_a_provider_card_builds() -> None:
         _provider_card("openai", entry)
 
 
+def test_the_models_table_is_fixed_column_and_targetable() -> None:
+    """Trois colonnes imposées, donc aucun bouton « New column » ; un ``elem_id``
+    par fournisseur, cible du renommage « New row » → « Add model » (main.js).
+    """
+    entry = load_providers()["openai"]
+    with gr.Blocks(analytics_enabled=False) as demo:
+        _provider_card("openai", entry)
+    dataframe = next(
+        block for block in demo.blocks.values() if type(block).__name__ == "Dataframe"
+    )
+    config = dataframe.get_config()
+
+    assert config["elem_id"] == "provider-models-openai"
+    assert config["label"] == "Models (editable)"
+    # Gradio 4.39 ne rend le bouton « New column » que pour un col_count
+    # dynamique : « fixed » le supprime à la source (pas de CSS à maintenir)
+    assert config["col_count"] == (len(MODEL_HEADERS), "fixed")
+    # le bouton d'ajout de ligne, lui, reste (renommé côté navigateur)
+    assert config["row_count"][1] == "dynamic"
+
+
 def test_badges_never_show_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-not-displayable")
     entry = load_providers()["openrouter"]
@@ -112,6 +133,25 @@ def test_saving_models_persists_context_and_vision(no_keys: Path) -> None:
     assert [model["id"] for model in merged] == ["gpt-luna", "gpt-luna-mini"]
     assert merged[0]["context_window"] == 200000
     assert "sk-" not in no_keys.read_text(encoding="utf-8")
+
+
+def test_saving_models_syncs_the_pool(no_keys: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Un enregistrement alimente le pool ktem sans redémarrage."""
+    calls: list[bool] = []
+
+    def fake_sync(*args, **kwargs):
+        calls.append(True)
+        return {"added": ["acme/one:free"], "removed": [], "kept": 0, "skipped": []}
+
+    monkeypatch.setattr(
+        "ktem.pages.providers_settings.sync_provider_models", fake_sync
+    )
+
+    message = _save_models("openai", [["gpt-luna", 200000, None]])
+
+    assert calls == [True]
+    assert message.startswith("✅")
+    assert "1 added to the model pool" in message
 
 
 def test_saving_models_refuses_an_unreadable_cell(no_keys: Path) -> None:

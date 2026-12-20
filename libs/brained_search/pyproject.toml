@@ -21,10 +21,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-web = ["trafilatura>=1.6"]
+web = ["trafilatura>=1.6", "pypdf>=4.2.0,<5"]
 mcp = ["mcp>=1.0.0"]
 cache = ["redis>=5"]
-all = ["trafilatura>=1.6", "mcp>=1.0.0", "redis>=5"]
+all = ["trafilatura>=1.6", "pypdf>=4.2.0,<5", "mcp>=1.0.0", "redis>=5"]
 
 [tool.setuptools.packages.find]
 include = ["brained_search*"]
@@ -38,4 +38,5 @@ brained_search = [
     "builtin_plugins/*/config.toml",
     "builtin_plugins/*/plugin.py",
     "builtin_plugins/*/README.md",
+    "data/*.json",
 ]

@@ -288,6 +288,42 @@ function run() {
     chatInput.focus();
   };
 
+  // Settings → Provider settings : libellé du bouton d'ajout du tableau des
+  // modèles.
+  //
+  // Gradio 4.39 écrit ce libellé dans son front-end (i18n « dataframe.new_row »
+  // = « New row ») : aucun argument Python ne le change. Le tableau porte un
+  // `elem_id` (« provider-models-<fournisseur> ») et ses cartes sont montées par
+  // `gr.render`, donc après le chargement : un MutationObserver, posé une seule
+  // fois, renomme le bouton à chaque rendu. Le bouton « New column » n'est pas
+  // rendu du tout (col_count fixe côté Python).
+  if (!globalThis.brainedProviderModelsMounted) {
+    globalThis.brainedProviderModelsMounted = true;
+    const relabelModelsGrid = () => {
+      document
+        .querySelectorAll('[id^="provider-models-"]')
+        .forEach((grid) => {
+          grid.querySelectorAll(".controls-wrap button").forEach((button) => {
+            if (button.textContent.trim() !== "New row") return;
+            // on ne remplace que le texte : l'icône (un <svg>) reste en place
+            button.childNodes.forEach((node) => {
+              if (node.nodeType === Node.TEXT_NODE && node.textContent.trim()) {
+                node.textContent = "Add model";
+              }
+            });
+          });
+        });
+    };
+    const settingsTab = document.getElementById("settings-tab");
+    if (settingsTab) {
+      relabelModelsGrid();
+      new MutationObserver(relabelModelsGrid).observe(settingsTab, {
+        childList: true,
+        subtree: true,
+      });
+    }
+  }
+
   // Thème clair / sombre mémorisé dans le navigateur.
   //
   // Le bouton existe déjà (`elem_id="toggle-dark-button"`, page Chat) et son

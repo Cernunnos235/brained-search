@@ -34,7 +34,7 @@ PAGE_HTML = (
 
 
 def _fake_fetch(responses: dict) -> tuple:
-    """fetch_page simulé : enregistre les URL lues, lève les exceptions fournies."""
+    """fetch_document simulé : URL lues, exception ou corps encodé."""
     calls: list[str] = []
 
     async def fetch(url: str, **kwargs):
@@ -42,7 +42,7 @@ def _fake_fetch(responses: dict) -> tuple:
         outcome = responses[url]
         if isinstance(outcome, Exception):
             raise outcome
-        return outcome
+        return outcome.encode("utf-8"), "text/plain; charset=utf-8", {}
 
     return fetch, calls
 
@@ -72,7 +72,7 @@ class GithubRawReadTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_blob_url_is_read_raw_and_keeps_the_github_url(self):
         fetch, calls = _fake_fetch({RAW: FILE_TEXT, BLOB: PAGE_HTML})
-        with mock.patch.object(scrape, "fetch_page", fetch):
+        with mock.patch.object(scrape, "fetch_document", fetch):
             title, text, date = await scrape.extract_page_content(
                 BLOB,
                 use_jina_fallback=False,
@@ -86,12 +86,12 @@ class GithubRawReadTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_page_cache_is_keyed_by_the_github_url(self):
         fetch, calls = _fake_fetch({RAW: FILE_TEXT, BLOB: PAGE_HTML})
         cache = self._cache("github_cache")
-        with mock.patch.object(scrape, "fetch_page", fetch):
+        with mock.patch.object(scrape, "fetch_document", fetch):
             await scrape.extract_page_content(
                 BLOB, use_jina_fallback=False, page_cache=cache
             )
             second, _calls = _fake_fetch({})  # aucune lecture ne doit repartir
-            with mock.patch.object(scrape, "fetch_page", second):
+            with mock.patch.object(scrape, "fetch_document", second):
                 title, text, _date = await scrape.extract_page_content(
                     BLOB, use_jina_fallback=False, page_cache=cache
                 )
@@ -100,7 +100,7 @@ class GithubRawReadTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_line_fragment_is_stripped(self):
         fetch, calls = _fake_fetch({RAW: FILE_TEXT, BLOB + "#L10": PAGE_HTML})
-        with mock.patch.object(scrape, "fetch_page", fetch):
+        with mock.patch.object(scrape, "fetch_document", fetch):
             await scrape.extract_page_content(
                 BLOB + "#L10",
                 use_jina_fallback=False,
@@ -112,7 +112,7 @@ class GithubRawReadTests(unittest.IsolatedAsyncioTestCase):
         fetch, calls = _fake_fetch(
             {RAW: scrape.HTTPStatusError(RAW, 404), BLOB: PAGE_HTML}
         )
-        with mock.patch.object(scrape, "fetch_page", fetch):
+        with mock.patch.object(scrape, "fetch_document", fetch):
             _title, text, _date = await scrape.extract_page_content(
                 BLOB,
                 use_jina_fallback=False,
@@ -123,7 +123,7 @@ class GithubRawReadTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_an_empty_raw_body_falls_back_to_the_page(self):
         fetch, calls = _fake_fetch({RAW: "  \n ", BLOB: PAGE_HTML})
-        with mock.patch.object(scrape, "fetch_page", fetch):
+        with mock.patch.object(scrape, "fetch_document", fetch):
             _title, text, _date = await scrape.extract_page_content(
                 BLOB,
                 use_jina_fallback=False,
@@ -136,7 +136,7 @@ class GithubRawReadTests(unittest.IsolatedAsyncioTestCase):
         fetch, calls = _fake_fetch(
             {RAW: scrape.RefusedURLError("robots.txt interdit"), BLOB: PAGE_HTML}
         )
-        with mock.patch.object(scrape, "fetch_page", fetch):
+        with mock.patch.object(scrape, "fetch_document", fetch):
             _title, text, _date = await scrape.extract_page_content(
                 BLOB,
                 use_jina_fallback=False,
@@ -148,7 +148,7 @@ class GithubRawReadTests(unittest.IsolatedAsyncioTestCase):
     async def test_non_github_urls_are_untouched(self):
         url = "https://example.com/page"
         fetch, calls = _fake_fetch({url: PAGE_HTML})
-        with mock.patch.object(scrape, "fetch_page", fetch):
+        with mock.patch.object(scrape, "fetch_document", fetch):
             await scrape.extract_page_content(
                 url,
                 use_jina_fallback=False,
@@ -165,7 +165,7 @@ class GithubRawReadTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(url=url):
                 fetch, calls = _fake_fetch({url: PAGE_HTML})
-                with mock.patch.object(scrape, "fetch_page", fetch):
+                with mock.patch.object(scrape, "fetch_document", fetch):
                     await scrape.extract_page_content(
                         url,
                         use_jina_fallback=False,
@@ -175,7 +175,7 @@ class GithubRawReadTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_passages_keep_the_github_url(self):
         fetch, _calls = _fake_fetch({RAW: FILE_TEXT, BLOB: PAGE_HTML})
-        with mock.patch.object(scrape, "fetch_page", fetch):
+        with mock.patch.object(scrape, "fetch_document", fetch):
             passages, errors = await scrape.scrape_urls(
                 [BLOB], use_jina_fallback=False, use_cache=False
             )

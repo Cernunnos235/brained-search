@@ -30,6 +30,10 @@ class BaseLLMTable(Base):
     default = Column(Boolean, default=False)
     default_deep_research = Column(Boolean, default=False)
     default_optimization = Column(Boolean, default=False)
+    # origine : True pour une entrée ajoutée par le pont « Settings → Provider
+    # settings » (ktem.llms.provider_bridge), False pour une entrée semée par
+    # flowsettings. Sert à la vue de Resources (filtre « Added » / « Seeded »).
+    provider_settings = Column(Boolean, default=False)
 
 
 _base_llm: Type[BaseLLMTable] = (
@@ -47,7 +51,10 @@ if not getattr(flowsettings, "KH_ENABLE_ALEMBIC", False):
     LLMTable.metadata.create_all(engine)
 
 # create_all ne modifie pas une table existante : une base créée avant les
-# rôles de défaut reçoit ici les deux colonnes manquantes (idempotent).
+# rôles de défaut reçoit ici les colonnes manquantes (idempotent), y compris
+# ``provider_settings`` (origine d'une entrée ajoutée par le pont fournisseurs).
 ensure_boolean_columns(
-    LLMTable, engine, ("default_deep_research", "default_optimization")
+    LLMTable,
+    engine,
+    ("default_deep_research", "default_optimization", "provider_settings"),
 )

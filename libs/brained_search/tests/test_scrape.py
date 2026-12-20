@@ -76,6 +76,8 @@ class _Handler(BaseHTTPRequestHandler):
             status, body, ctype = 500, b"err", "text/html"
         elif path == "/json":
             status, body, ctype = 200, b"{}", "application/json"
+        elif path == "/zip":
+            status, body, ctype = 200, b"PK\x03\x04archive", "application/zip"
         elif path == "/big":
             status, body, ctype = 200, BIG_BODY, "text/html; charset=utf-8"
         elif path == "/latin1":
@@ -184,7 +186,7 @@ class ScrapeTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_non_html_content_type_rejected(self):
         with self.assertRaises(ValueError) as ctx:
-            await scrape.fetch_page(f"{self.base}/json", respect_robots=False)
+            await scrape.fetch_page(f"{self.base}/zip", respect_robots=False)
         self.assertIn("type de contenu", str(ctx.exception))
 
     # --- plafond d'octets ----------------------------------------------------

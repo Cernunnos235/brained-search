@@ -415,10 +415,16 @@ details > summary,
   border: none !important;
 }
 
-/* les vues denses ne doivent pas s'étaler */
-#help-tab,
-#settings-tab {
+/* les vues denses ne doivent pas s'étaler. Help reste une colonne de lecture ;
+   Settings porte des cartes et un tableau de modèles éditable (Provider
+   settings) : 56 vw l'écrasait, d'où la même largeur que Resources. */
+#help-tab {
   max-width: max(56vw, 900px) !important;
+  margin: 0 auto !important;
+}
+
+#settings-tab {
+  max-width: max(84vw, 1200px) !important;
   margin: 0 auto !important;
 }
 

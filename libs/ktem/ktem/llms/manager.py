@@ -1,3 +1,4 @@
+import logging
 from typing import Optional, Type, overload
 
 from ktem.utils.pool_prune import (
@@ -14,6 +15,9 @@ from theflow.utils.modules import deserialize, import_dotted_string
 from kotaemon.llms import ChatLLM
 
 from .db import LLMTable, engine
+from .provider_bridge import sync_provider_models
+
+logger = logging.getLogger(__name__)
 
 # Rôles qui ont leur propre modèle par défaut (Resources → LLMs → View : une
 # case « Set as default » par rôle). « chat » est aussi le défaut de tout
@@ -96,6 +100,15 @@ class LLMManager:
         # dans les possibilités (gemini, gpt… sans clé configurée)
         prune_pool_entries(LLMTable, engine)
 
+        # ajoute les modèles du catalogue des fournisseurs configurés
+        # (Settings → Provider settings) : ils manquent au pool, donc aux menus
+        # de Resources et de l'onglet Search. Marque ses entrées et retire les
+        # siennes quand un modèle disparaît du catalogue.
+        try:
+            sync_provider_models()
+        except Exception as exc:  # noqa: BLE001 - le pool doit rester utilisable
+            logger.warning("pont fournisseurs → pool inapplicable : %s", exc)
+
         self.load()
         self.load_vendors()
 
@@ -118,6 +131,9 @@ class LLMManager:
                     "spec": item.spec,
                     "default": item.default,
                     "defaults": defaults,
+                    "provider_settings": bool(
+                        getattr(item, "provider_settings", False)
+                    ),
                 }
                 for role, is_default in defaults.items():
                     if is_default:

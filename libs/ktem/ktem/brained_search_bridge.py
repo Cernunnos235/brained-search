@@ -192,33 +192,44 @@ def _cascade(
 def _provider_client(provider: str, model: str):
     """Client OpenAI-compatible pour un repli (fournisseur, modèle), ou None.
 
-    ``openrouter``, ``llmgateway``, ``ollama`` et ``openai`` sont tous
-    OpenAI-compatibles : seuls l'URL de base et la clé changent. Ollama passe
-    par Ollama Cloud dès qu'une clé est fournie, sinon par l'Ollama local.
+    Le fournisseur est résolu par le **catalogue** (``brained_search.
+    llm_providers`` : catalogue du code, ``providers.json``, puis variables
+    d'environnement — lues avec ``os.environ`` **et** ``.env`` via
+    ``ktem.utils.provider_env``). Tout fournisseur du catalogue dont l'API est
+    OpenAI-compatible convient : seuls l'URL de base et la clé changent.
+
+    Deux cas n'ont pas d'équivalent au catalogue : Ollama **local** sans clé
+    (``KH_OLLAMA_URL``, clé factice ``ollama``) et un fournisseur inconnu
+    (avertissement, ``None``). Une API non OpenAI-compatible — Anthropic par
+    exemple — est refusée : un client ``ChatOpenAI`` n'y parlerait pas le bon
+    protocole.
     """
     provider = (provider or "").strip().lower()
     model = (model or "").strip()
     if not model:
         return None
-    if provider == "openrouter":
-        base_url = os.getenv("OPENROUTER_API_BASE", "https://openrouter.ai/api/v1")
-        api_key = os.getenv("OPENROUTER_API_KEY", "")
-    elif provider == "llmgateway":
-        base_url = os.getenv("LLMGATEWAY_API_BASE", "https://api.llmgateway.io/v1")
-        api_key = os.getenv("LLMGATEWAY_API_KEY", "")
-    elif provider == "ollama":
-        api_key = os.getenv("OLLAMA_API_KEY", "")
-        if api_key:
-            base_url = os.getenv("OLLAMA_API_BASE", "https://ollama.com/v1")
-        else:
-            base_url = os.getenv("KH_OLLAMA_URL", "http://localhost:11434/v1")
-            api_key = "ollama"
-    elif provider == "openai":
-        base_url = os.getenv("OPENAI_API_BASE", "") or "https://api.openai.com/v1"
-        api_key = os.getenv("OPENAI_API_KEY", "")
-    else:
+    from ktem.utils.provider_env import provider_catalog, provider_environment
+
+    env = provider_environment()
+    entry = provider_catalog(env).get(provider)
+    if entry is None:
         logger.warning("fournisseur de repli inconnu : %s", provider)
         return None
+    if str(entry.get("api") or "") != "openai":
+        logger.warning(
+            "repli %s/%s ignoré : API « %s » non OpenAI-compatible",
+            provider,
+            model,
+            entry.get("api"),
+        )
+        return None
+    base_url = str(entry.get("base_url") or "").strip()
+    key_var = str(entry.get("api_key_env") or "")
+    api_key = str(env.get(key_var) or "") if key_var else ""
+    if provider == "ollama" and not api_key:
+        # Ollama local : pas de clé, une URL locale (surchargeable)
+        base_url = str(env.get("KH_OLLAMA_URL") or "http://localhost:11434/v1")
+        api_key = "ollama"
     if not api_key:
         logger.warning("repli %s/%s ignoré : clé API absente", provider, model)
         return None

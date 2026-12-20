@@ -1,7 +1,8 @@
 """Tests des menus sum_LLM/sel_LLM de l'onglet Recherche unifiée.
 
-- sum_LLM propose un modèle par fournisseur (``flowsettings.KH_LLM1_CHOICES``)
-  avec le modèle OpenRouter par défaut présélectionné ;
+- sum_LLM propose tout le pool ktem, avec l'étiquette de fournisseur de
+  ``flowsettings.KH_LLM1_CHOICES`` quand elle existe et le modèle OpenRouter
+  par défaut présélectionné ;
 - sel_LLM propose le pool ktem avec ``liquid/lfm-3-1.7b:free`` présélectionné ;
 - aucun des deux n'a de pseudo-choix « défaut » : le modèle par défaut est
   affiché sous son nom ;
@@ -43,7 +44,7 @@ def _curated(*items, default=""):
     return SimpleNamespace(KH_LLM1_CHOICES=list(items), KH_LLM1_DEFAULT=default)
 
 
-def test_llm1_choices_keeps_only_available_curated_models(monkeypatch):
+def test_llm1_choices_are_the_pool_with_the_curated_labels(monkeypatch):
     monkeypatch.setattr(
         page,
         "flowsettings",
@@ -57,21 +58,79 @@ def test_llm1_choices_keeps_only_available_curated_models(monkeypatch):
     monkeypatch.setattr(
         page,
         "llms",
-        FakeLLMs([PARTICLE, "glm-5.3-flash", "deepseek-v4.1-flash"], default=OPENROUTER),
+        FakeLLMs(
+            [PARTICLE, "glm-5.3-flash", "deepseek-v4.1-flash"], default=OPENROUTER
+        ),
     )
 
     choices = page._llm1_choices()
 
-    # seuls les modèles curatés présents dans le pool, avec leur fournisseur
+    # tout le pool, trié par nom : étiquette curatée quand elle existe, sinon le
+    # nom du modèle — un modèle absent de KH_LLM1_CHOICES reste proposé
     assert choices == [
-        ("particle-ai/particle-1:free (OpenRouter)", PARTICLE),
+        ("deepseek-v4.1-flash", "deepseek-v4.1-flash"),
         ("glm-5.3-flash (LLM Gateway)", "glm-5.3-flash"),
+        ("particle-ai/particle-1:free (OpenRouter)", PARTICLE),
     ]
     # aucun choix « par défaut » : la valeur initiale est le nom du modèle
     assert page._llm1_value(choices) == PARTICLE
 
 
-def test_llm1_falls_back_to_pool_without_default_entry(monkeypatch):
+def test_a_bridged_model_appears_in_both_search_menus(monkeypatch):
+    """Un modèle ajouté par le pont des fournisseurs est dans sum_LLM et sel_LLM.
+
+    Le pont (``ktem.llms.provider_bridge``) marque ses entrées
+    ``provider_settings`` et les ajoute au pool : les deux menus listent le pool
+    entier, sans filtre d'origine.
+    """
+
+    class BridgedPool:
+        def info(self):
+            return {
+                "nvidia/nemotron-3.5-super-vl:free": {
+                    "name": "nvidia/nemotron-3.5-super-vl:free",
+                    "provider_settings": False,
+                },
+                "prime-intellect/intellect-4:free": {
+                    "name": "prime-intellect/intellect-4:free",
+                    "provider_settings": True,
+                },
+            }
+
+    monkeypatch.setattr(page, "flowsettings", _curated())
+    monkeypatch.setattr(page, "llms", BridgedPool())
+
+    labelled = ("prime-intellect/intellect-4:free", "prime-intellect/intellect-4:free")
+    assert labelled in page._llm1_choices()
+    assert labelled in page._llm2_choices()
+
+
+def test_llm1_choices_show_a_model_added_in_provider_settings(monkeypatch):
+    """Un modèle ajouté dans les réglages des fournisseurs entre dans le menu."""
+    monkeypatch.setattr(
+        page,
+        "flowsettings",
+        _curated(
+            ("particle-ai/particle-1:free (OpenRouter)", PARTICLE), default=PARTICLE
+        ),
+    )
+    monkeypatch.setattr(
+        page,
+        "llms",
+        FakeLLMs(["mistral-large-latest", PARTICLE], default=PARTICLE),
+    )
+
+    choices = page._llm1_choices()
+
+    # il n'est pas dans la liste curatée : il apparaît sous son nom, trié avant
+    assert choices == [
+        ("mistral-large-latest", "mistral-large-latest"),
+        ("particle-ai/particle-1:free (OpenRouter)", PARTICLE),
+    ]
+    assert page._llm1_value(choices) == PARTICLE
+
+
+def test_llm1_choices_are_the_pool_without_pseudo_default(monkeypatch):
     monkeypatch.setattr(page, "flowsettings", _curated())
     monkeypatch.setattr(
         page, "llms", FakeLLMs(["zz-autre-modele"], default="zz-autre-modele")
@@ -79,7 +138,7 @@ def test_llm1_falls_back_to_pool_without_default_entry(monkeypatch):
 
     choices = page._llm1_choices()
 
-    # repli : pool complet, toujours sans pseudo-choix « défaut »
+    # pool complet, toujours sans pseudo-choix « défaut »
     assert choices == [("zz-autre-modele", "zz-autre-modele")]
     assert page._llm1_value(choices) == "zz-autre-modele"
 
@@ -295,11 +354,38 @@ def test_provider_client_ollama_falls_back_to_local_without_key(monkeypatch):
 
 
 def test_provider_client_rejects_unknown_provider_and_missing_key(monkeypatch):
+    """Un fournisseur hors catalogue et une clé absente rendent ``None``."""
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
-    assert bridge._provider_client("mistral", "modele") is None
+    assert bridge._provider_client("acme", "modele") is None
     assert bridge._provider_client("openai", "gpt-x") is None
     assert bridge._provider_client("openrouter", "") is None
+
+
+def test_provider_client_resolves_any_catalog_provider(monkeypatch):
+    """Tout fournisseur OpenAI-compatible du catalogue est accepté, clé lue."""
+    built: dict = {}
+
+    class FakeChat:
+        def __init__(self, *, base_url, model, api_key, timeout):
+            built.update(base_url=base_url, api_key=api_key, model=model)
+
+    monkeypatch.setattr(kotaemon.llms, "ChatOpenAI", FakeChat)
+    monkeypatch.setenv("MISTRAL_API_KEY", "sk-fake-mistral")
+
+    assert bridge._provider_client("mistral", "mistral-small-latest") is not None
+    assert built == {
+        "base_url": "https://api.mistral.ai/v1",
+        "api_key": "sk-fake-mistral",
+        "model": "mistral-small-latest",
+    }
+
+
+def test_provider_client_refuses_a_non_openai_api(monkeypatch):
+    """Anthropic n'est pas OpenAI-compatible : le client ne doit pas le viser."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-fake")
+
+    assert bridge._provider_client("anthropic", "claude-sonnet-5.5") is None
 
 
 def test_llm_callable_cascades_primary_then_request_fallbacks(monkeypatch):
@@ -393,3 +479,56 @@ def test_llm_callable_resolves_a_bare_model_name_to_its_pool_entry(monkeypatch):
     assert call is not None
     assert asyncio.run(call("prompt")) == "ok"
     assert calls == ["réel"], "le modèle par défaut ne doit pas être utilisé"
+
+
+def _catalog(**entries):
+    """Catalogue factice : ``id=dict(api=…, label=…, configured=…, models=…)``."""
+    return {
+        provider_id: {
+            "api": entry.get("api", "openai"),
+            "label": entry.get("label", provider_id.title()),
+            "configured": entry.get("configured", True),
+            "base_url": entry.get("base_url", f"https://{provider_id}.example/v1"),
+            "api_key_env": entry.get("api_key_env", f"{provider_id.upper()}_API_KEY"),
+            "models": [{"id": model} for model in entry.get("models", [])],
+        }
+        for provider_id, entry in entries.items()
+    }
+
+
+def test_fallback_providers_are_the_openai_catalog_entries(monkeypatch):
+    """Les replis proposent tout le catalogue OpenAI-compatible, plus Ollama."""
+    monkeypatch.setattr(
+        page,
+        "provider_catalog",
+        lambda *args, **kw: _catalog(
+            openrouter=dict(label="OpenRouter", models=["a"]),
+            mistral=dict(label="Mistral", configured=False, models=["b"]),
+            anthropic=dict(label="Anthropic", api="anthropic", models=["c"]),
+        ),
+    )
+
+    choices = page._fallback_provider_choices()
+
+    # OpenRouter reste en tête (défaut de la chaîne), puis alphabétique ; une
+    # clé absente se lit dans le libellé et Anthropic est écarté (API non
+    # OpenAI-compatible)
+    assert choices == [
+        ("OpenRouter", "openrouter"),
+        ("Mistral — no key", "mistral"),
+    ]
+    assert page._provider_model_choices("openrouter") == ["a"]
+    assert page._provider_model_choices("mistral") == ["b"]
+    assert page._provider_model_choices("inconnu") == []
+
+
+def test_a_broken_catalog_leaves_the_fallback_menus_empty(monkeypatch):
+    """Un catalogue illisible rend des listes vides, pas une page en erreur."""
+
+    def explode(*args, **kw):
+        raise RuntimeError("catalogue cassé")
+
+    monkeypatch.setattr(page, "provider_catalog", explode)
+
+    assert page._fallback_provider_choices() == []
+    assert page._provider_model_choices("openrouter") == []

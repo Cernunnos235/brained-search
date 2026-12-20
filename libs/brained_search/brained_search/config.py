@@ -14,6 +14,12 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional, Union
 
 from . import trace_journal
+from .authority import (
+    AUTHORITY_COUNTRY_DEFAULT,
+    AUTHORITY_MODE_DEFAULT,
+    normalize_authority_country,
+    normalize_authority_mode,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +41,16 @@ def normalize_quota_mode(value) -> str:
 
 def _quota_mode() -> str:
     return normalize_quota_mode(_env_str("QUOTA_MODE", QUOTA_MODE_DEFAULT))
+
+
+def _authority_mode() -> str:
+    return normalize_authority_mode(_env_str("AUTHORITY_MODE", AUTHORITY_MODE_DEFAULT))
+
+
+def _authority_country() -> str:
+    return normalize_authority_country(
+        _env_str("AUTHORITY_COUNTRY", AUTHORITY_COUNTRY_DEFAULT)
+    )
 
 
 # préfixes acceptés, du plus récent au plus ancien
@@ -1014,6 +1030,16 @@ class BrainedSearchConfig:
     #   n'apporte pas (vue verticale, localisation, moteur gratuit muet ou
     #   faible). Au plus un appel à quota par recherche.
     quota_mode: str = field(default_factory=lambda: _quota_mode())
+    #: Registre d'autorité des sources (``authority.py``) : ``registry``
+    #: (défaut : les sources officielles reconnues par pays passent devant à
+    #: qualité comparable), ``weighted`` (quatre leviers de classement les
+    #: favorisent franchement, place réservée comprise) ou ``off`` (aucune
+    #: pondération).
+    authority_mode: str = field(default_factory=lambda: _authority_mode())
+    #: Pays du registre d'autorité ; ``auto`` le déduit de la langue de la
+    #: requête (``fr-CA`` → Canada), l'entrée internationale s'appliquant
+    #: toujours.
+    authority_country: str = field(default_factory=lambda: _authority_country())
     # --- Bright Data SERP API : le canal chinois (Baidu, §4.26) ---
     # Il ne sert que l'ensemble de mots-clés **en chinois** d'une catégorie de
     # ``BAIDU_CATEGORIES`` (voir ``serpapi_enabled`` : SerpApi est hors routage).

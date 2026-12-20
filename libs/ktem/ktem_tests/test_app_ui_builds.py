@@ -14,6 +14,7 @@ import gradio as gr
 import pytest
 from brained_search.config import PROFILES
 from ktem.main import App
+from theflow.settings import settings as flowsettings
 
 #: Instantané pris à l'import (avant tout test) : la construction de
 #: l'interface applique le ``profiles.json`` réel (s'il existe) par-dessus
@@ -70,6 +71,12 @@ def test_the_full_ui_builds():
     assert page.chk_set_default_tool is not None
     # « Recharger les défauts » : le formulaire repart des valeurs du code
     assert page.btn_settings_defaults is not None
+    # « Engines » et « SearXNG categories » partent vides — le service et le
+    # routage par langue décident — et « Reload defaults » les remet à vide
+    assert page.engines.value == ""
+    assert page.categories.value == []
+    assert page._form_default_values["engines"] == ""
+    assert page._form_default_values["categories"] == []
     # les plugins de pipeline ont leur accordéon : allowlist ordonnée, racine,
     # composants par plugin (aucun ici) et bouton Apply
     assert page.plugins_root is not None
@@ -126,6 +133,19 @@ def test_the_full_ui_builds():
     assert children.index("Button") < children.index("Accordion")
     # les réglages avancés sont regroupés : sept blocs, plus une quinzaine
     assert children.count("Accordion") == 7
+    # replis : le fournisseur vient du catalogue (plus de tuple figé), le
+    # modèle est un menu éditable alimenté par ce fournisseur ; les champs de
+    # domaines préférés/exclus ont disparu (l'outil MCP les garde)
+    assert not hasattr(app.brained_search_page, "include_domains")
+    assert not hasattr(app.brained_search_page, "exclude_domains")
+    providers = [
+        value for _, value in app.brained_search_page.llm1_fb1_provider.choices
+    ]
+    assert "openrouter" in providers
+    assert "anthropic" not in providers
+    fallback_model = app.brained_search_page.llm1_fb1_model
+    assert fallback_model.allow_custom_value
+    assert fallback_model.value == flowsettings.KH_LLM1_OPENROUTER_CHAIN[1]
     # chat : plus de case « Suggest chat », la langue vient de Settings et les
     # trois collections partagent un accordéon
     assert not hasattr(app.chat_page.chat_control, "cb_suggest_chat")

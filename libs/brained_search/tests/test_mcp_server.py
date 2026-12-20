@@ -1037,7 +1037,7 @@ class ScrapeUrlsToolTests(unittest.IsolatedAsyncioTestCase):
             return jina_text, "2026-01-02", "Titre Jina"
 
         with (
-            unittest.mock.patch("brained_search.scrape.fetch_page", broken_fetch),
+            unittest.mock.patch("brained_search.scrape.fetch_document", broken_fetch),
             unittest.mock.patch("brained_search.scrape.extract_via_jina", fake_jina),
         ):
             data = await self._call({"urls": [url]})
@@ -1062,7 +1062,7 @@ class ScrapeUrlsToolTests(unittest.IsolatedAsyncioTestCase):
             raise AssertionError("repli Jina appelé alors qu'il est désactivé")
 
         with (
-            unittest.mock.patch("brained_search.scrape.fetch_page", broken_fetch),
+            unittest.mock.patch("brained_search.scrape.fetch_document", broken_fetch),
             unittest.mock.patch("brained_search.scrape.extract_via_jina", never_jina),
         ):
             data = await self._call({"urls": [url]}, orchestrator=orchestrator)
