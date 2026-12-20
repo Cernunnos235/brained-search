@@ -81,7 +81,11 @@ from .fusion import (
     cap_per_source,
     dedupe_by_text,
     dedupe_near_duplicates,
+    freshness_factor,
+    most_restrictive_time_range,
+    parse_date,
     rrf,
+    split_by_time_range,
 )
 from .llm1 import (
     SECOND_PASS_SETS_FREQUENT,
@@ -130,7 +134,12 @@ from .plugin_runtime import PluginRuntime
 from .plugin_runtime import plugin_error_text as _plugin_error_text
 from .providers.anysearch import AnySearchProvider
 from .providers.arxiv import ArxivProvider
-from .providers.base import SearchHit, SearchProvider, normalize_url
+from .providers.base import (
+    SearchHit,
+    SearchProvider,
+    freshness_cache_ttl,
+    normalize_url,
+)
 from .providers.blocklist import DomainBlocklist
 from .providers.brightdata import BrightDataProvider
 from .providers.crossref import CrossrefProvider
@@ -992,6 +1001,44 @@ class UnifiedSearchOrchestrator:
         return self.plugin_runtime.scrape_urls(hits, names, web_urls, trace)
 
     # -------------------------------------------------- fusion des classements
+    @staticmethod
+    def _record_date_filter(
+        trace: Trace,
+        time_range: str,
+        kept: list[SearchHit],
+        dropped: list[SearchHit],
+        *,
+        group: Optional[str] = None,
+        active: bool = True,
+    ) -> None:
+        """Compte dans la trace les hits écartés par période et les sans-date gardés."""
+        if not active:
+            return
+        unknown = sum(
+            1 for hit in kept if parse_date(getattr(hit, "published", None)) is None
+        )
+        data = trace.date_filter
+        data["dropped"] = int(data.get("dropped", 0)) + len(dropped)
+        data["unknown_kept"] = int(data.get("unknown_kept", 0)) + unknown
+        if group is None:
+            return
+        by_group = data.setdefault("by_group", {})
+        entry = by_group.setdefault(
+            group, {"time_range": time_range, "dropped": 0, "unknown_kept": 0}
+        )
+        entry["time_range"] = time_range
+        entry["dropped"] += len(dropped)
+        entry["unknown_kept"] += unknown
+
+    @staticmethod
+    def _global_freshness(request: SearchRequest) -> Optional[str]:
+        """Période globale la plus restrictive des groupes ; sinon options."""
+        if request.web_queries:
+            return most_restrictive_time_range(
+                group.time_range for group in request.web_queries
+            )
+        return request.options.freshness
+
     @staticmethod
     def _ranked_lists(
         entries: list[tuple[list[SearchHit], float]],
@@ -2773,7 +2820,18 @@ class UnifiedSearchOrchestrator:
                         trace.providers.append(extra_state["relay"])
                     if serp_name not in trace.providers:
                         trace.providers.append(serp_name)
-            return hits
+            for hit in hits:
+                hit.time_range = group.time_range
+            kept, dropped = split_by_time_range(hits, group.time_range)
+            self._record_date_filter(
+                trace,
+                group.time_range,
+                kept,
+                dropped,
+                group=group.query,
+                active=bool(self._global_freshness(request)),
+            )
+            return kept
 
         async def _variants(queries: list[str]) -> list[str]:
             llm2 = self.resolve_llm2(
@@ -2898,6 +2956,20 @@ class UnifiedSearchOrchestrator:
                 settings,
                 opts,
             )
+            if rescue:
+                rescue_range = request.web_queries[0].time_range
+                for hit in rescue:
+                    hit.time_range = rescue_range
+                kept, dropped = split_by_time_range(rescue, rescue_range)
+                self._record_date_filter(
+                    trace,
+                    rescue_range,
+                    kept,
+                    dropped,
+                    group=request.web_queries[0].query,
+                    active=bool(self._global_freshness(request)),
+                )
+                rescue = kept
             if rescue:
                 ranked_lists.append(rescue)
                 weights.append(1.0)
@@ -3187,7 +3259,18 @@ class UnifiedSearchOrchestrator:
                     )
                     continue
                 hits.extend(result)
-            return hits
+            for hit in hits:
+                hit.time_range = opts.freshness or "any"
+            kept, dropped = split_by_time_range(hits, opts.freshness)
+            self._record_date_filter(
+                trace,
+                opts.freshness or "any",
+                kept,
+                dropped,
+                group=q,
+                active=bool(opts.freshness),
+            )
+            return kept
 
         # les requêtes demandées partent immédiatement : les variantes sel_LLM
         # sont générées en parallèle au lieu de les précéder
@@ -3237,6 +3320,17 @@ class UnifiedSearchOrchestrator:
                     )
                 )
             else:
+                for hit in extra:
+                    hit.time_range = opts.freshness or "any"
+                extra, dropped = split_by_time_range(extra, opts.freshness)
+                self._record_date_filter(
+                    trace,
+                    opts.freshness or "any",
+                    extra,
+                    dropped,
+                    group=queries[0],
+                    active=bool(opts.freshness),
+                )
                 base_results[0] = list(base_results[0]) + list(extra)
                 if serp_name not in trace.providers:
                     trace.providers.append(serp_name)
@@ -3290,6 +3384,19 @@ class UnifiedSearchOrchestrator:
                 settings,
                 opts,
             )
+            if rescue:
+                for hit in rescue:
+                    hit.time_range = opts.freshness or "any"
+                kept, dropped = split_by_time_range(rescue, opts.freshness)
+                self._record_date_filter(
+                    trace,
+                    opts.freshness or "any",
+                    kept,
+                    dropped,
+                    group=queries[0] if queries else request.brief,
+                    active=bool(opts.freshness),
+                )
+                rescue = kept
             if rescue:
                 ranked_lists.append(rescue)
                 weights.append(1.0)
@@ -3359,7 +3466,9 @@ class UnifiedSearchOrchestrator:
         )
         return [item["url"] for item in preselection.selected][:k]
 
-    def _memory_known_pages(self, urls: list[str]) -> dict[str, dict]:
+    def _memory_known_pages(
+        self, urls: list[str], *, freshness: Optional[str] = None
+    ) -> dict[str, dict]:
         """Pages déjà lues et **encore valides**, par URL, pour le court-circuit.
 
         Rend des dictionnaires au format de :func:`scrape_urls`
@@ -3372,7 +3481,7 @@ class UnifiedSearchOrchestrator:
         """
         if self.memory is None or not self.memory.enabled:
             return {}
-        hits = self.memory.passages_for_urls(urls)
+        hits = self.memory.passages_for_urls(urls, freshness=freshness)
         pages: dict[str, dict] = {}
         for url in urls:
             canon = normalize_url(url or "")
@@ -3444,6 +3553,15 @@ class UnifiedSearchOrchestrator:
                 if group.time_range != "any"
             }
             selection_freshness = ranges.pop() if len(ranges) == 1 else None
+        global_freshness = self._global_freshness(request)
+        page_cache_ttl_s = self.config.page_cache_ttl_s
+        freshness_ttl = freshness_cache_ttl(global_freshness)
+        if freshness_ttl is not None:
+            page_cache_ttl_s = (
+                min(int(page_cache_ttl_s), freshness_ttl)
+                if page_cache_ttl_s
+                else freshness_ttl
+            )
         # Repli Jina = envoi de l'URL d'une page à un tiers (r.jina.ai). Il ne
         # porte que sur des **pages Web** : `scrape_urls` n'est appelé que par
         # `_scrape_web_hits`, les passages des documents internes venant du
@@ -3462,7 +3580,7 @@ class UnifiedSearchOrchestrator:
             jina_base=self.config.jina_reader_base,
             jina_api_key=settings.jina_api_key,
             use_jina_fallback=use_jina,
-            page_cache_ttl_s=self.config.page_cache_ttl_s,
+            page_cache_ttl_s=page_cache_ttl_s,
             robots_cache_ttl_s=self.config.robots_cache_ttl_s,
             use_cache=settings.use_cache,
         )
@@ -3493,7 +3611,7 @@ class UnifiedSearchOrchestrator:
         # pas changer la sélection ni le rôle de la réserve (un remplacement),
         # il ne coûte au pire que des requêtes inutiles.
         speculative = self._speculative_urls(
-            all_hits, request, opts, settings, selection_freshness
+            all_hits, request, opts, settings, global_freshness
         )
         # Mémoire, pages déjà lues (étape 4) : une URL connue et encore
         # fraîche est servie par le souvenir, pas par le réseau — le critère
@@ -3501,7 +3619,9 @@ class UnifiedSearchOrchestrator:
         # critère de fusion (« réponse sourcée quand le web tombe ») restent
         # ainsi deux mécanismes distincts et diagnosticables.
         if self.memory is not None and self.memory.enabled:
-            memory_known = self._memory_known_pages(speculative)
+            memory_known = self._memory_known_pages(
+                speculative, freshness=global_freshness
+            )
             speculative = [u for u in speculative if u not in memory_known]
         # le pari ne reçoit qu'une **fraction** du quota de l'étape : il ne peut
         # donc pas laisser la vague principale avec le plancher
@@ -3553,6 +3673,9 @@ class UnifiedSearchOrchestrator:
                 use_llm2=settings.use_llm2,
                 llm2_timeout_s=select_timeout_s,
                 freshness=selection_freshness,
+                time_ranges=[g.time_range for g in request.web_queries]
+                if request.web_queries
+                else None,
                 max_per_domain=settings.max_urls_per_domain,
                 # taille du vivier envoyé à sel_LLM : 4 × k (little) ou
                 # 7 × k (medium), choisi dans l'onglet
@@ -3600,7 +3723,8 @@ class UnifiedSearchOrchestrator:
         if self.memory is not None and self.memory.enabled:
             memory_known.update(
                 self._memory_known_pages(
-                    [u for u in urls + reserve if u not in memory_known]
+                    [u for u in urls + reserve if u not in memory_known],
+                    freshness=global_freshness,
                 )
             )
 
@@ -3748,8 +3872,15 @@ class UnifiedSearchOrchestrator:
             )
             trace.pages_failed.append(e)
         passages: list[Passage] = []
+        hits_by_url = {normalize_url(hit.url): hit for hit in all_hits}
         for i, p in enumerate(raw_passages, start=1):
             info = selection_meta.get(p["url"]) or {}
+            hit = hits_by_url.get(normalize_url(p["url"]))
+            hit_range = (
+                getattr(hit, "time_range", None)
+                if hit is not None
+                else info.get("time_range")
+            )
             memory_meta: Optional[dict] = None
             if p.get("memory_hit_id"):
                 # page servie par la mémoire : le marqueur porte les trois
@@ -3780,6 +3911,7 @@ class UnifiedSearchOrchestrator:
                             "reason": info.get("reason", ""),
                             "used_fallback": selection.used_fallback,
                         },
+                        **({"time_range": hit_range} if hit_range else {}),
                         **({"memory": memory_meta} if memory_meta else {}),
                     },
                 )
@@ -3843,6 +3975,7 @@ class UnifiedSearchOrchestrator:
         settings: EffectiveSettings,
         rag_passages: list[Passage],
         web_passages: list[Passage],
+        freshness: Optional[str] = None,
     ) -> list[Passage]:
         # déduplication de contenu cross-source (RAG vs Web), exacte puis
         # approximative (pages copiées : syndication, miroirs)
@@ -3869,6 +4002,11 @@ class UnifiedSearchOrchestrator:
         for i, p in enumerate(allp, start=1):
             if not p.rerank_score:
                 p.rerank_score = 1.0 / (60 + i)
+        for p in allp:
+            period = (p.metadata or {}).get("time_range") or (
+                freshness if p.kind == "web" else None
+            )
+            p.rerank_score *= freshness_factor(p.date, period)
         # passages servis par la mémoire : poids délibérément inférieur à une
         # source fraîche (étape 4) — la mémoire comble les trous quand le
         # scraping s'écroule, elle ne domine jamais un web qui répond
@@ -4052,7 +4190,7 @@ class UnifiedSearchOrchestrator:
         return answer, claims, contradictions, missing, followup
 
     # ------------------------------------------------------------- public
-    async def _run_bounded(self, fn, timeout_s: float, *args):
+    async def _run_bounded(self, fn, timeout_s: float, *args, **kwargs):
         """Exécute ``fn`` dans un thread sans dépasser ``timeout_s``.
 
         ``asyncio.wait_for(asyncio.to_thread(...))`` attendrait la fin du thread
@@ -4060,7 +4198,9 @@ class UnifiedSearchOrchestrator:
         abandonne la tâche et le thread se termine en arrière-plan.
         """
         loop = asyncio.get_running_loop()
-        future = loop.run_in_executor(_SYNC_POOL, functools.partial(fn, *args))
+        future = loop.run_in_executor(
+            _SYNC_POOL, functools.partial(fn, *args, **kwargs)
+        )
         done, _pending = await asyncio.wait({future}, timeout=timeout_s)
         if not done:
             future.cancel()
@@ -4093,7 +4233,12 @@ class UnifiedSearchOrchestrator:
             : max(1, int(self.config.memory_recall_brief_chars))
         ]
         try:
-            hits = await self._run_bounded(self.memory.recall, budget_s, brief)
+            hits = await self._run_bounded(
+                self.memory.recall,
+                budget_s,
+                brief,
+                freshness=self._global_freshness(request),
+            )
         except Exception as e:
             logger.info("rappel mémoire en échec: %s", e)
             hits = []
@@ -4421,6 +4566,7 @@ class UnifiedSearchOrchestrator:
                 settings,
                 rag_p,
                 web_p + parallel_p + plugin_p + memory_p,
+                freshness=self._global_freshness(request),
             )
         except asyncio.TimeoutError:
             errors.append(
@@ -4731,6 +4877,7 @@ class UnifiedSearchOrchestrator:
                             settings,
                             passages,
                             web_p2,
+                            freshness=self._global_freshness(request),
                         )
                     except asyncio.TimeoutError:
                         pass

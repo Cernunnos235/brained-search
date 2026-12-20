@@ -39,6 +39,28 @@ _TIME_RANGE = {
     "year": "year",
 }
 
+# Moteurs SearXNG dont le code déclare ``time_range_support`` (ou dont
+# ``settings.yml`` active ``time_range_support: true`` pour l'instance brave
+# générale). Vérifié le 2026-12-20 sur searxng/searxng master
+# (commit d32e8c0b9d3457cb8fac222ab7696fe0dd1a7504), fichiers
+# ``searx/engines/*.py`` et ``searx/settings.yml``. Liste volontairement
+# « opt-in » : un moteur absent (y compris wikipedia, github, stackoverflow,
+# arxiv, bing, google news, qwant) est écarté dès qu'une période est demandée,
+# car SearXNG ignore silencieusement ``time_range`` pour les moteurs qui ne le
+# supportent pas (et peut même les sauter).
+_TIME_RANGE_ENGINES = frozenset(
+    {
+        "brave",
+        "duckduckgo",
+        "gmx",
+        "google",
+        "google scholar",
+        "hackernews",
+        "mojeek",
+        "startpage",
+    }
+)
+
 # TTL du cache selon la fraîcheur demandée : garder 24 h des résultats
 # « fraîcheur = jour » revient à servir des pages périmées.
 _FRESHNESS_TTL_S = {
@@ -523,6 +545,24 @@ class SearXNGProvider(SearchProvider):
                 raise RuntimeError(
                     "None of the engines configured for this category is loaded "
                     f"by SearXNG: {', '.join(requested_engines)}"
+                )
+        # Une période ne doit pas partir vers des moteurs qui l'ignorent :
+        # SearXNG ne filtre par date que pour les moteurs de la liste, et saute
+        # les autres. Si le filtre ne laisse rien, on garde la sélection
+        # d'origine (jamais de requête sans moteur), sans erreur même en mode
+        # ``strict_engines``.
+        if freshness and freshness in _TIME_RANGE and selected_engines:
+            kept_engines = [
+                name for name in selected_engines if name in _TIME_RANGE_ENGINES
+            ]
+            if kept_engines:
+                selected_engines = kept_engines
+            else:
+                logger.info(
+                    "SearXNG: aucun moteur de la sélection ne filtre par date "
+                    "(time_range=%s), sélection d'origine conservée: %s",
+                    freshness,
+                    ", ".join(selected_engines),
                 )
         params = {
             "format": "json",

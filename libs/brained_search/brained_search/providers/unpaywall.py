@@ -101,6 +101,7 @@ def retarget(hit: SearchHit, url: str) -> SearchHit:
         engine=hit.engine,
         published=hit.published,
         query=hit.query,
+        time_range=hit.time_range,
     )
     if getattr(hit, "partial", False):
         setattr(moved, "partial", True)

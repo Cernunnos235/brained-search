@@ -809,7 +809,7 @@ class LLM2Tests(unittest.TestCase):
         )
         self.assertEqual(
             set(selection.selected[0]),
-            {"url", "reason", "score", "page_type", "date"},
+            {"url", "reason", "score", "page_type", "date", "time_range"},
         )
         self.assertTrue(selection.selected[0]["reason"].startswith("repli règles"))
 
@@ -1442,7 +1442,8 @@ class SearXNGTests(unittest.TestCase):
             )
         )
         params = self.provider._fetch.await_args.args[2]
-        self.assertEqual(params["engines"], "bing,mojeek")
+        # avec une période, seuls les moteurs qui filtrent par date sont gardés
+        self.assertEqual(params["engines"], "mojeek")
         self.assertEqual(params["categories"], "news")
         self.assertEqual(params["safesearch"], "0")
         self.assertEqual(params["time_range"], "day")

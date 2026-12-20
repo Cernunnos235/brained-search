@@ -34,7 +34,16 @@ from .cache import TTLCache
 from .cascade import LLM_POOL, LLMCascade, is_async_callable
 from .categories import has_cjk
 from .config import DEFAULT_LLM_ATTEMPT_TIMEOUT_S, LLMCallable
-from .fusion import bm25_scores, freshness_bonus
+from .fusion import (
+    TIME_RANGE_ORDER,
+    bm25_scores,
+    date_from_url,
+    freshness_bonus,
+    freshness_factor,
+    normalize_time_range,
+    parse_date,
+    time_range_start,
+)
 from .providers.base import SearchHit, normalize_url
 from .providers.blocklist import DomainBlocklist
 
@@ -252,6 +261,7 @@ Pick the results most likely to contain a direct, reliable answer to the query.
 Prefer: primary or official sources, specialized and reputable sites, recent pages when the query is time-sensitive, pages in the query's language.
 Avoid: duplicates of the same content, SEO/listicle pages, videos, forums (unless the query asks for opinions), login or paywalled pages, results off-topic.
 Keep domain diversity: at most 2 results from the same domain.
+A candidate line may carry a publication date (YYYY-MM-DD) right after the domain. When a period is requested, prefer results inside it and ignore those clearly older.
 
 Output ONLY the numbers of the chosen results, best first, separated by commas.
 No words, no explanation, no JSON."""
@@ -262,11 +272,52 @@ No words, no explanation, no JSON."""
 #: les modèles savent faire, et le parseur les reconnaît même dans une phrase.
 LLM2_PROMPT = """Query: {brief}
 Today: {today}
-Choose exactly {k} results.
+{period_line}Choose exactly {k} results.
 
 {hits}
 
 Answer (numbers only):"""
+
+
+#: Libellés des périodes dans le prompt de présélection.
+_TIME_RANGE_LABELS = {
+    "day": "last 24 hours",
+    "week": "last 7 days",
+    "month": "last 31 days",
+    "year": "last year",
+}
+
+
+def period_requested_line(time_ranges) -> str:
+    """Ligne « Period requested: … » du prompt, ou chaîne vide sans période.
+
+    Plusieurs périodes sont listées de la plus courte à la plus longue, avec
+    « prefer the most recent » ; chaque libellé porte la date de début de la
+    fenêtre (tolérance comprise) quand elle est calculable.
+    """
+    periods = sorted(
+        {
+            period
+            for period in (
+                normalize_time_range(value) for value in (time_ranges or ())
+            )
+            if period is not None
+        },
+        key=TIME_RANGE_ORDER.index,
+    )
+    if not periods:
+        return ""
+    labels: list[str] = []
+    for period in periods:
+        label = _TIME_RANGE_LABELS[period]
+        start = time_range_start(period)
+        if start is not None:
+            label += f" (since {start.isoformat()})"
+        labels.append(label)
+    line = ", ".join(labels)
+    if len(labels) > 1:
+        line += "; prefer the most recent"
+    return f"Period requested: {line}\n"
 
 
 @dataclass
@@ -650,9 +701,11 @@ def rule_based_select(
 ) -> URLSelection:
     """Repli déterministe sans LLM.
 
-    Classement = BM25(titre + extrait) contre le brief, bonus de fraîcheur si
-    une date de publication est connue, puis diversité de domaine. La
-    docstring annonçait la fraîcheur sans l'utiliser : c'est corrigé ici.
+    Classement = BM25(titre + extrait) contre le brief et rang moteur, puis
+    diversité de domaine. Quand une période est demandée (celle du hit, sinon
+    ``freshness``), le score est multiplié par un facteur de fraîcheur
+    (1.0 dans la fenêtre, 0.6 date inconnue ou future, 0.2 avant la fenêtre) ;
+    sans période, l'ancien bonus additif de fraîcheur est conservé.
 
     La diversité se compte par :func:`quota_group` : par domaine, sauf sur les
     hôtes qui hébergent des documents distincts (GitHub, arXiv), où le quota
@@ -678,17 +731,24 @@ def rule_based_select(
     if len(scores) != len(allowed):  # pragma: no cover - défensif
         scores = [0.0] * len(allowed)
     best = max(scores) or 1.0
-    ranked: list[tuple[float, int, SearchHit]] = []
+    ranked: list[tuple[float, int, SearchHit, Optional[str]]] = []
     for rank, (hit, score) in enumerate(zip(allowed, scores)):
-        value = 0.5 * (score / best if best else 0.0)
-        value += 0.3 * freshness_bonus(hit.published, freshness)
-        value += 0.2 * (1.0 / (1 + rank))  # rang du moteur
-        ranked.append((value, rank, hit))
+        if hasattr(hit, "time_range") and getattr(hit, "time_range") is not None:
+            period = normalize_time_range(getattr(hit, "time_range"))
+        else:
+            period = normalize_time_range(freshness)
+        base = 0.5 * (score / best if best else 0.0)
+        base += 0.2 * (1.0 / (1 + rank))  # rang du moteur
+        if period is not None:
+            value = (base / 0.7) * freshness_factor(hit.published, period)
+        else:
+            value = base + 0.3 * freshness_bonus(hit.published, None)
+        ranked.append((value, rank, hit, period))
     ranked.sort(key=lambda item: item[0], reverse=True)
 
     selected: list[dict] = []
     domain_count: dict[str, int] = {}
-    for value, rank, hit in ranked:
+    for value, rank, hit, period in ranked:
         if len(selected) >= k:
             rejected.append({"url": hit.url, "reason": "quota d'URL atteint"})
             continue
@@ -708,6 +768,7 @@ def rule_based_select(
                 "score": normalize_score(round(value * 10, 1)),
                 "page_type": guess_page_type(hit.url),
                 "date": normalize_date(hit.published),
+                "time_range": period or "any",
             }
         )
     return URLSelection(selected=selected, rejected=rejected, used_fallback=True)
@@ -761,15 +822,20 @@ def parse_selection_numbers(raw: str, candidates: int) -> list[int]:
     return kept
 
 
-def candidate_line(url: str, title: str, snippet: str) -> str:
+def candidate_line(
+    url: str, title: str, snippet: str, date: Optional[str] = None
+) -> str:
     """Une ligne de candidat : ``conseilutil.fr/machin/truc | Titre | extrait``.
 
     Le **domaine vient en tête**, sans schéma ni ``www.`` (le modèle n'en a pas
     besoin, et le recopie mal quand on le lui donne) ; espaces réduits, titre
     coupé à :data:`SELECT_LINE_TITLE_CHARS`, extrait à
-    :data:`SELECT_LINE_SNIPPET_CHARS`.
+    :data:`SELECT_LINE_SNIPPET_CHARS`. Quand ``date`` est donnée, elle suit le
+    domaine : ``domaine | AAAA-MM-JJ | Titre | extrait``.
     """
     parts = [_url_keys(url)[1]]
+    if date:
+        parts.append(str(date))
     if " ".join(str(title or "").split()):
         parts.append(" ".join(str(title).split())[:SELECT_LINE_TITLE_CHARS])
     parts.append(" ".join(str(snippet or "").split())[:SELECT_LINE_SNIPPET_CHARS])
@@ -906,6 +972,7 @@ async def select_urls(
     use_llm2: bool = True,
     llm2_timeout_s: float = 15.0,
     freshness: str | None = None,
+    time_ranges: list[str] | None = None,
     max_per_domain: int = 2,
     llm2_size: str | None = DEFAULT_LLM2_SIZE,
     system_prompt: str = "",
@@ -957,6 +1024,17 @@ async def select_urls(
     """
     include_domains = include_domains or []
     exclude_domains = exclude_domains or []
+    raw_ranges = list(time_ranges) if time_ranges is not None else [freshness]
+    requested_periods = sorted(
+        {
+            period
+            for period in map(normalize_time_range, raw_ranges)
+            if period is not None
+        },
+        key=TIME_RANGE_ORDER.index,
+    )
+    period_token = ",".join(requested_periods) if requested_periods else "any"
+    period_line = period_requested_line(requested_periods)
     if (system_prompt or "").strip():
         logger.info(
             "sel_LLM : consigne de preset non envoyée (la présélection a sa "
@@ -1039,15 +1117,24 @@ async def select_urls(
         return LLM2_PROMPT.format(
             brief=brief,
             today=today_iso(),
+            period_line=period_line,
             hits="\n".join(
                 f"[{index}] {line}" for index, line in enumerate(blocks_, 1)
             ),
             k=quota,
         )
 
-    blocks = [
-        candidate_line(hit.url, hit.title, hit.snippet) for _info, hit in entries
-    ]
+    blocks = []
+    for _info, hit in entries:
+        published = parse_date(hit.published)
+        blocks.append(
+            candidate_line(
+                hit.url,
+                hit.title,
+                hit.snippet,
+                published.isoformat() if published else date_from_url(hit.url),
+            )
+        )
     fitted = fit_hits_to_budget(blocks, _render, max_input_tokens)
     if len(fitted) < len(blocks):
         logger.info(
@@ -1063,7 +1150,7 @@ async def select_urls(
 
     # le prompt demande « Choose exactly K results » : un même vivier ne donne
     # pas la même réponse pour un autre quota, ni pour une autre requête
-    cache_token = [brief, int(quota), *keys]
+    cache_token = [brief, int(quota), period_token, *keys]
     cached_keys = _selection_cache().get("sel_urls", cache_token)
     if isinstance(cached_keys, list) and cached_keys:
         picked = [by_key[key] for key in cached_keys if key in by_key]

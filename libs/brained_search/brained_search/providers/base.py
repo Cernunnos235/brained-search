@@ -79,6 +79,7 @@ class SearchHit:
     engine: str = ""
     published: Optional[str] = None  # date de publication si connue
     query: str = ""
+    time_range: str = "any"  # période du groupe qui a ramené ce hit
     domain: str = field(default="", init=False)
 
     def __post_init__(self):
