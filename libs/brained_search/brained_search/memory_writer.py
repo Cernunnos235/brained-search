@@ -426,7 +426,13 @@ class SearchMemory:
         return env_embedder()
 
     # ------------------------------------------------------------- lecture
-    def recall(self, brief: str, *, k: Optional[int] = None) -> list[Any]:
+    def recall(
+        self,
+        brief: str,
+        *,
+        k: Optional[int] = None,
+        freshness: Optional[str] = None,
+    ) -> list[Any]:
         """Rappel fail-open : tout échec vaut une mémoire vide, jamais une
         exception — et borné par ``k``."""
         if not self.enabled or self.store is None:
@@ -437,17 +443,20 @@ class SearchMemory:
                 k=int(k or self.config.memory_recall_k),
                 embedder=self.embedder,
                 embed_model=self.embed_model,
+                freshness=freshness,
             )
         except Exception as exc:  # noqa: BLE001 - fail-open, par contrat
             logger.info("mémoire : rappel en échec (%s)", exc)
             return []
 
-    def passages_for_urls(self, urls: Iterable[str]) -> dict[str, Any]:
+    def passages_for_urls(
+        self, urls: Iterable[str], freshness: Optional[str] = None
+    ) -> dict[str, Any]:
         """Passages frais par URL canonique (court-circuit de scraping)."""
         if not self.enabled or self.store is None:
             return {}
         try:
-            return self.store.passages_for_urls(urls)
+            return self.store.passages_for_urls(urls, freshness=freshness)
         except Exception as exc:  # noqa: BLE001 - fail-open
             logger.info("mémoire : court-circuit indisponible (%s)", exc)
             return {}

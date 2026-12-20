@@ -694,7 +694,7 @@ class Llm1RoutingTests(_Base):
         request = self._request()
         captured: dict = {}
 
-        def fake_fuse(_request, _settings, rag_p, web_p):
+        def fake_fuse(_request, _settings, rag_p, web_p, **_kwargs):
             captured["rag"] = list(rag_p)
             captured["web"] = list(web_p)
             return list(web_p)

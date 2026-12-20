@@ -81,7 +81,8 @@ class TTLCache:
                 self._degraded = True
 
     def _key(self, kind: str, obj: Any) -> str:
-        payload = json.dumps(obj, sort_keys=True, default=str)
+        material = {"ttl": self._ttl, "value": obj} if kind == "page" else obj
+        payload = json.dumps(material, sort_keys=True, default=str)
         digest = hashlib.sha1(payload.encode("utf-8")).hexdigest()
         return f"{self._prefix}:{kind}:{digest}"
 

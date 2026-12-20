@@ -9,9 +9,10 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Iterable, Optional
+from urllib.parse import urlsplit
 
 
 def text_fingerprint(text: str) -> str:
@@ -178,7 +179,7 @@ _FRESHNESS_WINDOW = {
     "day": timedelta(days=1),
     "week": timedelta(days=7),
     "month": timedelta(days=31),
-    "year": timedelta(days=366),
+    "year": timedelta(days=365),
 }
 
 
@@ -227,6 +228,122 @@ def freshness_bonus(
     if timedelta(days=age) <= window:
         return 1.0
     return max(0.0, 1.0 - age / max(1.0, window.days * 2))
+
+
+#: Périodes reconnues, de la plus courte à la plus longue.
+TIME_RANGE_ORDER = ("day", "week", "month", "year")
+#: La date des moteurs est approximative : un jour de battement.
+TIME_RANGE_TOLERANCE_DAYS = 1
+#: Facteurs appliqués au score d'un hit selon sa date et la période demandée.
+FRESHNESS_FACTOR_IN_WINDOW = 1.0
+FRESHNESS_FACTOR_UNKNOWN = 0.6
+FRESHNESS_FACTOR_OUT_OF_WINDOW = 0.2
+
+
+def normalize_time_range(value) -> Optional[str]:
+    """Période canonique (``day``, ``week``, ``month``, ``year``), sinon None."""
+    if not value:
+        return None
+    text = str(value).strip().lower()
+    return text if text in TIME_RANGE_ORDER else None
+
+
+def most_restrictive_time_range(ranges: Iterable[Optional[str]]) -> Optional[str]:
+    """La plus courte des périodes de la liste, ``None`` si aucune."""
+    present = {normalize_time_range(value) for value in ranges or ()}
+    for candidate in TIME_RANGE_ORDER:
+        if candidate in present:
+            return candidate
+    return None
+
+
+def time_range_start(
+    time_range, *, today: Optional[date] = None
+) -> Optional[date]:
+    """Premier jour couvert par la période (tolérance comprise), ou None."""
+    period = normalize_time_range(time_range)
+    if period is None:
+        return None
+    now = today or datetime.now(timezone.utc).date()
+    return (
+        now
+        - _FRESHNESS_WINDOW[period]
+        - timedelta(days=TIME_RANGE_TOLERANCE_DAYS)
+    )
+
+
+def is_before_time_range(
+    published: Optional[str], time_range, *, today: Optional[date] = None
+) -> Optional[bool]:
+    """Vrai si la date est connue et antérieure à la fenêtre ; None sans date
+    ou sans période ; faux si la date est dans la fenêtre ou future."""
+    start = time_range_start(time_range, today=today)
+    day = parse_date(published)
+    if start is None or day is None:
+        return None
+    return day < start
+
+
+def split_by_time_range(
+    hits: list, time_range, *, today: Optional[date] = None
+) -> tuple[list, list]:
+    """``(gardés, écartés)`` : écarte les hits datés avant la fenêtre.
+
+    Les hits sans date et à date future sont gardés.
+    """
+    kept: list = []
+    dropped: list = []
+    for hit in hits:
+        if (
+            is_before_time_range(
+                getattr(hit, "published", None), time_range, today=today
+            )
+            is True
+        ):
+            dropped.append(hit)
+        else:
+            kept.append(hit)
+    return kept, dropped
+
+
+def freshness_factor(
+    published: Optional[str], time_range, *, today: Optional[date] = None
+) -> float:
+    """Multiplicateur de fraîcheur : 1.0 sans période ou dans la fenêtre,
+    0.6 si la date est inconnue ou future, 0.2 si elle précède la fenêtre."""
+    period = normalize_time_range(time_range)
+    if period is None:
+        return FRESHNESS_FACTOR_IN_WINDOW
+    day = parse_date(published)
+    if day is None:
+        return FRESHNESS_FACTOR_UNKNOWN
+    now = today or datetime.now(timezone.utc).date()
+    if day > now:
+        return FRESHNESS_FACTOR_UNKNOWN
+    start = time_range_start(period, today=now)
+    if start is not None and day < start:
+        return FRESHNESS_FACTOR_OUT_OF_WINDOW
+    return FRESHNESS_FACTOR_IN_WINDOW
+
+
+def date_from_url(url: Optional[str]) -> Optional[str]:
+    """Date ``AAAA-MM-JJ`` lue dans le chemin (``/2026/12/19/`` ou
+    ``/2026-12-19``), format des sites d'actualité ; None sinon.
+
+    Indice pour sel_LLM uniquement, jamais utilisé pour exclure ou pénaliser.
+    """
+    path = urlsplit(url or "").path
+    match = re.search(r"/(\d{4})/(\d{1,2})/(\d{1,2})(?:/|$)", path) or re.search(
+        r"/(\d{4})-(\d{1,2})-(\d{1,2})(?:/|$)", path
+    )
+    if not match:
+        return None
+    year, month, day = (int(part) for part in match.groups())
+    try:
+        date(year, month, day)
+    except ValueError:
+        return None
+    return f"{year:04d}-{month:02d}-{day:02d}"
 
 
 def estimate_tokens(text: str) -> int:

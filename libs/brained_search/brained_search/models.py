@@ -746,6 +746,14 @@ class Trace(BaseModel):
             "ou silencieuse (fail-open)"
         ),
     )
+    date_filter: dict = Field(
+        default_factory=dict,
+        description=(
+            "filtre de période avant la fusion RRF : hits écartés "
+            "(``dropped``), hits sans date gardés (``unknown_kept``) et "
+            "détail par groupe (``by_group``). Vide = aucun filtrage"
+        ),
+    )
 
 
 def rejection_reasons(rejected: list[dict]) -> dict[str, int]:

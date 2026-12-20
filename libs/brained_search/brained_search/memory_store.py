@@ -45,6 +45,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from .fusion import time_range_start
 from .memory_freshness import freshness_class, recency_weight
 from .providers.base import normalize_url
 
@@ -95,6 +96,28 @@ def _from_iso(value: Optional[str]) -> Optional[datetime]:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
+
+
+def _fresh_enough(
+    published_at: Optional[str],
+    fetched_at: Optional[str],
+    freshness: Optional[str],
+) -> bool:
+    """Vrai si l'ancre (``published_at`` sinon ``fetched_at``) tient dans la
+    période ; sans date exploitable ou sur erreur, garde (fail-open)."""
+    try:
+        start = time_range_start(
+            freshness, today=datetime.now(timezone.utc).date()
+        )
+        if start is None:
+            return True
+        for value in (published_at, fetched_at):
+            parsed = _from_iso(value)
+            if parsed is not None:
+                return parsed.date() >= start
+        return True
+    except Exception:  # noqa: BLE001 - une période illisible ne masque rien
+        return True
 
 
 def entry_id(kind: str, category: object, url: object, text: str) -> str:
@@ -547,6 +570,7 @@ class MemoryStore:
         embedder: Optional[Callable[[list[str]], list[list[float]]]] = None,
         embed_model: str = "",
         kinds: Optional[Iterable[str]] = None,
+        freshness: Optional[str] = None,
     ) -> list[MemoryHit]:
         """Rappel hybride lexical + vectoriel, pré-filtré par la fenêtre.
 
@@ -561,6 +585,17 @@ class MemoryStore:
         kinds = list(kinds or ("passage", "synthesis"))
         lexical = self._lexical_hits(conn, query, kinds, now_iso)
         vector = self._vector_hits(conn, query, kinds, now_iso, embedder, embed_model)
+        if freshness:
+            lexical = [
+                hit
+                for hit in lexical
+                if _fresh_enough(hit.published_at, hit.fetched_at, freshness)
+            ]
+            vector = [
+                hit
+                for hit in vector
+                if _fresh_enough(hit.published_at, hit.fetched_at, freshness)
+            ]
         merged = self._merge_hits(lexical, vector, k)
         if merged:
             with conn:
@@ -725,7 +760,9 @@ class MemoryStore:
             result.append(hit)
         return result
 
-    def passages_for_urls(self, urls: Iterable[str]) -> dict[str, MemoryHit]:
+    def passages_for_urls(
+        self, urls: Iterable[str], freshness: Optional[str] = None
+    ) -> dict[str, MemoryHit]:
         """Passages **valides** par URL canonique (court-circuit de scraping).
 
         Le critère physique de l'étape 4 : zéro requête réseau pour une URL
@@ -741,15 +778,19 @@ class MemoryStore:
             canon = normalize_url(url or "")
             if not canon or canon in found:
                 continue
-            row = conn.execute(
+            rows = conn.execute(
                 "SELECT * FROM passages WHERE url_canon = ? "
                 "AND kind = 'passage' "
                 "AND (valid_until IS NULL OR valid_until > ?) "
-                "ORDER BY fetched_at DESC LIMIT 1",
+                "ORDER BY fetched_at DESC",
                 (canon, now_iso),
-            ).fetchone()
-            if row is not None:
-                found[canon] = _row_to_hit(row)
+            ).fetchall()
+            for row in rows:
+                if not freshness or _fresh_enough(
+                    row["published_at"] or "", row["fetched_at"] or "", freshness
+                ):
+                    found[canon] = _row_to_hit(row)
+                    break
         return found
 
     def bump_cited(self, ids: Iterable[str]) -> None:

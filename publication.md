@@ -299,6 +299,32 @@ Cette section est commitée **après** `399c2cc`, sur la même branche : la rév
 publiée du fichier ne la contient pas encore, exactement comme les sections
 précédentes.
 
+### Sauvegarde et mise en ligne du 2026-12-20 (43ᵉ passe)
+
+| Étape             | Résultat                                                                                                                                                                                                                                                                                                                       |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| état de départ    | `feat/providers-ui` = `546c8cb`, à jour avec `origin` ; **12 fichiers modifiés et 3 tests non suivis** (fraîcheur `time_range`, travail d'une session parallèle du jour), `Nouveau dossier/` et `search possibility.md` non suivis (choix du §40)                                                                            |
+| tests             | relancés **avant** la sauvegarde : **1 368 passés** `libs/brained_search` (67 s ; 1 échec **antérieur à HEAD**, `test_pipeline::ClaimVerificationTests::test_only_real_supporting_evidence_is_kept`, vérifié par `git stash` — il échoue aussi sur l'arbre propre) et **540 passés** `libs/ktem` (40 s)                       |
+| sauvegarde locale | commit **`a0e9096`** — 15 fichiers, **+1 528/−44** : la période demandée (`time_range`) devient effective — hits datés d'avant la fenêtre écartés avant la fusion RRF (`Trace.date_filter`), facteurs de fraîcheur au classement et à la présélection, période transmise à SearXNG, mémoire et court-circuit de scraping filtrés par fraîcheur, cache de page clé par TTL ; trois jeux de tests `test_time_range_{engines,pipeline,ranking}` |
+| publication       | `git push origin feat/providers-ui` → `546c8cb..a0e9096` ; `refs/heads/feat/providers-ui` distant vérifié à **`a0e9096`** par `git ls-remote` (sans credential helper : le dépôt est public, le jeton ne sert qu'au push)                                                                      |
+| hors dépôt        | `4.md` mis à jour dans `Nouveau dossier/` (deux entrées datées du 2026-12-20 + §4.60 : essai du MCP par un agent, mesures face au timeout 30 s des chatbox) : toujours non suivi, donc **non sauvegardé par le commit** — comme `search possibility.md`, note de travail d'un autre outil           |
+
+Trois constats de cette passe :
+
+- **Le travail committé n'est pas celui de la session qui sauvegarde** : la
+  fraîcheur `time_range` est l'œuvre d'une session parallèle du même jour,
+  laissée dans l'arbre (12 fichiers + 3 tests). Elle a été relancée en tests,
+  puis commitée telle quelle — le §4.60 de `4.md` (essai MCP, mémoire et
+  fraîcheur mesurées) en avait fait la recommandation n°5, la voilà appliquée.
+- **`ls-remote` passe sans jeton** : le dépôt est public, la lecture des refs
+  n'a pas besoin d'authentification — le helper éphémère ne sert qu'au push.
+- **Le jeton n'est jamais sur la ligne de commande** (§8.7) : le helper
+  éphémère lit `github-token/github-token` ; `AGENTS.md`, `github-token/` et
+  `Nouveau dossier/` restent hors de `git ls-files`.
+
+Cette section est commitée **après** `a0e9096`, sur la même branche : le push de
+cette révision suit immédiatement.
+
 ---
 
 ## 8.7 Où stocker les jetons (jamais dans le dépôt)
