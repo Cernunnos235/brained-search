@@ -13,9 +13,43 @@ Dans tous les modes, le serveur MCP (RAG ktem + web) est démarré si
 BRAINED_MCP_TOKEN est défini.
 """
 
+import faulthandler
 import os
+import sys
+import threading
+import traceback
+from datetime import datetime
+from pathlib import Path
 
-from theflow.settings import settings as flowsettings
+# Trace de toutes les piles (SIGBUS, SIGSEGV…) sur stderr, avant les imports
+# lourds qui peuvent eux-mêmes tomber.
+faulthandler.enable(all_threads=True)
+
+_ERROR_LOG = (
+    Path(__file__).resolve().parent / "ktem_app_data" / "logs" / "app-errors.log"
+)
+
+
+def _log_exception(exc_type, exc_value, exc_tb):
+    """Trace horodatée dans app-errors.log, sans changer stderr."""
+    traceback.print_exception(exc_type, exc_value, exc_tb)
+    try:
+        _ERROR_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with _ERROR_LOG.open("a", encoding="utf-8") as fichier:
+            fichier.write(f"[{datetime.now().isoformat(timespec='seconds')}] ")
+            traceback.print_exception(exc_type, exc_value, exc_tb, file=fichier)
+    except OSError:
+        pass
+
+
+def _thread_excepthook(args):
+    _log_exception(args.exc_type, args.exc_value, args.exc_traceback)
+
+
+sys.excepthook = _log_exception
+threading.excepthook = _thread_excepthook
+
+from theflow.settings import settings as flowsettings  # noqa: E402
 
 KH_APP_DATA_DIR = getattr(flowsettings, "KH_APP_DATA_DIR", ".")
 KH_GRADIO_SHARE = getattr(flowsettings, "KH_GRADIO_SHARE", False)

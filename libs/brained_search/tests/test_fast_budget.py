@@ -43,6 +43,12 @@ from brained_search.models import (  # noqa: E402
 from brained_search.providers.base import SearchHit  # noqa: E402
 
 
+def _slow_extract_worker(html: str, url: str) -> dict:
+    """Extraction Trafilatura simulée (0,3 s) dans le processus ouvrier."""
+    time.sleep(0.3)
+    return {"title": url, "text": "x" * 600, "date": None}
+
+
 def _request(deadline_s: float = None, grouped: bool = True) -> SearchRequest:
     if deadline_s is None:
         deadline_s = bs_config.PROFILES["fast"]["deadline_s"]
@@ -895,22 +901,27 @@ class ParseOffloadTests(unittest.IsolatedAsyncioTestCase):
             html = f"<html><title>{url}</title><p>{'x' * 600}</p></html>"
             return html.encode("utf-8"), "text/html; charset=utf-8", {}
 
-        def slow_extract(html, url):
-            time.sleep(0.3)  # extraction Trafilatura simulée
-            return "x" * 600, None
-
         with mock.patch.object(
             bs_scrape, "fetch_document", fake_fetch_page
-        ), mock.patch.object(bs_scrape, "extract_main_content", slow_extract):
+        ), mock.patch.object(
+            bs_scrape, "_extract_html_worker", _slow_extract_worker
+        ):
+            # démarre les deux processus ouvriers (contexte « spawn ») et
+            # importe le module de test dans l'ouvrier hors du chronomètre :
+            # seule la parallélisation des 4 extractions est mesurée
+            await asyncio.gather(
+                bs_scrape._parse_html("<html></html>", "https://warm1.example/"),
+                bs_scrape._parse_html("<html></html>", "https://warm2.example/"),
+            )
             start = time.monotonic()
             passages, errors = await bs_scrape.scrape_urls(
                 urls, respect_robots=False, use_jina_fallback=False, use_cache=False
             )
-        elapsed = time.monotonic() - start
+            elapsed = time.monotonic() - start
 
         self.assertEqual(len(passages), 4, errors)
-        # 4 extractions de 0,3 s : 1,2 s si elles bloquaient la boucle l'une
-        # après l'autre, ~0,6 s avec deux fils de calcul
+        # 4 extractions de 0,3 s : 1,2 s si elles s'exécutaient l'une après
+        # l'autre, ~0,6 s avec deux processus ouvriers
         self.assertLess(
             elapsed,
             0.95,

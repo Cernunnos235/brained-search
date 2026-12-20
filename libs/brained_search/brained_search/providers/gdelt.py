@@ -29,11 +29,14 @@ import asyncio
 import json
 import logging
 import time
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Optional
 
+import httpx
+
 from ..config import DEFAULT_GDELT_URL
-from .api_base import ApiProvider, clip
+from .api_base import ApiProvider, clip, error_detail
 from .base import SearchHit, is_usable_url, normalize_url
 
 logger = logging.getLogger(__name__)
@@ -57,6 +60,13 @@ TIMESPANS: dict[str, str] = {
 #: Créneau réservé du prochain appel (``time.monotonic``) : la réservation
 #: remplace un verrou, l'événement loop étant seul à modifier la valeur.
 _next_slot = 0.0
+
+#: Délai HTTP et reprises effectifs de l'appel en cours (``None`` : réglage du
+#: fournisseur). Contexte par tâche : deux recherches simultanées ne partagent
+#: pas leur budget.
+_limits: ContextVar[Optional[tuple[float, int]]] = ContextVar(
+    "gdelt_search_limits", default=None
+)
 
 
 def parse_hits(payload: dict, query: str) -> list[SearchHit]:
@@ -109,6 +119,7 @@ class GdeltProvider(ApiProvider):
     """Interroge l'API DOC 2.0 de GDELT."""
 
     name = "gdelt"
+    accepts_budget = True
     default_url = DEFAULT_GDELT_URL
     default_results = DEFAULT_RECORDS
     max_results_cap = MAX_RECORDS
@@ -168,6 +179,31 @@ class GdeltProvider(ApiProvider):
             raise RuntimeError(f"GDELT : réponse illisible — {text[:200]}") from None
         return body if isinstance(body, dict) else {}
 
+    def _effective_limits(self, budget_s: Optional[float]) -> tuple[float, int]:
+        """Délai HTTP et reprises d'un appel, bornés par le budget de l'étape.
+
+        Le budget de recherche (8,5 s en ``fast``) est plus court que le délai
+        configuré : garder 0,5 s pour rendre la main, et couper les reprises
+        dès que le délai est rogné (sinon la première tentative mange
+        l'enveloppe).
+        """
+        if budget_s is None:
+            return self.timeout_s, self._max_retries
+        timeout = min(self.timeout_s, max(0.1, float(budget_s) - 0.5))
+        retries = self._max_retries if timeout >= self.timeout_s else 0
+        return timeout, retries
+
+    async def search(
+        self, query: str, *, budget_s: Optional[float] = None, **kwargs
+    ) -> list[SearchHit]:
+        """Recherche GDELT, délai plafonné par le budget de l'étape si fourni."""
+        token = _limits.set(self._effective_limits(budget_s))
+        try:
+            # méthode nue : le compteur d'appels est déjà posé sur celle-ci
+            return await super().search.__wrapped__(self, query, **kwargs)
+        finally:
+            _limits.reset(token)
+
     async def _fetch(self, params: dict):
         """Un appel HTTP, dans le créneau qui lui revient.
 
@@ -179,12 +215,13 @@ class GdeltProvider(ApiProvider):
         budget de l'étape pour rien.
         """
         global _next_slot
+        timeout, retries = _limits.get() or (self.timeout_s, self._max_retries)
         interval = self.min_interval_s
         now = time.monotonic()
         slot = max(now, _next_slot)
         _next_slot = slot + interval
         wait = slot - now
-        if wait > self.timeout_s:
+        if wait > timeout:
             raise RuntimeError(
                 f"GDELT : un appel a déjà été émis il y a moins de {interval:g} s "
                 f"(attente de {wait:.0f} s, limite de l'API)"
@@ -196,7 +233,24 @@ class GdeltProvider(ApiProvider):
                 interval,
             )
             await asyncio.sleep(wait)
-        return await super()._fetch(params)
+        if timeout >= self.timeout_s and retries == self._max_retries:
+            return await super()._fetch(params)
+        # délai rogné par le budget : une seule tentative, sans reprise
+        resp = await self._client().get(
+            self.endpoint(params),
+            params=self.query_params(params),
+            headers=self.headers(),
+            timeout=timeout,
+        )
+        if resp.status_code == 429 or resp.status_code >= 500:
+            raise httpx.HTTPStatusError(
+                f"HTTP {resp.status_code}", request=resp.request, response=resp
+            )
+        if resp.status_code >= 400:
+            raise RuntimeError(
+                f"{self.name} HTTP {resp.status_code}: {error_detail(resp)}"
+            )
+        return self.decode(resp)
 
     def parse_hits(self, payload, query: str) -> list[SearchHit]:
         return parse_hits(payload, query)

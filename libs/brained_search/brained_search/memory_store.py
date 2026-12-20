@@ -40,6 +40,7 @@ import os
 import re
 import sqlite3
 import threading
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -136,23 +137,62 @@ def entry_id(kind: str, category: object, url: object, text: str) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
 
-def _fts_query(text: str, max_terms: int = 24) -> str:
-    """Requête FTS5 sûre : termes alphanumériques, joints par ``OR``.
+#: Mots vides ignorés par la jambe lexicale : articles, pronoms, prépositions,
+#: conjonctions, auxiliaires et mots interrogatifs (français et anglais).
+_STOPWORDS = frozenset(
+    {
+        "le", "la", "les", "un", "une", "des", "du", "de", "d", "et", "ou",
+        "mais", "donc", "que", "qui", "quoi", "quel", "quelle", "quels",
+        "quelles", "ce", "cet", "cette", "ces", "se", "sa", "son", "ses",
+        "mon", "ma", "mes", "ton", "ta", "tes", "notre", "nos", "votre",
+        "vos", "leur", "leurs", "il", "elle", "ils", "elles", "on", "nous",
+        "vous", "je", "tu", "j", "l", "s", "t", "est", "sont", "etre",
+        "suis", "es", "sommes", "etes", "ai", "as", "a", "avons", "avez",
+        "ont", "au", "aux", "en", "dans", "sur", "pour", "par", "avec",
+        "sans", "sous", "chez", "vers", "entre", "ne", "pas", "plus",
+        "moins", "tres", "bien", "comme", "tout", "tous", "toute", "toutes",
+        "y", "dont", "lors", "lorsque", "quand", "comment", "pourquoi",
+        "combien", "alors",
+        "the", "a", "an", "of", "to", "in", "and", "or", "but", "for",
+        "with", "on", "at", "by", "from", "is", "are", "was", "were", "be",
+        "been", "being", "am", "do", "does", "did", "have", "has", "had",
+        "this", "that", "these", "those", "it", "its", "he", "she", "they",
+        "we", "you", "i", "his", "her", "their", "our", "your", "my", "me",
+        "him", "them", "us", "as", "if", "not", "no", "so", "than", "then",
+        "what", "which", "who", "whom", "whose", "how", "why", "when",
+        "where", "about", "into", "over", "under",
+    }
+)
 
-    Le texte vient d'un brief utilisateur : les guillemets et opérateurs
-    FTS y sont neutralisés (chaque terme est quoté), et seuls les termes de
-    2 caractères ou plus entrent, dans la limite ``max_terms`` — un rappel
-    ne doit pas coûter plus que son budget.
-    """
-    terms = re.findall(r"[\wÀ-ÿ]+", (text or "").lower())
+
+def _strip_accents(text: str) -> str:
+    """Minuscule sans accents, comme le tokenizer FTS5 (unicode61) les ignore."""
+    decomposed = unicodedata.normalize("NFKD", (text or "").lower())
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
+def _significant_terms(text: str, max_terms: int = 24) -> list[str]:
+    """Termes porteurs de sens : sans mot vide, ni moins de 3 caractères."""
     seen: list[str] = []
-    for term in terms:
-        quoted = '"' + term.replace('"', "") + '"'
-        if quoted not in seen:
-            seen.append(quoted)
+    for token in re.findall(r"\w+", _strip_accents(text)):
+        if len(token) < 3 or token in _STOPWORDS or token in seen:
+            continue
+        seen.append(token)
         if len(seen) >= max_terms:
             break
-    return " OR ".join(seen)
+    return seen
+
+
+def _fts_query(text: str, max_terms: int = 24) -> str:
+    """Requête FTS5 sûre : seuls les termes significatifs, joints par ``OR``.
+
+    Le texte vient d'un brief utilisateur : les guillemets et opérateurs
+    FTS y sont neutralisés (chaque terme est quoté), les mots vides et les
+    termes de moins de 3 caractères sont écartés, dans la limite
+    ``max_terms`` — un rappel ne doit pas coûter plus que son budget.
+    """
+    terms = _significant_terms(text, max_terms=max_terms)
+    return " OR ".join('"' + term.replace('"', "") + '"' for term in terms)
 
 
 @dataclass
@@ -567,6 +607,7 @@ class MemoryStore:
         query: str,
         *,
         k: int = 5,
+        min_similarity: float = 0.30,
         embedder: Optional[Callable[[list[str]], list[list[float]]]] = None,
         embed_model: str = "",
         kinds: Optional[Iterable[str]] = None,
@@ -584,7 +625,17 @@ class MemoryStore:
         now_iso = _iso(_now())
         kinds = list(kinds or ("passage", "synthesis"))
         lexical = self._lexical_hits(conn, query, kinds, now_iso)
-        vector = self._vector_hits(conn, query, kinds, now_iso, embedder, embed_model)
+        lexical_ids = {hit.id for hit in lexical}
+        vector = self._vector_hits(
+            conn,
+            query,
+            kinds,
+            now_iso,
+            embedder,
+            embed_model,
+            lexical_ids=lexical_ids,
+            min_similarity=min_similarity,
+        )
         if freshness:
             lexical = [
                 hit
@@ -608,9 +659,11 @@ class MemoryStore:
     def _lexical_hits(
         self, conn: sqlite3.Connection, query: str, kinds: list[str], now_iso: str
     ) -> list[MemoryHit]:
+        terms = _significant_terms(query)
         fts = _fts_query(query)
-        if not fts:
+        if not terms or not fts:
             return []
+        needed = min(2, len(terms))
         placeholders = ",".join("?" for _ in kinds)
         try:
             rows = conn.execute(
@@ -624,9 +677,18 @@ class MemoryStore:
         except sqlite3.OperationalError as exc:
             logger.info("mémoire : rappel lexical indisponible (%s)", exc)
             return []
-        hits = [_row_to_hit(row) for row in rows]
-        for rank, hit in enumerate(hits, start=1):
-            hit.lexical_rank = rank
+        # Un hit FTS n'est admis que s'il partage au moins deux termes
+        # significatifs (ou tous s'il y en a moins de deux) : un seul mot
+        # comme « quel » ne suffit plus à contourner le seuil vectoriel.
+        hits: list[MemoryHit] = []
+        for row in rows:
+            hit = _row_to_hit(row)
+            tokens = set(re.findall(r"\w+", _strip_accents(hit.text)))
+            matched = sum(1 for term in terms if term in tokens)
+            if matched < needed:
+                continue
+            hit.lexical_rank = len(hits) + 1
+            hits.append(hit)
         return hits
 
     def _vector_hits(
@@ -637,6 +699,9 @@ class MemoryStore:
         now_iso: str,
         embedder: Optional[Callable],
         embed_model: str,
+        *,
+        lexical_ids: Optional[set[str]] = None,
+        min_similarity: float = 0.30,
     ) -> list[MemoryHit]:
         if embedder is None or _np is None:
             return []
@@ -673,11 +738,17 @@ class MemoryStore:
                 (*kinds, now_iso),
             )
         }
+        lexical_ids = lexical_ids or set()
         hits: list[MemoryHit] = []
         for rank, idx in enumerate(order[:60], start=1):
             eid = ids[int(idx)]
             row = rows.get(eid)
-            if row is None or float(scores[int(idx)]) <= 0:
+            cosine = float(scores[int(idx)])
+            if row is None or cosine <= 0:
+                continue
+            # Un souvenir sans correspondance lexicale n'est gardé que si sa
+            # similarité vectorielle atteint le seuil (12.md, rappel).
+            if eid not in lexical_ids and cosine < min_similarity:
                 continue
             hit = _row_to_hit(row)
             hit.vector_rank = rank

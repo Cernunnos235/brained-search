@@ -4,7 +4,7 @@
 > Ne pas l'éditer à la main : lancer
 > `python scripts/generate_settings_reference.py`.
 
-Empreinte des réglages : `656557f48595`.
+Empreinte des réglages : `47ee2f6d3bde`.
 
 ## Comment une valeur effective est choisie
 
@@ -31,6 +31,7 @@ que par son nom de variable et son état « configuré / absent ».
 | max_tokens | 42000 | 1000 – 1000000 | Budget approximatif de tokens du contexte de sum_LLM |
 | deadline_s | 27.0 | 5 – 600 | Délai global de la recherche ; toutes les étapes se partagent ce budget |
 | max_passages_per_url | 4 | 1 – 20 | Profondeur lue dans une même page |
+| max_per_domain | 8 | code | Passages retenus par domaine (diversité des sources) |
 | use_llm2 | oui | 0 – 1 | Présélection des URL par sel_LLM ; à False, le repli par règles (BM25 + fraîcheur + rang) sélectionne |
 | query_variants | 0 | 0 – 5 | Variantes de requêtes demandées à sel_LLM : rappel en plus, tokens et latence en plus |
 | second_pass | non | 0 – 1 | Second tour Web ciblé sur les manques de la synthèse ; la seconde synthèse remplace la première |

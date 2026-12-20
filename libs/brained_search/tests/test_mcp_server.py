@@ -411,6 +411,52 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["passages"], [])
         self.assertEqual(body["parallel_results"]["items"], block["items"])
 
+    async def test_hard_guard_drops_parallel_items_already_in_passages(self):
+        """Un item Parallel dont l'URL est déjà un passage n'est pas resservi."""
+
+        class _Slow(_FakeOrchestrator):
+            async def research_raw(self, request):
+                await asyncio.sleep(5)
+                from brained_search.models import SearchResult
+
+                return SearchResult(answer="trop tard")
+
+        from brained_search.models import Passage
+
+        block = {
+            "title": "Parallel",
+            "summary": "extraits",
+            "items": [
+                {"url": "http://a.example/x/#frag", "text": "doublon"},
+                {"url": "https://b.example/y", "text": "garde"},
+            ],
+        }
+        orchestrator = _Slow()
+        orchestrator.last_passages = {
+            "w1": Passage(
+                id="w1",
+                kind="web",
+                text="déjà lu",
+                source="https://www.a.example/x",
+                url="https://www.a.example/x",
+            )
+        }
+        orchestrator.last_parallel_results = block
+        server = create_server(orchestrator)
+        with unittest.mock.patch.dict(os.environ, {"BRAINED_MCP_DEADLINE_S": "0.05"}):
+            with unittest.mock.patch.object(bs_mcp, "MCP_RESPONSE_MARGIN_S", 0.05):
+                payload = await server.call_tool(
+                    "fast_search",
+                    {"brief": "état de l'art", "keyword_sets": [{"keywords": ["rag"]}]},
+                )
+        body = json.loads(payload[0].text)
+        self.assertEqual(body["error_code"], "deadline_exceeded")
+        self.assertEqual(
+            [item["url"] for item in body["parallel_results"]["items"]],
+            ["https://b.example/y"],
+        )
+        self.assertEqual(body["parallel_results"]["items"][0]["text"], "garde")
+
     async def test_hard_guard_without_parallel_block_renders_nothing(self):
         """Pas de bloc Parallel connu : clé vide, jamais une erreur."""
 
@@ -665,6 +711,17 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
                             quote="un extrait",
                             source="https://a.example/page",
                             url="https://a.example/page",
+                            rerank_score=0.7,
+                            metadata={
+                                "provenance": {"provider": "searxng"},
+                                "scoring": {"kind": "bm25"},
+                                "selection": {
+                                    "score": 0.9,
+                                    "page_type": "article",
+                                    "date": "2024-01-02",
+                                    "reason": "pertinent",
+                                },
+                            },
                         )
                     ],
                     trace=Trace(queries=["rag"]),
@@ -684,8 +741,21 @@ class ToolSurfaceTests(unittest.IsolatedAsyncioTestCase):
         for tool_name in ("fast_search", "brained_search"):
             body = json.loads((await server.call_tool(tool_name, arguments))[0].text)
             self.assertEqual(body["search_id"], "abc123", tool_name)
-            self.assertEqual(body["passages"][0]["text"], "un extrait complet")
-            self.assertNotIn("quote", body["passages"][0], tool_name)
+            passage = body["passages"][0]
+            self.assertEqual(passage["text"], "un extrait complet", tool_name)
+            self.assertNotIn("quote", passage, tool_name)
+            self.assertNotIn("source", passage, tool_name)
+            self.assertNotIn("rerank_score", passage, tool_name)
+            self.assertNotIn("provenance", passage["metadata"], tool_name)
+            self.assertNotIn(
+                "reason", passage["metadata"]["selection"], tool_name
+            )
+            self.assertEqual(passage["metadata"]["selection"]["score"], 0.9)
+            self.assertEqual(passage["metadata"]["selection"]["page_type"], "article")
+            self.assertEqual(passage["metadata"]["selection"]["date"], "2024-01-02")
+            self.assertEqual(passage["provenance"]["provider"], "searxng")
+            self.assertEqual(passage["score"], 0.7)
+            self.assertEqual(passage["score_kind"], "bm25")
             self.assertNotIn("trace", body, tool_name)
             self.assertNotIn("request", body, tool_name)
         # une synthèse reste une réponse : seul le chemin brut la retire

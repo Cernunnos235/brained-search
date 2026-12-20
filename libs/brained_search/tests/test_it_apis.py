@@ -411,6 +411,48 @@ class GdeltContractTests(unittest.TestCase):
         self.assertIn("moins de 30 s", str(caught.exception))
         gdelt.reset_throttle()
 
+    def test_a_budget_clamps_the_http_timeout_and_disables_retries(self):
+        """Budget 8,5 s : délai HTTP ≤ 8 s, et aucune reprise au-delà."""
+        gdelt.reset_throttle()
+        seen: list[dict] = []
+
+        def handler(request):
+            seen.append(request.extensions.get("timeout") or {})
+            return httpx.Response(503, text="busy")
+
+        provider = GdeltProvider(timeout_s=10.0, max_retries=1)
+        provider._client = lambda: _client(handler)
+        import asyncio
+
+        with self.assertRaises(httpx.HTTPStatusError):
+            asyncio.run(
+                provider.search(
+                    "budget clamp probe", use_cache=False, budget_s=8.5
+                )
+            )
+        self.assertEqual(len(seen), 1, "sous budget, aucune reprise ne part")
+        values = [float(v) for v in seen[0].values()]
+        self.assertTrue(values and max(values) <= 8.0, seen[0])
+        gdelt.reset_throttle()
+
+    def test_without_budget_the_defaults_are_unchanged(self):
+        gdelt.reset_throttle()
+        seen: list[dict] = []
+
+        def handler(request):
+            seen.append(request.extensions.get("timeout") or {})
+            return httpx.Response(200, json={"articles": []})
+
+        provider = GdeltProvider(timeout_s=10.0, max_retries=1)
+        provider._client = lambda: _client(handler)
+        import asyncio
+
+        asyncio.run(provider.search("no budget probe", use_cache=False))
+        self.assertEqual(provider._effective_limits(None), (10.0, 1))
+        values = [float(v) for v in seen[0].values()]
+        self.assertTrue(values and max(values) == 10.0, seen[0])
+        gdelt.reset_throttle()
+
 
 # ---------------------------------------------------------------------- routage
 class ItAndNewsRoutingTests(unittest.TestCase):

@@ -255,6 +255,9 @@ PROFILES: dict[str, dict] = {
         "max_tokens": 42_000,
         "deadline_s": 27.0,
         "max_passages_per_url": 4,
+        # plafond par domaine resserré pour `fast` (balanced/extended : 10) :
+        # 2 URL × 4 passages, pour ne pas couper la seconde URL du domaine
+        "max_per_domain": 8,
         "use_llm2": True,
         "query_variants": 0,
         "second_pass": False,
@@ -1372,6 +1375,12 @@ class BrainedSearchConfig:
     memory_recall_k: int = field(default_factory=lambda: _env_int("MEMORY_RECALL_K", 5))
     memory_recall_budget_ms: int = field(
         default_factory=lambda: _env_int("MEMORY_RECALL_BUDGET_MS", 200)
+    )
+    #: Seuil de similarité cosinus pour un souvenir **purement** vectoriel :
+    #: sous ce seuil, il n'est pas rappelé (un cosinus 0,14 remontait hors
+    #: sujet). Une correspondance lexicale (FTS) suffit à l'admettre.
+    memory_min_similarity: float = field(
+        default_factory=lambda: _env_float("MEMORY_MIN_SIMILARITY", 0.30)
     )
     #: Le brief est tronqué à cette longueur pour le rappel : c'est une clé de
     #: recherche, pas un contexte.

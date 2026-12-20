@@ -886,18 +886,24 @@ def _passage_payload(passage: dict, rank: int) -> dict:
     ``score`` ne prétend plus être une note quand il n'y en a pas : le score
     du reranker s'il a tourné, sinon celui du RAG, sinon ``null`` — un ``0.0``
     laissait croire à un passage noté zéro (les pages Web n'ont aucun score).
-    ``score_kind`` nomme celui des deux champs qui a servi, ``rank`` donne la
-    position dans la liste rendue et ``provenance`` reprend ce que le pipeline
-    a écrit dans ``metadata`` (fournisseur, rang dans le moteur, familles
-    d'index, corroboration).
+    ``score_kind`` nomme le scoreur qui a produit ``rerank_score`` quand le
+    pipeline l'a enregistré (``reranker`` ou ``bm25``), sinon reprend l'ancien
+    vocabulaire (``rerank``, ``rag``, ``none``). ``rank`` donne la position
+    dans la liste rendue et ``provenance`` reprend ce que le pipeline a écrit
+    dans ``metadata`` (fournisseur, rang dans le moteur, familles d'index,
+    corroboration).
     """
-    provenance = (passage.get("metadata") or {}).get("provenance") or {}
+    metadata = passage.get("metadata") or {}
+    provenance = metadata.get("provenance") or {}
+    scoring = metadata.get("scoring") or {}
+    scoring_kind = scoring.get("kind") if isinstance(scoring, dict) else None
     rerank = passage.get("rerank_score") or 0.0
     score = passage.get("score") or 0.0
     passage["provenance"] = dict(provenance) if isinstance(provenance, dict) else {}
     passage["rank"] = rank
     if rerank > 0:
-        passage["score"], passage["score_kind"] = rerank, "rerank"
+        passage["score"] = rerank
+        passage["score_kind"] = scoring_kind or "rerank"
     elif score > 0:
         passage["score"], passage["score_kind"] = score, "rag"
     else:
@@ -924,11 +930,16 @@ LLM_HIDDEN_RESULT_KEYS = ("trace", "request")
 def llm_payload(body: dict, *, raw: bool) -> dict:
     """Allège une réponse de recherche avant son envoi au modèle appelant.
 
-    Trois retraits, mesurés sur ``fast_search`` (26 extraits, ~2/3 du JSON) :
+    Retraits, mesurés sur ``fast_search`` (26 extraits, ~2/3 du JSON) :
 
     - ``trace`` et ``request`` — debug du GUI (``LLM_HIDDEN_RESULT_KEYS``) ;
     - ``quote`` dans chaque passage — les 300 premiers caractères de ``text``,
       donc un doublon que le client relit en lisant ``text`` ;
+    - dans chaque passage, les doublons déjà portés ailleurs : ``source``
+      (même URL que ``url``), ``rerank_score`` (le score retenu est dans
+      ``score``), ``metadata["provenance"]`` (repris au niveau du passage) et
+      ``metadata["selection"]["reason"]`` (les autres clés de ``selection``
+      restent) ;
     - ``answer`` quand la recherche est **brute** (sans synthèse,
       ``fast_search``) : c'est la liste textuelle des mêmes extraits, que
       ``passages`` porte déjà en entier. Une synthèse, elle, est conservée :
@@ -937,8 +948,17 @@ def llm_payload(body: dict, *, raw: bool) -> dict:
     for key in LLM_HIDDEN_RESULT_KEYS:
         body.pop(key, None)
     for passage in body.get("passages") or []:
-        if isinstance(passage, dict):
-            passage.pop("quote", None)
+        if not isinstance(passage, dict):
+            continue
+        passage.pop("quote", None)
+        passage.pop("source", None)
+        passage.pop("rerank_score", None)
+        metadata = passage.get("metadata")
+        if isinstance(metadata, dict):
+            metadata.pop("provenance", None)
+            selection = metadata.get("selection")
+            if isinstance(selection, dict):
+                selection.pop("reason", None)
     if raw:
         body.pop("answer", None)
     return body
@@ -991,7 +1011,9 @@ def _partial_result(
     # d'échéance, où la lecture des pages a été coupée alors que l'appel MCP
     # Parallel, lui, avait rendu ses extraits. Même réserve que ``last_passages`` :
     # le bloc appartient au dernier pipeline interrompu.
-    parallel_results = getattr(orchestrator, "last_parallel_results", None) or {}
+    parallel_results = UnifiedSearchOrchestrator._prune_parallel_block(
+        getattr(orchestrator, "last_parallel_results", None) or {}, passages
+    )
     if passages:
         answer = (
             "Deadline reached before the pipeline finished: no synthesis. "
@@ -1729,11 +1751,12 @@ def create_server(
             include_domains / exclude_domains: allow or refuse domains, one list
                 (or a comma-separated string) for the whole search.
 
-        Returns: search_id, passages (id, kind, text, url, title, date, score),
-        claims, contradictions, missing, partial_errors, plugin_results,
-        parallel_results. No synthesis: the passages are the answer — `get_source`
-        reads one in full, `settings` documents the advanced parameters, and the
-        trace stays in the GUI."""
+        Returns: search_id, passages (id, kind, text, url, title, date,
+        date_source (page|engine|none), score, score_kind
+        (reranker|bm25|rag|none)), claims, contradictions, missing,
+        partial_errors, plugin_results, parallel_results. No synthesis: the
+        passages are the answer — `get_source` reads one in full, `settings`
+        documents the advanced parameters, and the trace stays in the GUI."""
         arguments = locals()
         # pas de variantes de requêtes dans cet outil (paramètre retiré, comme
         # brained_search) : seuls les ensembles donnés partent, un appel de
@@ -3235,6 +3258,13 @@ def main(argv: Optional[list[str]] = None):
 
     if args.transport == "stdio":
         mcp.run(transport="stdio")
+        # Retour normal (fin de stdin) : une ligne distincte d'un crash, avec
+        # le code de sortie que le processus va renvoyer.
+        print(
+            "Serveur MCP stdio arrêté proprement (fin de stdin), "
+            "code de sortie 0",
+            file=sys.stderr,
+        )
     else:
         settings = MCPSettings(host=args.host, port=args.port, token=args.token)
         logger.info(

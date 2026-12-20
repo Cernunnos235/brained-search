@@ -13,6 +13,7 @@ Exécutables avec ``python -m unittest`` (depuis libs/brained_search) ou pytest.
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import time
 import unittest
@@ -35,6 +36,11 @@ HTML = (
 def _document(html: str) -> tuple[bytes, str, dict]:
     """Réponse de ``fetch_document`` : corps, content-type, en-têtes."""
     return html.encode("utf-8"), "text/html; charset=utf-8", {}
+
+
+def _dying_extract_worker(html: str, url: str) -> dict:
+    """Ouvrier qui meurt brutalement : simule un SIGBUS/SIGSEGV dans lxml."""
+    os._exit(1)
 
 
 class SSRFGuardTests(unittest.TestCase):
@@ -390,6 +396,242 @@ class JinaCascadeTests(unittest.IsolatedAsyncioTestCase):
             scrape, "resolve_public_ips", lambda url, timeout_s=None: ("93.184.216.34",)
         ), mock.patch.object(scrape, "_pinned_get_any", fake_get):
             self.assertIsNone(await scrape.extract_via_jina("https://example.com/x"))
+
+
+class ExtractionGuardTests(unittest.IsolatedAsyncioTestCase):
+    """Gardes d'entrée avant lxml et survie à la mort d'un ouvrier."""
+
+    async def _scrape_html(self, pages: dict[str, str]):
+        async def fake_fetch(url, **kwargs):
+            return _document(pages[url])
+
+        with mock.patch.object(scrape, "fetch_document", fake_fetch):
+            return await scrape.scrape_urls(
+                list(pages),
+                respect_robots=False,
+                use_jina_fallback=False,
+                use_cache=False,
+            )
+
+    def test_deep_page_is_rejected_by_the_guard_not_lxml(self):
+        html = "<html><body>" + "<div>" * 150 + "x" + "</div>" * 150 + "</body></html>"
+        with self.assertRaises(scrape.HtmlTooDeepError) as ctx:
+            scrape.extract_main_content(html, "https://example.com/deep")
+        self.assertEqual(ctx.exception.code, "html_too_deep")
+
+    def test_four_megabyte_page_is_rejected_as_too_large(self):
+        html = "<html><body>" + "a" * 4_000_000 + "</body></html>"
+        with self.assertRaises(scrape.HtmlTooLargeError) as ctx:
+            scrape.extract_main_content(html, "https://example.com/large")
+        self.assertEqual(ctx.exception.code, "html_too_large")
+
+    async def test_guard_errors_surface_as_typed_scrape_errors(self):
+        pages = {
+            "https://example.com/deep": "<html><body>"
+            + "<div>" * 150
+            + "x"
+            + "</div>" * 150
+            + "</body></html>",
+            "https://example.com/large": "<html><body>"
+            + "a" * 4_000_000
+            + "</body></html>",
+            "https://example.com/ok": "<html><head><title>Page</title></head>"
+            "<body><article>" + "Le contenu principal de la page. " * 30
+            + "</article></body></html>",
+        }
+        passages, errors = await self._scrape_html(pages)
+        codes = {e["url"]: e.get("code") for e in errors}
+        self.assertEqual(
+            codes.get("https://example.com/deep"),
+            "html_too_deep",
+        )
+        self.assertEqual(
+            codes.get("https://example.com/large"),
+            "html_too_large",
+        )
+        self.assertNotIn("https://example.com/ok", codes)
+        self.assertTrue(any(p["title"] == "Page" for p in passages))
+
+    async def test_title_entities_are_unescaped_once(self):
+        body = "<body><article>" + "Le contenu principal de la page. " * 30 + "</article></body>"
+        pages = {
+            "https://example.com/entities": (
+                "<html><head><title>&quot;Test&quot; &amp; &#039;ok&#039;</title></head>"
+                + body + "</html>"
+            ),
+            "https://example.com/double": (
+                "<html><head><title>&amp;lt;b&amp;gt;</title></head>"
+                + body + "</html>"
+            ),
+        }
+        passages, errors = await self._scrape_html(pages)
+        self.assertEqual(errors, [])
+        titles = {p["url"]: p["title"] for p in passages}
+        self.assertEqual(titles["https://example.com/entities"], "\"Test\" & 'ok'")
+        self.assertEqual(titles["https://example.com/double"], "&lt;b&gt;")
+
+    def test_too_many_tags_is_rejected(self):
+        html = "<html><body>" + "<p>x</p>" * 20 + "</body></html>"
+        with mock.patch.object(scrape, "MAX_HTML_TAGS", 20):
+            with self.assertRaises(scrape.HtmlTooManyTagsError) as ctx:
+                scrape.extract_main_content(html, "https://example.com/many")
+        self.assertEqual(ctx.exception.code, "html_too_many_tags")
+
+    async def test_worker_death_is_typed_and_the_pool_is_recreated(self):
+        pages = {
+            "https://example.com/crash": "<html><head><title>X</title></head>"
+            "<body><article>" + "Le contenu principal de la page. " * 30
+            + "</article></body></html>",
+        }
+        old_pool = scrape._get_extract_pool()
+        with mock.patch.object(
+            scrape, "_extract_html_worker", _dying_extract_worker
+        ):
+            passages, errors = await self._scrape_html(pages)
+        self.assertEqual(passages, [])
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]["code"], "extraction_worker_died")
+        # le pool suivant est neuf et sert encore les pages ordinaires
+        passages, errors = await self._scrape_html(pages)
+        self.assertEqual(errors, [])
+        self.assertTrue(passages)
+        new_pool = scrape._get_extract_pool()
+        self.assertIsNot(new_pool, old_pool)
+
+
+class Soft404Tests(unittest.IsolatedAsyncioTestCase):
+    """Page HTTP 200 « introuvable » ou trop courte : erreur typée soft_404."""
+
+    async def test_soft_404_title_is_typed_and_absent_from_pages(self):
+        html = (
+            "<html><head><title>Page introuvable</title></head><body><article>"
+            + "Le contenu de la page d'erreur est long mais ce n'est pas la page. "
+            * 20
+            + "</article></body></html>"
+        )
+
+        async def fake_fetch(url, **kwargs):
+            return _document(html)
+
+        with mock.patch.object(scrape, "fetch_document", fake_fetch):
+            passages, errors = await scrape.scrape_urls(
+                ["https://example.com/absente"],
+                respect_robots=False,
+                use_jina_fallback=False,
+                use_cache=False,
+            )
+        self.assertEqual(passages, [])
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]["url"], "https://example.com/absente")
+        self.assertEqual(errors[0]["code"], "soft_404")
+
+    async def test_page_shorter_than_400_after_jina_is_soft_404(self):
+        html = (
+            "<html><head><title>Accueil</title></head><body><article>"
+            "Court.</article></body></html>"
+        )
+
+        async def fake_fetch(url, **kwargs):
+            return _document(html)
+
+        async def fake_jina(url, **kwargs):
+            return "Page rendue trop courte.", None, "Accueil"
+
+        with mock.patch.object(
+            scrape, "fetch_document", fake_fetch
+        ), mock.patch.object(scrape, "extract_via_jina", fake_jina):
+            passages, errors = await scrape.scrape_urls(
+                ["https://example.com/courte"],
+                respect_robots=False,
+                use_jina_fallback=True,
+                use_cache=False,
+            )
+        self.assertEqual(passages, [])
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]["code"], "soft_404")
+        self.assertIn("court", errors[0]["error"])
+
+    async def test_normal_page_is_unaffected(self):
+        html = (
+            "<html><head><title>Documentation</title></head><body><article>"
+            + "Le contenu principal de la page est ici et il est suffisamment long. "
+            * 20
+            + "</article></body></html>"
+        )
+
+        async def fake_fetch(url, **kwargs):
+            return _document(html)
+
+        with mock.patch.object(scrape, "fetch_document", fake_fetch):
+            passages, errors = await scrape.scrape_urls(
+                ["https://example.com/normale"],
+                respect_robots=False,
+                use_jina_fallback=False,
+                use_cache=False,
+            )
+        self.assertEqual(errors, [])
+        self.assertTrue(passages)
+
+
+class WallJinaRetryTests(unittest.IsolatedAsyncioTestCase):
+    """Un mur anti-bot retente le rendu Jina une fois."""
+
+    WALL_HTML = (
+        "<html><head><title>Just a moment...</title></head><body>"
+        "<p>Checking your browser before accessing</p></body></html>"
+    )
+    WALL_JINA = (
+        "Just a moment... " + "Enable JavaScript and cookies to continue. " * 10,
+        None,
+        "Just a moment...",
+    )
+    GOOD_JINA = (
+        "Contenu principal rendu par Jina, assez long pour être gardé. " * 20,
+        None,
+        "Titre Jina",
+    )
+
+    async def _extract(self, answers, prefix):
+        calls: list[str] = []
+
+        async def fake_fetch(url, **kwargs):
+            return _document(self.WALL_HTML)
+
+        async def fake_jina(url, **kwargs):
+            calls.append(url)
+            return answers[len(calls) - 1]
+
+        with mock.patch.object(
+            scrape, "fetch_document", fake_fetch
+        ), mock.patch.object(scrape, "extract_via_jina", fake_jina):
+            result = await scrape.extract_page_content(
+                "https://example.com/mur",
+                use_jina_fallback=True,
+                page_cache=TTLCache(ttl_s=60, prefix=prefix),
+            )
+        return result, calls
+
+    async def test_wall_answer_retries_jina_once(self):
+        (title, text, _date), calls = await self._extract(
+            [self.WALL_JINA, self.GOOD_JINA], "wall_retry"
+        )
+        self.assertEqual(len(calls), 2)
+        self.assertIn("Contenu principal", text)
+        self.assertEqual(title, "Titre Jina")
+
+    async def test_successful_jina_answer_is_called_once(self):
+        (_title, text, _date), calls = await self._extract(
+            [self.GOOD_JINA], "wall_once"
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertIn("Contenu principal", text)
+
+    async def test_two_wall_answers_keep_the_typed_captcha_error(self):
+        with self.assertRaises(scrape.CaptchaWallError) as ctx:
+            await self._extract(
+                [self.WALL_JINA, self.WALL_JINA], "wall_twice"
+            )
+        self.assertEqual(ctx.exception.code, "captcha_wall")
 
 
 if __name__ == "__main__":

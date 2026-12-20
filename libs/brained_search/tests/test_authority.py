@@ -89,6 +89,19 @@ class AuthorityTierTests(unittest.TestCase):
     def test_a_french_reference_domain_is_only_a_reference(self):
         self.assertEqual(authority_tier("https://www.quechoisir.org/comparatif", "fr"), "reference")
 
+    def test_new_reference_hosts_are_reference(self):
+        for url in (
+            "https://www.lesnumeriques.com/comparatif",
+            "https://www.ufc-que-choisir.fr/assurance",
+        ):
+            self.assertEqual(authority_tier(url, "fr"), "reference", url)
+        # ``cnet.com`` est déclaré dans l'entrée internationale : il se résout sans pays
+        self.assertEqual(
+            authority_tier("https://www.cnet.com/reviews/", "us"), "reference"
+        )
+        self.assertEqual(authority_tier("https://www.cnet.com/reviews/"), "reference")
+        self.assertEqual(RERANK_BOOST["registry"]["reference"], 1.15)
+
     def test_a_us_reference_site_is_a_reference_only_for_the_us(self):
         url = "https://www.mayoclinic.org/diseases-conditions"
         self.assertEqual(authority_tier(url, "us"), "reference")
@@ -225,6 +238,21 @@ class GuessPageTypeTests(unittest.TestCase):
         self.assertEqual(
             guess_page_type("https://www.amazon.fr/dp/123"), "commercial"
         )
+
+    def test_comparison_hosts_are_commercial_without_matching_paths(self):
+        for url in (
+            "https://www.le-comparateur.fr/assurance",
+            "https://comparateur-xyz.fr/",
+            "https://www.moicombien.fr/article",
+            "https://maniaques.fr/",
+            "https://meilleurs-aspirateurs-robots.fr/choisir",
+        ):
+            self.assertEqual(guess_page_type(url), "commercial", url)
+        for url in (
+            "https://service-public.fr/comparateur",
+            "https://www.service-public.fr/",
+        ):
+            self.assertEqual(guess_page_type(url), "official", url)
 
 
 class PreferAuthorityPromptTests(unittest.TestCase):

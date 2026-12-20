@@ -33,7 +33,7 @@ from brained_search.fetch_service import (  # noqa: E402
     complete_plugin_services,
     default_plugin_services,
 )
-from brained_search.models import SearchOptions, SearchRequest  # noqa: E402
+from brained_search.models import Passage, SearchOptions, SearchRequest  # noqa: E402
 from brained_search.parallel_service import (  # noqa: E402
     PARALLEL_MAX_QUERIES,
     ParallelSearchError,
@@ -588,6 +588,96 @@ class ParallelBranchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(block["items"][0]["url"], "https://parallel.example/a")
         self.assertEqual(block["items"][0]["date"], "2019-07-22")
         self.assertEqual(block["items"][0]["text"], "extrait fast")
+
+    async def test_raw_search_drops_parallel_items_already_in_passages(self):
+        provider = bs_provider.ParallelProvider(cache=bs_cache.TTLCache(ttl_s=60))
+        orchestrator = self._orchestrator(provider)
+        block = {
+            "title": "Parallel",
+            "summary": "extraits",
+            "items": [
+                {"url": "http://www.parallel.example/a/#bas", "text": "doublon"},
+                {"url": "https://parallel.example/b", "text": "garde"},
+            ],
+        }
+        passage = Passage(
+            id="w1",
+            kind="web",
+            text="page lue",
+            source="https://parallel.example/a",
+            url="https://parallel.example/a",
+            title="t",
+        )
+
+        async def fake_retrieve(*args, search_id=None, synthesis=False, **kwargs):
+            orchestrator._store_parallel_block(search_id, block)
+            return [passage]
+
+        with mock.patch.object(orchestrator, "_retrieve", new=fake_retrieve):
+            result = await orchestrator.research_raw(self._request("fast"))
+
+        self.assertEqual(
+            [item["url"] for item in result.parallel_results["items"]],
+            ["https://parallel.example/b"],
+        )
+        self.assertEqual(result.parallel_results["items"][0]["text"], "garde")
+
+    def test_parallel_block_is_unchanged_without_overlap(self):
+        block = {
+            "title": "Parallel",
+            "summary": "extraits",
+            "items": [
+                {"url": "https://parallel.example/a", "text": "un"},
+                {"url": "https://parallel.example/b", "text": "deux"},
+            ],
+        }
+        passages = [
+            Passage(
+                id="w1",
+                kind="web",
+                text="page lue",
+                source="https://autre.example/x",
+                url="https://autre.example/x",
+            )
+        ]
+        pruned = bs_orch.UnifiedSearchOrchestrator._prune_parallel_block(
+            block, passages
+        )
+        self.assertEqual(pruned["items"], block["items"])
+        self.assertEqual(pruned["title"], block["title"])
+
+    def test_parallel_block_titles_are_unescaped(self):
+        block = {
+            "title": "Parallel",
+            "summary": "extraits",
+            "items": [
+                {
+                    "url": "https://parallel.example/a",
+                    "title": "&quot;A&quot; &amp; &#039;B&#039;",
+                    "text": "un",
+                },
+                {
+                    "url": "https://parallel.example/b",
+                    "title": "C &amp;lt; D",
+                    "text": "deux",
+                },
+            ],
+        }
+        pruned = bs_orch.UnifiedSearchOrchestrator._prune_parallel_block(
+            block, []
+        )
+        self.assertEqual(
+            [item["title"] for item in pruned["items"]],
+            ["\"A\" & 'B'", "C &lt; D"],
+        )
+        self.assertEqual(
+            [item["url"] for item in pruned["items"]],
+            ["https://parallel.example/a", "https://parallel.example/b"],
+        )
+        self.assertEqual(
+            [item["text"] for item in pruned["items"]],
+            ["un", "deux"],
+        )
 
     async def test_the_switch_removes_the_branch_entirely(self):
         service = _FakeParallel(_items("https://parallel.example/a"))

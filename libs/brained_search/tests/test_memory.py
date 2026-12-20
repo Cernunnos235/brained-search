@@ -224,6 +224,65 @@ class MemoryStoreTests(unittest.TestCase):
         self.assertTrue(hits)
         self.assertIn("RRF", hits[0].text)
 
+    def test_vector_only_hit_below_min_similarity_is_dropped(self):
+        stored = [1.0, 0.0]
+        query_vec = [0.14, 0.99]  # cosinus ≈ 0,14 avec le vecteur stocké
+        self.store.write_entries(
+            [_entry("recette de cuisine aux pommes")],
+            embedder=lambda texts: [stored] * len(texts),
+            embed_model="test",
+        )
+        hits = self.store.recall(
+            "orbite des planètes",
+            embedder=lambda texts: [query_vec] * len(texts),
+            embed_model="test",
+        )
+        self.assertEqual(hits, [])
+
+    def test_low_cosine_hit_kept_when_it_matches_lexically(self):
+        stored = [1.0, 0.0]
+        query_vec = [0.14, 0.99]  # cosinus ≈ 0,14 avec le vecteur stocké
+        self.store.write_entries(
+            [_entry("recette de cuisine aux pommes")],
+            embedder=lambda texts: [stored] * len(texts),
+            embed_model="test",
+        )
+        hits = self.store.recall(
+            "recette pommes orbite des planètes",
+            embedder=lambda texts: [query_vec] * len(texts),
+            embed_model="test",
+        )
+        self.assertEqual(len(hits), 1)
+        self.assertIn("pommes", hits[0].text)
+
+    def test_single_stopword_lexical_hit_is_not_returned(self):
+        self.store.write_entries(
+            [_entry(
+                "Quel que soit le cadre, le règlement européen sur "
+                "l'intelligence artificielle impose des obligations.",
+                url="https://ai-act.example/",
+            )]
+        )
+        hits = self.store.recall("Quel robot aspirateur choisir ?")
+        self.assertEqual(hits, [])
+
+    def test_passage_sharing_two_significant_terms_is_returned(self):
+        self.store.write_entries(
+            [_entry(
+                "Un robot aspirateur autonome nettoie les sols.",
+                url="https://robot.example/",
+            )]
+        )
+        hits = self.store.recall("Quel robot aspirateur choisir ?")
+        self.assertEqual(len(hits), 1)
+        self.assertIn("robot aspirateur", hits[0].text)
+
+    def test_stopword_only_query_returns_no_lexical_hit(self):
+        self.store.write_entries(
+            [_entry("Un passage avec des mots et le reste.", url="https://stop.example/")]
+        )
+        self.assertEqual(self.store.recall("le la les de des et ou quel"), [])
+
     def test_expired_entries_are_excluded_archives_are_kept(self):
         from brained_search.memory_store import _WriteEntry
 

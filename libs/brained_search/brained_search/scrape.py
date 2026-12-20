@@ -14,15 +14,18 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import functools
+import html as _html
 import io
 import ipaddress
 import logging
+import multiprocessing
 import re
 import socket
 import threading
 import time
 import urllib.robotparser
 import weakref
+from concurrent.futures.process import BrokenProcessPool
 from collections import OrderedDict
 from typing import Mapping, Optional
 from urllib.parse import urlsplit
@@ -98,6 +101,23 @@ class CaptchaWallError(HTTPStatusError, ScrapeError):
         self.status = None if status is None else int(status)
 
 
+class Soft404Error(ScrapeError):
+    """Page HTTP 200 qui est en réalité une page « introuvable » ou trop courte.
+
+    Elle ne constitue pas le contenu demandé : elle n'est ni rendue, ni mise en
+    cache, et laisse l'orchestrateur lire l'URL suivante de la réserve.
+    """
+
+    code = "soft_404"
+
+    def __init__(self, url: str, reason: str = ""):
+        message = f"page introuvable (soft 404) pour {url}"
+        if reason:
+            message = f"{message} : {reason}"
+        super().__init__(message)
+        self.url = url
+
+
 class RateLimitedError(HTTPStatusError, ScrapeError):
     """``429`` : le site limite le débit, la page suivante de la réserve est lue."""
 
@@ -131,6 +151,130 @@ class PdfUnsupportedError(ScrapeError):
     def __init__(self, url: str):
         super().__init__(f"extraction PDF impossible pour {url} (pypdf non installé)")
         self.url = url
+
+
+class HtmlTooLargeError(ScrapeError):
+    """Page HTML au-delà de :data:`MAX_HTML_BYTES` : refusée avant lxml."""
+
+    code = "html_too_large"
+
+
+class HtmlTooDeepError(ScrapeError):
+    """Page HTML plus imbriquée que :data:`MAX_HTML_DEPTH` : refusée avant lxml."""
+
+    code = "html_too_deep"
+
+
+class HtmlTooManyTagsError(ScrapeError):
+    """Page HTML au-delà de :data:`MAX_HTML_TAGS` balises : refusée avant lxml."""
+
+    code = "html_too_many_tags"
+
+
+class ExtractionWorkerDiedError(ScrapeError):
+    """Le processus ouvrier d'extraction est mort (SIGBUS/SIGSEGV dans lxml)."""
+
+    code = "extraction_worker_died"
+
+
+#: Bornes d'entrée des pages HTML confiées à Trafilatura/lxml : une page
+#: pathologique (4 Mo, 150 niveaux, des dizaines de milliers de balises) peut
+#: faire exploser la pile ou le parseur natif — l'application a été tuée par un
+#: SIGBUS dans lxml ; le garde-fou rejette la page avant de l'analyser.
+MAX_HTML_BYTES = 3_000_000
+MAX_HTML_DEPTH = 100
+MAX_HTML_TAGS = 50_000
+
+#: Éléments HTML sans contenu (jamais imbriqués) : ils ne changent pas la
+#: profondeur. Ils sont reconnus en minuscules dans :data:`_HTML_TOKEN_RE`.
+_VOID_HTML_TAGS = frozenset(
+    {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
+)
+
+#: Un seul balayage gauche-droite : on cherche le prochain jeton (commentaire
+#: ou balise), puis les blocs commentaire/script/style sont sautés d'un bloc par
+#: ``str.find``/``regex.search`` jusqu'à leur fermeture (ou la fin du document
+#: s'ils ne sont pas fermés). Chaque caractère n'est ainsi lu qu'une fois : le
+#: parcours reste O(n) et s'arrête dès que la profondeur ou le nombre de balises
+#: dépasse la borne.
+_HTML_TOKEN_RE = re.compile(
+    r"<!--"
+    r"|<(?P<close>/)?\s*(?P<name>[a-zA-Z][a-zA-Z0-9:-]*)\b[^>]*?(?P<selfclose>/)?>",
+    re.IGNORECASE | re.DOTALL,
+)
+_SCRIPT_STYLE_END_RE = re.compile(r"</\s*(?:script|style)\s*>", re.IGNORECASE)
+
+
+def _check_html_guards(html: str, url: str = "") -> None:
+    """Rejette une page HTML pathologique avant de la donner à Trafilatura/lxml.
+
+    Lève :class:`HtmlTooLargeError`, :class:`HtmlTooDeepError` ou
+    :class:`HtmlTooManyTagsError` (codes stables ``html_too_large``,
+    ``html_too_deep``, ``html_too_many_tags``).
+    """
+    if (
+        len(html) > MAX_HTML_BYTES
+        or len(html.encode("utf-8", "ignore")) > MAX_HTML_BYTES
+    ):
+        raise HtmlTooLargeError(
+            f"page HTML trop volumineuse pour {url} "
+            f"(plafond {MAX_HTML_BYTES} octets)"
+        )
+    depth = 0
+    tags = 0
+    pos = 0
+    while True:
+        match = _HTML_TOKEN_RE.search(html, pos)
+        if match is None:
+            break
+        if match.group(0).startswith("<!--"):
+            end = html.find("-->", match.end())
+            if end == -1:
+                break  # commentaire non fermé : tout le reste est ignoré
+            pos = end + 3
+            continue
+        name = match.group("name").lower()
+        close = match.group("close")
+        if not close and name in ("script", "style") and not match.group("selfclose"):
+            end = _SCRIPT_STYLE_END_RE.search(html, match.end())
+            if end is None:
+                break  # script/style non fermé : tout le reste est ignoré
+            pos = end.end()
+            continue
+        pos = match.end()
+        tags += 1
+        if tags > MAX_HTML_TAGS:
+            raise HtmlTooManyTagsError(
+                f"page HTML trop de balises pour {url} "
+                f"(plafond {MAX_HTML_TAGS})"
+            )
+        if close:
+            if depth > 0:
+                depth -= 1
+            continue
+        if match.group("selfclose") or name in _VOID_HTML_TAGS:
+            continue
+        depth += 1
+        if depth > MAX_HTML_DEPTH:
+            raise HtmlTooDeepError(
+                f"page HTML trop imbriquée pour {url} "
+                f"(profondeur > {MAX_HTML_DEPTH})"
+            )
 
 
 #: Statuts qui sont un **refus** et non une page absente : le rendu tiers y a
@@ -187,32 +331,98 @@ async def _resolve_public_ips(url: str) -> tuple[str, ...]:
     return await loop.run_in_executor(_RESOLVE_POOL, resolve_public_ips, url)
 
 
-# Extraction et découpage du texte : du **calcul pur** (Trafilatura : lxml +
-# regex, 10 à 40 ms par page, puis découpage en passages). Dans la coroutine, il
-# bloque la boucle : pendant ce temps, les autres pages du même scraping
-# n'avancent plus du tout, ni téléchargement ni lecture, et le scraping devient
-# séquentiel sans que rien ne le signale. Deux fils suffisent à recouvrir ce
-# calcul par le réseau des autres pages. Pool dédié, comme ``_RESOLVE_POOL`` :
-# ``asyncio.run()`` n'attend que le pool par défaut de la boucle.
+# Calculs Python légers et non natifs (pypdf, heuristique d'habillage) : hors de
+# la boucle pour que les autres pages du scraping continuent leur réseau, dans
+# un pool dédié, comme ``_RESOLVE_POOL`` : ``asyncio.run()`` n'attend que le pool
+# par défaut de la boucle.
 _CPU_POOL = concurrent.futures.ThreadPoolExecutor(
     max_workers=2, thread_name_prefix="brained-parse"
 )
 
+# Extraction Trafilatura/lxml et découpage en passages : processus **ouvriers**
+# séparés. Un SIGBUS/SIGSEGV dans lxml (page pathologique, bibliothèque native)
+# ne tue alors que le processus ouvrier, que l'on remplace pour les pages
+# suivantes, au lieu de tuer l'application. Contexte ``spawn`` : le processus
+# parent a déjà chargé des bibliothèques natives (lxml, OpenSSL) et des threads ;
+# un ``fork`` en hériterait d'un état incohérent. Pool créé paresseusement, un
+# seul par processus, réutilisé entre les ``asyncio.run()``.
+_EXTRACT_POOL: Optional[concurrent.futures.ProcessPoolExecutor] = None
+_EXTRACT_POOL_LOCK = threading.Lock()
+
+
+def _get_extract_pool() -> concurrent.futures.ProcessPoolExecutor:
+    """Pool de processus ouvriers, créé au premier usage (jamais à l'import)."""
+    global _EXTRACT_POOL
+    pool = _EXTRACT_POOL
+    if pool is None:
+        with _EXTRACT_POOL_LOCK:
+            pool = _EXTRACT_POOL
+            if pool is None:
+                pool = _EXTRACT_POOL = concurrent.futures.ProcessPoolExecutor(
+                    max_workers=2,
+                    mp_context=multiprocessing.get_context("spawn"),
+                )
+    return pool
+
+
+def _discard_extract_pool(pool: concurrent.futures.ProcessPoolExecutor) -> None:
+    """Écarte un pool dont un ouvrier est mort ; le suivant sera recréé."""
+    global _EXTRACT_POOL
+    with _EXTRACT_POOL_LOCK:
+        if _EXTRACT_POOL is pool:
+            _EXTRACT_POOL = None
+    try:
+        pool.shutdown(wait=False, cancel_futures=True)
+    except Exception:
+        pass
+
+
+async def _run_in_extract_pool(url: str, fn, *args):
+    """Exécute ``fn(*args)`` dans un processus ouvrier, hors de la boucle.
+
+    Si un ouvrier meurt (``BrokenProcessPool`` : SIGBUS/SIGSEGV dans lxml), le
+    pool est écarté et recréé au prochain appel ; la page fautive reçoit une
+    erreur typée ``extraction_worker_died`` et les autres pages continuent.
+    """
+    loop = asyncio.get_running_loop()
+    pool = _get_extract_pool()
+    try:
+        return await loop.run_in_executor(pool, fn, *args)
+    except BrokenProcessPool as e:
+        _discard_extract_pool(pool)
+        raise ExtractionWorkerDiedError(
+            f"extraction impossible pour {url} : "
+            "le processus ouvrier d'extraction est mort (crash natif)"
+        ) from e
+
+
+def _extract_html_worker(html: str, url: str) -> dict:
+    """Extraction d'une page dans un processus ouvrier (fonction picklable).
+
+    Entrée et sortie sont des données simples : ``{"title", "text", "date"}``.
+    """
+    title, text, date = _parse_html_sync(html, url)
+    return {"title": title, "text": text, "date": date}
+
 
 def _parse_html_sync(html: str, url: str) -> tuple[str, str, Optional[str]]:
     """Titre, texte principal et date d'une page (calcul bloquant)."""
+    # le garde-fou est dans extract_main_content : avant Trafilatura/lxml, et
+    # aussi avant la recherche du titre (une page refusée ne se lit pas).
+    text, date = extract_main_content(html, url)
     title = ""
     m = re.search(r"(?is)<title[^>]*>(.*?)</title>", html)
     if m:
         title = re.sub(r"\s+", " ", m.group(1)).strip()
-    text, date = extract_main_content(html, url)
+        # entités HTML décodées une seule fois, à la source du titre
+        title = _html.unescape(title)
     return title, text, date
 
 
 async def _parse_html(html: str, url: str) -> tuple[str, str, Optional[str]]:
-    """:func:`_parse_html_sync` hors de la boucle, qui reste libre pour les I/O."""
-    loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(_CPU_POOL, _parse_html_sync, html, url)
+    """:func:`_parse_html_sync` dans un processus ouvrier, hors de la boucle."""
+    result = await _run_in_extract_pool(url, _extract_html_worker, html, url)
+    return result["title"], result["text"], result.get("date")
 
 
 def is_safe_url(url: str) -> bool:
@@ -801,6 +1011,7 @@ def extract_main_content(html: str, url: str) -> tuple[str, Optional[str]]:
 
     Retourne (texte, date_de_publication_si_trouvée).
     """
+    _check_html_guards(html, url)
     try:
         import trafilatura
 
@@ -882,7 +1093,7 @@ async def extract_via_jina(
             date = m.group(1).strip()
         m = re.search(r"(?im)^Title:\s*(.+)$", text)
         if m:
-            title = m.group(1).strip()
+            title = _html.unescape(m.group(1).strip())
         return text, date, title
     except Exception as e:
         logger.info("jina reader fallback failed %s: %s", url, e)
@@ -941,6 +1152,27 @@ _BOT_WALL_MARKERS = (
 #: Un défi tient dans les premiers kilo-octets ; au-delà, c'est du contenu.
 _BOT_WALL_SCAN_CHARS = 200_000
 
+#: Titres d'une page « 404 douce » (HTTP 200 mais page introuvable). Le titre
+#: est normalisé (minuscules, espaces réduits) avant ce test ancré au début.
+_SOFT404_TITLE_RE = re.compile(
+    r"^(page (introuvable|inexistante|non trouv[ée]e)"
+    r"|erreur 404|error 404|404|page not found|not found|content not found)\b",
+    re.IGNORECASE,
+)
+
+
+def _check_soft_404(url: str, title: str, text: str, min_chars: int) -> None:
+    """Lève :class:`Soft404Error` si la page est un 404 doux ou trop courte."""
+    normalized_title = re.sub(r"\s+", " ", (title or "").strip()).lower()
+    if normalized_title and _SOFT404_TITLE_RE.match(normalized_title):
+        raise Soft404Error(url, f"titre « {title.strip()} »")
+    stripped = (text or "").strip()
+    if len(stripped) < min_chars:
+        raise Soft404Error(
+            url,
+            f"contenu trop court ({len(stripped)} caractères < {min_chars})",
+        )
+
 
 def detect_bot_wall(
     status: int,
@@ -994,17 +1226,31 @@ async def _wall_page_content(
     n'est mis en cache — la page de défi n'est pas la page.
     """
     if use_jina_fallback:
-        jina = await extract_via_jina(
-            url,
-            jina_base=jina_base,
-            jina_api_key=jina_api_key,
-            timeout_s=timeout_s * 2,
-            max_bytes=max_bytes,
-            min_chars=min_trafilatura_chars,
-        )
-        if jina is not None and len(jina[0]) >= min_trafilatura_chars:
-            text, jina_date, jina_title = jina
-            return jina_title or title or url, text, jina_date or date
+        for attempt in range(2):
+            jina = await extract_via_jina(
+                url,
+                jina_base=jina_base,
+                jina_api_key=jina_api_key,
+                timeout_s=timeout_s * 2,
+                max_bytes=max_bytes,
+                min_chars=min_trafilatura_chars,
+            )
+            if jina is not None:
+                text, jina_date, jina_title = jina
+                wall_again = _challenge_markers_in(f"{jina_title}\n{text}")
+                if len(text.strip()) >= min_trafilatura_chars and not wall_again:
+                    return jina_title or title or url, text, jina_date or date
+            if attempt == 0:
+                logger.info(
+                    "rendu Jina d'une page de défi inexploitable pour %s, "
+                    "une seconde tentative",
+                    url,
+                )
+            else:
+                logger.info(
+                    "rendu Jina d'une page de défi toujours inexploitable pour %s",
+                    url,
+                )
     raise error
 
 
@@ -1053,6 +1299,7 @@ def _pdf_pages(
     try:
         metadata = reader.metadata
         title = (getattr(metadata, "title", None) or "").strip() if metadata else ""
+        title = _html.unescape(title)
     except Exception as e:  # métadonnées illisibles : le titre vaut l'URL
         logger.info("métadonnées PDF illisibles: %s", e)
     total = len(reader.pages)
@@ -1305,6 +1552,7 @@ async def extract_page_content(
                 raise _refusal_error(url, status) from e
             raise
         text, date, title = jina
+        _check_soft_404(url, title, text, min_trafilatura_chars)
         return _remember(title, text, date)
 
     if _is_pdf_document(content_type, body):
@@ -1361,6 +1609,7 @@ async def extract_page_content(
             text, jina_date, jina_title = jina
             date = date or jina_date
             title = title or jina_title
+    _check_soft_404(url, title, text, min_trafilatura_chars)
     return _remember(title, text, date)
 
 
@@ -1421,6 +1670,25 @@ def html_to_passages(
     return out
 
 
+def _split_passages_worker(
+    text: str,
+    url: str,
+    title: str,
+    date: Optional[str],
+    passage_chars: int,
+) -> dict:
+    """Découpe en passages dans un processus ouvrier (fonction picklable)."""
+    return {
+        "passages": html_to_passages(
+            text,
+            url=url,
+            title=title,
+            date=date,
+            passage_chars=passage_chars,
+        )
+    }
+
+
 async def scrape_urls(
     urls: list[str],
     *,
@@ -1446,7 +1714,9 @@ async def scrape_urls(
     Retourne (passages, erreurs) où chaque passage est un dict
     {text, url, title, date} et chaque erreur {url, error} — plus ``code``
     quand l'échec porte un code stable (``captcha_wall``, ``rate_limited``,
-    ``access_denied``, ``pdf_extraction_failed``, ``pdf_unsupported``).
+    ``access_denied``, ``pdf_extraction_failed``, ``pdf_unsupported``,
+    ``html_too_large``, ``html_too_deep``, ``html_too_many_tags``,
+    ``extraction_worker_died``, ``soft_404``).
     ``use_cache`` à False ignore le cache de pages (bouton « ignorer le
     cache »). Un PDF est lu localement sur ``pdf_max_pages`` pages (les mieux
     classées par BM25 pour ``query``) en ``pdf_budget_s`` secondes ; ses
@@ -1528,16 +1798,17 @@ async def scrape_urls(
                     raise ValueError(
                         "contenu non exploitable (habillage du site seulement)"
                     )
-                # découpage en passages : même calcul pur, hors de la boucle
-                split = functools.partial(
-                    html_to_passages,
+                # découpage en passages : calcul pur, dans le processus ouvrier
+                split = await _run_in_extract_pool(
+                    url,
+                    _split_passages_worker,
                     text,
-                    url=url,
-                    title=title,
-                    date=date,
-                    passage_chars=passage_chars,
+                    url,
+                    title,
+                    date,
+                    passage_chars,
                 )
-                pages = await loop.run_in_executor(_CPU_POOL, split)
+                pages = split["passages"]
                 if not pages and not looks_like_page_chrome(text):
                     # texte présent mais aucune phrase exploitable : même cause
                     raise ValueError("contenu non exploitable (aucun passage)")

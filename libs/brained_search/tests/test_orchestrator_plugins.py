@@ -676,7 +676,10 @@ class Llm1RoutingTests(_Base):
         first = next(p for p in plugin_passages if p.source == "plugin:demo/passage")
         self.assertEqual(first.text, passage_text)
         self.assertEqual(first.quote, passage_text[:300])
-        self.assertEqual(first.metadata, {"plugin": "demo_llm1"})
+        self.assertEqual(
+            {k: v for k, v in first.metadata.items() if k != "scoring"},
+            {"plugin": "demo_llm1"},
+        )
         document_parts = [
             p for p in plugin_passages if p.source == "plugin:demo/document"
         ]

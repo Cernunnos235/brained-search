@@ -441,6 +441,7 @@ class SearchMemory:
             return self.store.recall(
                 (brief or "")[: max(1, int(self.config.memory_recall_brief_chars))],
                 k=int(k or self.config.memory_recall_k),
+                min_similarity=float(self.config.memory_min_similarity),
                 embedder=self.embedder,
                 embed_model=self.embed_model,
                 freshness=freshness,

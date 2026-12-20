@@ -497,6 +497,15 @@ _COMMERCIAL_MARKERS = (
     "/pricing",
     "/tarifs",
 )
+# Hôtes de comparateurs / palmarès : motif sur le nom d'hôte seulement (le
+# chemin ``/comparateur`` d'un site officiel ne déclenche rien). Le préfixe
+# ``meilleurs-`` s'accroche au début d'une étiquette ; ``comparateur`` est une
+# étiquette délimitée par les tirets (``le-comparateur.fr``,
+# ``comparateur-xyz.fr``). ``root_domain`` retire déjà ``www.`` : les hôtes
+# exacts couvrent aussi leur forme ``www.``.
+_COMMERCIAL_HOST_PREFIXES = ("meilleurs-",)
+_COMMERCIAL_HOST_LABELS = ("comparateur",)
+_COMMERCIAL_HOSTS = ("moicombien.fr", "maniaques.fr")
 
 
 # Hôtes jamais exploitables en texte : plateformes vidéo (le prompt le demande
@@ -613,6 +622,17 @@ def guess_page_type(url: str, country: str = "auto", lang: Optional[str] = None)
     host = root_domain(low)
     if any(marker in low for marker in _COMMERCIAL_MARKERS):
         return "commercial"
+    labels = host.split(".")
+    if (
+        any(label.startswith(p) for label in labels for p in _COMMERCIAL_HOST_PREFIXES)
+        or any(
+            token in _COMMERCIAL_HOST_LABELS
+            for label in labels
+            for token in label.split("-")
+        )
+        or host in _COMMERCIAL_HOSTS
+    ):
+        return "commercial"
     if authority_tier(url, country, lang) in ("official", "institutional"):
         return "official"
     if host.endswith(_OFFICIAL_SUFFIXES):
@@ -715,6 +735,7 @@ def rule_based_select(
     exclude_domains: list[str] | None = None,
     max_per_domain: int = 2,
     freshness: str | None = None,
+    fallback: bool = True,
 ) -> URLSelection:
     """Repli déterministe sans LLM.
 
@@ -774,13 +795,17 @@ def rule_based_select(
             rejected.append({"url": hit.url, "reason": "quota domaine atteint"})
             continue
         domain_count[domain] = domain_count.get(domain, 0) + 1
+        reason = (
+            f"règles : score {value:.2f} "
+            f"(rang moteur #{rank + 1}, domaine diversifié)"
+        )
+        if fallback:
+            # seul le vrai repli (appel direct, used_fallback=True) porte « repli »
+            reason = f"repli {reason}"
         selected.append(
             {
                 "url": hit.url,
-                "reason": (
-                    f"repli règles : score {value:.2f} "
-                    f"(rang moteur #{rank + 1}, domaine diversifié)"
-                ),
+                "reason": reason,
                 # mêmes métadonnées que la voie sel_LLM (note ramenée sur 10)
                 "score": normalize_score(round(value * 10, 1)),
                 "page_type": guess_page_type(hit.url),
@@ -942,6 +967,7 @@ def _ranked_candidates(
         exclude_domains=exclude_domains,
         max_per_domain=max(1, len(hits)),
         freshness=freshness,
+        fallback=False,
     )
     return ranked.selected
 

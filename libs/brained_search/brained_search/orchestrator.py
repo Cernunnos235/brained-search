@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import functools
+import html
 import logging
 import os
 import time
@@ -91,6 +92,7 @@ from .fusion import (
     dedupe_by_text,
     dedupe_near_duplicates,
     freshness_factor,
+    is_before_time_range,
     most_restrictive_time_range,
     parse_date,
     rrf,
@@ -107,6 +109,7 @@ from .llm1 import (
 )
 from .llm2 import (
     SelLLMSettings,
+    _url_keys,
     call_llm,
     expand_queries,
     guess_page_type,
@@ -231,6 +234,25 @@ MAX_TRACKED_SEARCHES = 32
 # Poids RRF : les requêtes demandées comptent plus que les variantes générées
 # par sel_LLM (une URL trouvée par plusieurs requêtes cumule les contributions).
 VARIANT_WEIGHT = 0.7
+
+# Un passage commercial cède la place à une source informative.
+# Mesuré : le comparateur 32.2 × 0.8 = 25.8 passe derrière l'officiel
+# 20.9 × 1.3 = 27.2 (voir RERANK_BOOST dans authority.py).
+COMMERCIAL_PENALTY = 0.8
+
+#: Expressions (minuscules) signalant une page d'affiliation : au moins deux
+#: distinctes dans le titre et les 3000 premiers caractères du texte rendent
+#: la page commerciale même si son hôte est inconnu.
+AFFILIATE_PHRASES = (
+    "liens affiliés",
+    "lien affilié",
+    "partenaire amazon",
+    "programme de partenariat",
+    "commission sur les achats",
+    "sans frais supplémentaires",
+    "affiliate links",
+    "as an amazon associate",
+)
 
 # URL de réserve : la présélection vise ``max_urls + RESERVE_URLS``. Les pages
 # qui échouent (HTTP, délai, robots) sont remplacées par les suivantes de la
@@ -399,9 +421,12 @@ def effective_settings(
             )
         ),
         max_passages_per_domain=int(
-            opts.max_passages_per_domain
-            if opts.max_passages_per_domain is not None
-            else config.max_passages_per_domain
+            _pick(
+                opts.max_passages_per_domain,
+                profile,
+                "max_per_domain",
+                config.max_passages_per_domain,
+            )
         ),
         use_llm2=bool(opts.use_llm2),
         use_cache=bool(opts.use_cache),
@@ -481,11 +506,27 @@ def _format_raw_answer(
 ENOUGH_CANDIDATE_SLACK = 12
 
 
-def _enough_hits(settings: "EffectiveSettings") -> int:
+#: Plafond d'arrêt anticipé pour les groupes ``news`` : GDELT est lent
+#: (environ 5 s entre appels), il doit pouvoir rendre sa réponse plafonnée
+#: avant que la vague ne l'annule.
+EARLY_STOP_HITS_NEWS = 40
+
+
+def _enough_hits(settings: "EffectiveSettings", category: str = "general") -> int:
     """Nombre de résultats au-delà duquel la vague n'attend plus les traînards."""
-    return max(1, int(settings.max_urls) + int(settings.reserve_urls)) + (
+    enough = max(1, int(settings.max_urls) + int(settings.reserve_urls)) + (
         ENOUGH_CANDIDATE_SLACK
     )
+    if (category or "").strip().lower() == "news":
+        return max(enough, EARLY_STOP_HITS_NEWS)
+    return enough
+
+
+def _with_search_budget(provider, kwargs: dict, budget_s: Optional[float]) -> dict:
+    """Ajoute ``budget_s`` au fournisseur qui déclare ``accepts_budget = True``."""
+    if budget_s is None or getattr(provider, "accepts_budget", False) is not True:
+        return kwargs
+    return {**kwargs, "budget_s": float(budget_s)}
 
 
 def _selection_route(asked_llm: bool, used_fallback: bool) -> str:
@@ -989,6 +1030,45 @@ class UnifiedSearchOrchestrator:
         block = self._parallel_blocks.get(search_id or "")
         return dict(block) if block else {}
 
+    @staticmethod
+    def _prune_parallel_block(block: dict, passages: list) -> dict:
+        """Retire du bloc Parallel les items dont l'URL est déjà un passage.
+
+        Le bloc reste **hors** des passages (4.md §4.43), mais un même résultat
+        n'est pas servi deux fois : seuls les items dont l'URL normalisée n'est
+        portée par aucun passage sont gardés, dans l'ordre et le texte reçus.
+        Les passages peuvent être des ``Passage`` ou des dicts sérialisés.
+        """
+        if not block:
+            return block
+        items = block.get("items")
+        if not items:
+            return block
+        served: set[str] = set()
+        for passage in passages or []:
+            if isinstance(passage, dict):
+                urls = (passage.get("url"), passage.get("source"))
+            else:
+                urls = (getattr(passage, "url", None), getattr(passage, "source", None))
+            for url in urls:
+                if url:
+                    served.add(_url_keys(str(url))[1])
+        kept: list = []
+        for item in items:
+            if (
+                isinstance(item, dict)
+                and item.get("url")
+                and _url_keys(str(item["url"]))[1] in served
+            ):
+                continue
+            if isinstance(item, dict) and isinstance(item.get("title"), str):
+                # titre affiché : entités HTML décodées une seule fois, ici
+                item = {**item, "title": html.unescape(item["title"])}
+            kept.append(item)
+        if len(kept) == len(items) and kept == items:
+            return block
+        return {**block, "items": kept}
+
     def _store_parallel_block(self, search_id: str, block: dict) -> None:
         """Mémorise le bloc Parallel d'une recherche (FIFO bornée).
 
@@ -1284,6 +1364,7 @@ class UnifiedSearchOrchestrator:
                 url=hit.url,
                 title=hit.title,
                 date=hit.published,
+                date_source="engine" if hit.published else "none",
                 metadata={"provider": PARALLEL_PROVIDER},
             )
             for index, hit in enumerate(hits, start=1)
@@ -1822,6 +1903,8 @@ class UnifiedSearchOrchestrator:
         relay_kwargs: dict,
         trace: Trace,
         errors: list[PartialError],
+        *,
+        budget_s: Optional[float] = None,
     ) -> list[SearchHit]:
         """API scientifique d'abord, moteur SearXNG du même nom en relais.
 
@@ -1849,7 +1932,11 @@ class UnifiedSearchOrchestrator:
         if hits:
             return hits
         try:
-            relayed = await self.base_web_provider().search(query, **relay_kwargs)
+            relay_provider = self.base_web_provider()
+            relayed = await relay_provider.search(
+                query,
+                **_with_search_budget(relay_provider, relay_kwargs, budget_s),
+            )
         except Exception as exc:
             detail = str(exc) or exc.__class__.__name__
             errors.append(
@@ -2213,6 +2300,8 @@ class UnifiedSearchOrchestrator:
         errors: list[PartialError],
         failed_name: str,
         failure: BaseException,
+        *,
+        budget_s: Optional[float] = None,
     ) -> tuple[list[SearchHit], str]:
         """Rejoue sur l'API à quota suivante un appel qui vient d'échouer.
 
@@ -2253,7 +2342,10 @@ class UnifiedSearchOrchestrator:
         if PAID_HEDGE_DELAY_S <= 0 or len(relays) < 2:
             for name, provider in relays:
                 try:
-                    hits = await provider.search(query, **kwargs)
+                    hits = await provider.search(
+                        query,
+                        **_with_search_budget(provider, kwargs, budget_s),
+                    )
                 except Exception as exc:
                     _record_failure(name, exc)
                     continue
@@ -2269,7 +2361,14 @@ class UnifiedSearchOrchestrator:
             """Démarre le relais ``index`` et repousse l'échéance du hedge."""
             nonlocal next_index, hedge_deadline
             name, provider = relays[index]
-            pending[asyncio.create_task(provider.search(query, **kwargs))] = name
+            pending[
+                asyncio.create_task(
+                    provider.search(
+                        query,
+                        **_with_search_budget(provider, kwargs, budget_s),
+                    )
+                )
+            ] = name
             next_index = index + 1
             hedge_deadline = time.monotonic() + PAID_HEDGE_DELAY_S
 
@@ -2637,11 +2736,14 @@ class UnifiedSearchOrchestrator:
             """
             serp = serp_provider
             assert serp is not None  # _serp n'est créé qu'avec un SERP ouvert
+            budget = max(0.5, search_left())
             try:
-                return await serp.search(query, **kwargs)
+                return await serp.search(
+                    query, **_with_search_budget(serp, kwargs, budget)
+                )
             except Exception as exc:
                 hits, relay = await self._relay_paid_call(
-                    query, kwargs, relays, errors, serp_name, exc
+                    query, kwargs, relays, errors, serp_name, exc, budget_s=budget
                 )
                 if not relay:
                     raise
@@ -2660,7 +2762,12 @@ class UnifiedSearchOrchestrator:
             baidu = baidu_provider
             assert baidu is not None  # _baidu n'est créé qu'avec le canal chinois
             try:
-                return await baidu.search(query, **kwargs)
+                return await baidu.search(
+                    query,
+                    **_with_search_budget(
+                        baidu, kwargs, max(0.5, search_left())
+                    ),
+                )
             except Exception as exc:
                 errors.append(
                     PartialError(
@@ -2777,6 +2884,9 @@ class UnifiedSearchOrchestrator:
                             "freshness": group.time_range,
                         }
                     )
+            # budget de l'étape encore disponible, partagé par les appels de
+            # cette vague (les fournisseurs qui l'acceptent le reçoivent)
+            budget = max(0.5, search_left())
             for spec in specs:
                 name = spec["provider"]
                 # plafond du plan ``general`` quand il y en a un, sinon celui
@@ -2904,30 +3014,48 @@ class UnifiedSearchOrchestrator:
                                 self._api_then_searxng(
                                     name,
                                     group.query,
-                                    lambda provider=provider: provider.search(
-                                        group.query, **kwargs
+                                    lambda provider=provider, api_kwargs=_with_search_budget(
+                                        provider, kwargs, budget
+                                    ): provider.search(
+                                        group.query, **api_kwargs
                                     ),
                                     _api_relay_kwargs(group, relay),
                                     trace,
                                     errors,
+                                    budget_s=budget,
                                 ),
                             )
                         )
                     else:
-                        calls.append((provider, provider.search(group.query, **kwargs)))
+                        calls.append(
+                            (
+                                provider,
+                                provider.search(
+                                    group.query,
+                                    **_with_search_budget(provider, kwargs, budget),
+                                ),
+                            )
+                        )
                 else:
-                    calls.append((provider, provider.search(group.query, **kwargs)))
+                    calls.append(
+                        (
+                            provider,
+                            provider.search(
+                                group.query,
+                                **_with_search_budget(provider, kwargs, budget),
+                            ),
+                        )
+                    )
             if not calls:
                 return []
             # quota de l'étape : les fournisseurs lents sont coupés, les
             # résultats déjà arrivés sont conservés (``asyncio.gather`` les
             # perdait tous en cas d'échéance). C'est le **reste** de l'enveloppe
             # de recherche, pas un plafond neuf par ensemble.
-            budget = max(0.5, search_left())
             tasks = {asyncio.create_task(coro): provider for provider, coro in calls}
             try:
                 done, pending = await self._wait_enough(
-                    set(tasks), budget, _enough_hits(settings)
+                    set(tasks), budget, _enough_hits(settings, group.category)
                 )
             except asyncio.CancelledError:
                 # deadline de la recherche : aucun appel de fournisseur ne doit
@@ -3384,6 +3512,7 @@ class UnifiedSearchOrchestrator:
                     tag=domain_tag,
                     params=dict(opts.anysearch_params or {}),
                 )
+            search_kwargs = _with_search_budget(provider, call_kwargs, budget)
             relay = relay_engine(provider.name) if provider.name in API_ENGINES else ""
             if relay:
                 # API d'abord, moteur SearXNG du même nom en relais (§4.35,
@@ -3392,7 +3521,7 @@ class UnifiedSearchOrchestrator:
                 coro = self._api_then_searxng(
                     provider.name,
                     q,
-                    lambda: provider.search(q, **call_kwargs),
+                    lambda: provider.search(q, **search_kwargs),
                     dict(
                         call_kwargs,
                         max_results=settings.results_per_query,
@@ -3402,9 +3531,10 @@ class UnifiedSearchOrchestrator:
                     ),
                     trace,
                     errors,
+                    budget_s=budget,
                 )
             else:
-                coro = provider.search(q, **call_kwargs)
+                coro = provider.search(q, **search_kwargs)
             try:
                 return await asyncio.wait_for(coro, timeout=budget)
             except asyncio.TimeoutError:
@@ -3425,7 +3555,13 @@ class UnifiedSearchOrchestrator:
                 if not is_serp or not relays:
                     raise
                 hits, relay = await self._relay_paid_call(
-                    q, call_kwargs, relays, errors, serp_name, exc
+                    q,
+                    call_kwargs,
+                    relays,
+                    errors,
+                    serp_name,
+                    exc,
+                    budget_s=budget,
                 )
                 if not relay:
                     raise
@@ -3994,6 +4130,35 @@ class UnifiedSearchOrchestrator:
         # sélection les retient)
         raw_passages: list[dict] = []
         scrape_errors: list[dict] = []
+        skipped_out_of_window: set[str] = set()
+
+        def _keep_scraped_page(page: dict) -> bool:
+            """Écarte une page lue dont la date précède la fenêtre demandée.
+
+            La date du moteur ne suffit pas : une page datée de 2024 sous une
+            demande « semaine » ne doit pas devenir un passage. La page est
+            comptée comme manquante pour que la réserve en lise une autre.
+            """
+            if (
+                global_freshness
+                and global_freshness != "any"
+                and is_before_time_range(page.get("date"), global_freshness) is True
+            ):
+                url = page.get("url", "")
+                skipped_out_of_window.add(url)
+                scrape_errors.append(
+                    {
+                        "url": url,
+                        "error": (
+                            f"page datée du {page.get('date')} antérieure à la "
+                            f"période {global_freshness}"
+                        ),
+                        "code": "out_of_window",
+                    }
+                )
+                return False
+            return True
+
         if speculative_tasks:
             # Aucune attente du budget du pari : à cet instant le modèle a
             # répondu, et chaque seconde passée à attendre une page en vol est
@@ -4022,25 +4187,34 @@ class UnifiedSearchOrchestrator:
                 len(speculative_pending),
                 time.monotonic() - speculative_started,
             )
-            raw_passages = [p for p in speculative_pages if p.get("url") in set(urls)]
+            raw_passages = [
+                p
+                for p in speculative_pages
+                if p.get("url") in set(urls) and _keep_scraped_page(p)
+            ]
         scraped = {p["url"] for p in raw_passages}
         # pages servies par la mémoire : elles comptent comme lues sans avoir
         # été scrapées (le texte a été payé lors d'une recherche précédente)
         served_from_memory: list[str] = []
         for url in urls:
             page = memory_known.get(url)
-            if page is not None and url not in scraped:
+            if page is not None and url not in scraped and _keep_scraped_page(page):
                 raw_passages.append(page)
                 scraped.add(url)
                 served_from_memory.append(url)
         if served_from_memory:
             trace.memory["urls_from_memory"] = sorted(served_from_memory)
-        missing = [u for u in urls if u not in scraped]
+        missing = [
+            u
+            for u in urls
+            if u not in scraped and u not in skipped_out_of_window
+        ]
         if missing:
-            pages, scrape_errors = await scrape_urls(
+            pages, main_errors = await scrape_urls(
                 missing, budget_s=max(1.0, scrape_left()), **scrape_kwargs
             )
-            raw_passages.extend(pages)
+            scrape_errors.extend(main_errors)
+            raw_passages.extend(p for p in pages if _keep_scraped_page(p))
         scraped = {p["url"] for p in raw_passages}
         [u for u in urls if u not in scraped]
         # la vague de réserve partage le quota de l'étape : elle ne relance pas
@@ -4081,7 +4255,7 @@ class UnifiedSearchOrchestrator:
                 reserve_batch, budget_s=left, **scrape_kwargs
             )
             for page in reserve_pages:
-                if page["url"] not in kept_reserve:
+                if page["url"] not in kept_reserve and _keep_scraped_page(page):
                     kept_reserve.add(page["url"])
                     raw_passages.append(page)
             scrape_errors.extend(reserve_errors)
@@ -4093,6 +4267,7 @@ class UnifiedSearchOrchestrator:
         if plugin_task is not None:
             plugin_pages, plugin_errors = await plugin_task
             scrape_errors.extend(plugin_errors)
+            plugin_pages = [p for p in plugin_pages if _keep_scraped_page(p)]
         # durée réelle de la lecture, plafond reçu à côté : c'est le seul moyen
         # de voir qu'une étape prend tout le reste de la deadline (4.md §4.46)
         trace.stages["scrape"] = round(time.monotonic() - scrape_started, 2)
@@ -4158,6 +4333,11 @@ class UnifiedSearchOrchestrator:
                     url=p["url"],
                     title=p.get("title") or "",
                     date=p.get("date") or info.get("date"),
+                    date_source=(
+                        "page"
+                        if p.get("date")
+                        else ("engine" if info.get("date") else "none")
+                    ),
                     page_label=page_label,
                     metadata={
                         "selection": {
@@ -4194,6 +4374,7 @@ class UnifiedSearchOrchestrator:
                     url=url,
                     title=p.get("title") or plugin_titles.get(normalize_url(url), ""),
                     date=p.get("date"),
+                    date_source="page" if p.get("date") else "none",
                     metadata={
                         "selection": {
                             "plugin": owner,
@@ -4262,8 +4443,10 @@ class UnifiedSearchOrchestrator:
             scores = bm25_scores(query_hint, [p.text for p in allp])
             for p, s in zip(allp, scores):
                 p.rerank_score = s
+        scoring_kind = "reranker" if reranked else "bm25"
         # un score de 0 est un score valide : ne pas le remplacer par le rang
         for i, p in enumerate(allp, start=1):
+            p.metadata["scoring"] = {"kind": scoring_kind}
             if not p.rerank_score:
                 p.rerank_score = 1.0 / (60 + i)
         for p in allp:
@@ -4292,6 +4475,35 @@ class UnifiedSearchOrchestrator:
                 provenance = (p.metadata or {}).get("provenance") or {}
                 tier = provenance.get("authority_tier") or ""
                 p.rerank_score *= boosts.get(tier, 1.0)
+        # pénalité commerciale : seulement au rerank, la sélection sel_LLM ne
+        # change pas ; le type de page vient de la sélection quand elle l'a
+        # fourni, sinon de l'URL (``guess_page_type``). Une page d'affiliation
+        # sur un hôte inconnu est reconnue par ses mentions explicites ; les
+        # sites du registre (officiel, institutionnel, référence) en sont
+        # protégés.
+        for p in allp:
+            if p.kind != "web":
+                continue
+            selection = (p.metadata or {}).get("selection") or {}
+            page_type = selection.get("page_type") or guess_page_type(
+                p.url or p.source or ""
+            )
+            commercial = page_type == "commercial"
+            provenance = (p.metadata or {}).get("provenance") or {}
+            if provenance.get("authority_tier") not in (
+                "official",
+                "institutional",
+                "reference",
+            ):
+                haystack = f"{p.title or ''} {(p.text or '')[:3000]}".lower()
+                if (
+                    sum(1 for phrase in AFFILIATE_PHRASES if phrase in haystack)
+                    >= 2
+                ):
+                    commercial = True
+                    p.metadata["commercial_signal"] = "affiliate_text"
+            if commercial:
+                p.rerank_score *= COMMERCIAL_PENALTY
         allp.sort(key=lambda p: p.rerank_score, reverse=True)
         # une page très longue ne doit pas remplir tout le contexte
         allp = cap_per_source(
@@ -4611,6 +4823,9 @@ class UnifiedSearchOrchestrator:
                     url=url or None,
                     title=str(getattr(hit, "title", "") or ""),
                     date=str(getattr(hit, "published_at", "") or "") or None,
+                    date_source=(
+                        "page" if getattr(hit, "published_at", None) else "none"
+                    ),
                     metadata={
                         "memory": {
                             "hit_id": getattr(hit, "id", ""),
@@ -4945,13 +5160,16 @@ class UnifiedSearchOrchestrator:
         trace.duration_s = round(time.monotonic() - start, 2)
         trace.tokens = {"synthesis": "skipped (raw)"}
         self.register_passages(search_id, passages)
+        parallel_results = self._prune_parallel_block(
+            self.parallel_results_for(search_id), passages
+        )
         result = SearchResult(
             search_id=search_id,
             answer=_format_raw_answer(request.brief, passages, errors),
             passages=passages,
             partial_errors=errors,
             plugin_results=self._plugin_results_for(search_id),
-            parallel_results=self.parallel_results_for(search_id),
+            parallel_results=parallel_results,
             trace=trace,
             request={
                 "profile": request.profile,

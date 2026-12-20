@@ -422,6 +422,70 @@ class PageCacheFreshnessTests(unittest.TestCase):
                     self.assertEqual(kwargs.get("page_cache_ttl_s"), expected)
 
 
+class ScrapedPageTimeWindowTests(unittest.IsolatedAsyncioTestCase):
+    async def _scrape(self, page_date):
+        config = BrainedSearchConfig(
+            llm1=None,
+            llm2=None,
+            keenable_enabled=False,
+            unpaywall_enabled=False,
+        )
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
+        request = _request_with_groups(
+            [WebQuery(keywords=["page"], time_range="week")]
+        )
+        settings = _settings(request, config)
+        hit = SearchHit(title="page", url="https://old.example/page")
+
+        async def fake_scrape(urls, **kwargs):
+            return (
+                [
+                    {
+                        "url": url,
+                        "text": "contenu de page suffisamment long " * 5,
+                        "title": "t",
+                        "date": page_date,
+                    }
+                    for url in urls
+                ],
+                [],
+            )
+
+        errors = []
+        with mock.patch.object(bs_orch, "scrape_urls", fake_scrape):
+            passages, _ = await orchestrator._scrape_web_hits(
+                request,
+                settings,
+                Trace(),
+                errors,
+                lambda: 10.0,
+                [hit],
+                plugin_scraper_hits=[],
+                plugin_scraper_names={},
+            )
+        return passages, errors
+
+    async def test_scraped_page_before_the_window_is_skipped(self):
+        passages, errors = await self._scrape("2024-01-01")
+        self.assertEqual(passages, [])
+        self.assertTrue(
+            any(
+                e.stage == "scrape"
+                and e.target == "https://old.example/page"
+                and e.code == "out_of_window"
+                for e in errors
+            ),
+            errors,
+        )
+
+    async def test_undated_scraped_page_is_kept(self):
+        passages, errors = await self._scrape(None)
+        self.assertEqual([p.url for p in passages], ["https://old.example/page"])
+        self.assertFalse(
+            any(e.code == "out_of_window" for e in errors), errors
+        )
+
+
 class RunWebTimeRangeTests(unittest.TestCase):
     def _run_web_capture(self, request, config, *, paid=None, lang=None):
         orchestrator = bs_orch.UnifiedSearchOrchestrator(config)

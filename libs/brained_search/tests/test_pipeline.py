@@ -61,6 +61,7 @@ from brained_search.models import (  # noqa: E402
     Passage,
     SearchOptions,
     SearchRequest,
+    Trace,
     limit_languages,
 )
 from brained_search.providers.base import SearchHit  # noqa: E402
@@ -287,6 +288,26 @@ class PresetAndToggleTests(unittest.TestCase):
         )
         self.assertEqual(settings.max_passages_per_url, 3)
 
+    def test_max_per_domain_follows_the_profile(self):
+        expected = {"fast": 8, "balanced": 10, "extended": 10}
+        for profile, per_domain in expected.items():
+            settings = bs_orch.effective_settings(
+                _request(), bs_config.PROFILES[profile], bs_config.BrainedSearchConfig()
+            )
+            self.assertEqual(
+                settings.max_passages_per_domain,
+                per_domain,
+                f"profil {profile} : {per_domain} passages max par domaine",
+            )
+
+    def test_explicit_max_passages_per_domain_wins(self):
+        settings = bs_orch.effective_settings(
+            _request(max_passages_per_domain=3),
+            bs_config.PROFILES["fast"],
+            bs_config.BrainedSearchConfig(),
+        )
+        self.assertEqual(settings.max_passages_per_domain, 3)
+
     def test_profile_deadline_reaches_effective_settings(self):
         for profile in ("fast", "balanced", "extended"):
             settings = bs_orch.effective_settings(
@@ -353,6 +374,330 @@ class RerankerToggleTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         # le reranker a rendu les passages inversés : l'ordre est conservé
         self.assertEqual([p.id for p in fused], ["w2", "w1"])
+
+    def test_scorer_is_recorded_in_metadata(self):
+        _, fused = self._run_fuse()
+        self.assertEqual(
+            {p.metadata["scoring"]["kind"] for p in fused}, {"bm25"}
+        )
+        _, fused = self._run_fuse(use_reranker=True)
+        self.assertEqual(
+            {p.metadata["scoring"]["kind"] for p in fused}, {"reranker"}
+        )
+
+
+class CommercialPenaltyTests(unittest.TestCase):
+    """Une page commerciale recule au rerank, sans changer la sélection."""
+
+    @staticmethod
+    def _passages() -> list[Passage]:
+        # mêmes termes de requête et même longueur (BM25 identique) mais
+        # vocabulaire distinct, pour rester deux passages différents au dédoublonnage
+        return [
+            Passage(
+                id="shop",
+                kind="web",
+                text="RAG hybride fusion RRF alpha beta gamma delta epsilon zeta",
+                source="https://www.amazon.fr/dp/x",
+                url="https://www.amazon.fr/dp/x",
+            ),
+            Passage(
+                id="doc",
+                kind="web",
+                text="RAG hybride fusion RRF theta iota kappa lambda mu nu",
+                source="https://example.com/article",
+                url="https://example.com/article",
+            ),
+        ]
+
+    def _run_fuse(self, passages=None):
+        config = bs_config.BrainedSearchConfig()
+        request = _request()
+        settings = bs_orch.effective_settings(
+            request, bs_config.PROFILES["balanced"], config
+        )
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
+        return orchestrator._fuse_and_rerank(
+            request, settings, [], passages or self._passages()
+        )
+
+    def test_commercial_penalty_is_eight_tenths(self):
+        self.assertEqual(bs_orch.COMMERCIAL_PENALTY, 0.8)
+
+    def test_commercial_page_ranks_behind_an_informative_page(self):
+        self.assertEqual(
+            bs_llm2.guess_page_type("https://www.amazon.fr/dp/x"), "commercial"
+        )
+        fused = self._run_fuse()
+        self.assertEqual([p.id for p in fused], ["doc", "shop"])
+
+    def test_selection_page_type_is_used_before_the_url(self):
+        passages = self._passages()
+        # URL neutre : seul le type fourni par la sélection marque la page
+        passages[0].source = passages[0].url = "https://example.org/fiche"
+        passages[0].metadata["selection"] = {"page_type": "commercial"}
+        passages[1].source = passages[1].url = "https://example.com/article"
+        fused = self._run_fuse(passages)
+        self.assertEqual([p.id for p in fused], ["doc", "shop"])
+
+    def _affiliate_score(self, passages):
+        config = bs_config.BrainedSearchConfig()
+        request = _request(authority_mode="off")
+        settings = bs_orch.effective_settings(
+            request, bs_config.PROFILES["balanced"], config
+        )
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
+        return orchestrator._fuse_and_rerank(request, settings, [], passages)[0]
+
+    @staticmethod
+    def _affiliate_page(text, tier=None):
+        passage = Passage(
+            id="aff",
+            kind="web",
+            text=text,
+            source="https://inconnu.example/page",
+            url="https://inconnu.example/page",
+            title="Guide",
+        )
+        passage.metadata["selection"] = {"page_type": "press"}
+        if tier:
+            passage.metadata["provenance"] = {"authority_tier": tier}
+        return passage
+
+    def test_two_affiliate_phrases_penalize_an_unknown_host(self):
+        text = (
+            "RAG hybride fusion RRF alpha beta gamma delta "
+            "Nos liens affiliés et notre programme de partenariat."
+        )
+        reference = self._affiliate_page(text, "reference")
+        affiliate = self._affiliate_page(text)
+        reference_score = self._affiliate_score([reference]).rerank_score
+        affiliate_score = self._affiliate_score([affiliate]).rerank_score
+        self.assertAlmostEqual(affiliate_score, reference_score * 0.8)
+        self.assertEqual(
+            affiliate.metadata.get("commercial_signal"), "affiliate_text"
+        )
+        self.assertEqual(affiliate.metadata["selection"]["page_type"], "press")
+        self.assertNotIn("commercial_signal", reference.metadata)
+
+    def test_one_phrase_or_registry_tier_skips_the_affiliate_rule(self):
+        one_phrase = (
+            "RAG hybride fusion RRF alpha beta gamma delta "
+            "Nos liens affiliés."
+        )
+        plain = self._affiliate_page(one_phrase)
+        reference = self._affiliate_page(one_phrase, "reference")
+        self.assertAlmostEqual(
+            self._affiliate_score([plain]).rerank_score,
+            self._affiliate_score([reference]).rerank_score,
+        )
+        self.assertNotIn("commercial_signal", plain.metadata)
+
+        two_phrases = (
+            "RAG hybride fusion RRF alpha beta gamma delta "
+            "Nos liens affiliés et notre programme de partenariat."
+        )
+        penalized_page = self._affiliate_page(two_phrases)
+        protected_page = self._affiliate_page(two_phrases, "reference")
+        penalized = self._affiliate_score([penalized_page]).rerank_score
+        protected = self._affiliate_score([protected_page]).rerank_score
+        self.assertAlmostEqual(protected, penalized / 0.8)
+        self.assertNotIn("commercial_signal", protected_page.metadata)
+
+
+class EarlyStopNewsTests(unittest.IsolatedAsyncioTestCase):
+    def _fast_settings(self):
+        request = _request().model_copy(update={"profile": "fast"})
+        return bs_orch.effective_settings(
+            request, bs_config.PROFILES["fast"], bs_config.BrainedSearchConfig()
+        )
+
+    async def test_twenty_two_hits_stop_general_but_not_news(self):
+        settings = self._fast_settings()
+        self.assertEqual(bs_orch._enough_hits(settings), 22)
+        self.assertEqual(bs_orch._enough_hits(settings, "general"), 22)
+        self.assertEqual(bs_orch._enough_hits(settings, "news"), 40)
+
+        async def run(category):
+            enough = bs_orch._enough_hits(settings, category)
+            fast = asyncio.create_task(asyncio.sleep(0, result=[object()] * 22))
+            slow = asyncio.create_task(asyncio.sleep(0.1, result=[object()] * 20))
+            done, pending = await bs_orch.UnifiedSearchOrchestrator._wait_enough(
+                {fast, slow}, 5.0, enough
+            )
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            return len(done), len(pending)
+
+        self.assertEqual(await run("general"), (1, 1))
+        self.assertEqual(await run("news"), (2, 0))
+
+
+class SearchBudgetPassingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_budget_accepting_provider_receives_stage_budget(self):
+        class _BudgetProvider:
+            name = "budget"
+            accepts_budget = True
+
+            def __init__(self):
+                self.calls = []
+
+            async def search(self, query, **kwargs):
+                self.calls.append(kwargs)
+                return [
+                    SearchHit(
+                        title="t", url="https://budget.example/", snippet="s"
+                    )
+                ]
+
+        class _PlainProvider:
+            name = "plain"
+
+            def __init__(self):
+                self.calls = []
+
+            async def search(self, query, **kwargs):
+                self.calls.append(kwargs)
+                return [
+                    SearchHit(
+                        title="t", url="https://plain.example/", snippet="s"
+                    )
+                ]
+
+        async def run(provider):
+            config = bs_config.BrainedSearchConfig(
+                search_provider=provider,
+                llm1=None,
+                llm2=None,
+                keenable_enabled=False,
+                unpaywall_enabled=False,
+            )
+            orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
+            request = SearchRequest(
+                brief="brief de recherche assez long",
+                keyword_sets=[["budget"]],
+                sources=["web"],
+                options=SearchOptions(
+                    use_llm2=False,
+                    anysearch_enabled=False,
+                    paid_web=False,
+                ),
+            )
+            settings = bs_orch.effective_settings(
+                request, bs_config.PROFILES["fast"], config
+            )
+
+            async def fake_scrape_web_hits(*args, **kwargs):
+                return [], []
+
+            with mock.patch.object(
+                orchestrator, "_scrape_web_hits", fake_scrape_web_hits
+            ):
+                await orchestrator._run_web(
+                    request,
+                    settings,
+                    Trace(),
+                    lambda: 10.0,
+                    plugin_outputs=None,
+                )
+            return provider.calls, settings
+
+        calls, settings = await run(_BudgetProvider())
+        self.assertTrue(calls)
+        for kwargs in calls:
+            self.assertIn("budget_s", kwargs)
+            self.assertLessEqual(
+                kwargs["budget_s"], settings.stage_caps["search"]
+            )
+
+        plain_calls, _ = await run(_PlainProvider())
+        self.assertTrue(plain_calls)
+        for kwargs in plain_calls:
+            self.assertNotIn("budget_s", kwargs)
+        self.assertTrue(bs_orch.GdeltProvider.accepts_budget)
+
+
+class DateSourceTests(unittest.IsolatedAsyncioTestCase):
+    """``date_source`` dit d'où vient ``date`` sur une page Web."""
+
+    async def test_date_source_names_the_origin_of_the_date(self):
+        hits = [
+            SearchHit(
+                title="Page",
+                url="https://page.example/a",
+                snippet="rag",
+                engine="bing",
+                published="2020-02-02",
+            ),
+            SearchHit(
+                title="Moteur",
+                url="https://engine.example/b",
+                snippet="rag",
+                engine="bing",
+                published="2021-03-03",
+            ),
+            SearchHit(
+                title="Aucune",
+                url="https://none.example/c",
+                snippet="rag",
+                engine="bing",
+            ),
+        ]
+
+        class _Provider:
+            name = "fake"
+
+            async def search(self, query, *, max_results=20, **kwargs):
+                return hits
+
+        page_dates = {
+            "https://page.example/a": "2022-04-04",
+            "https://engine.example/b": None,
+            "https://none.example/c": None,
+        }
+
+        async def fake_scrape(targets, **kwargs):
+            return (
+                [
+                    {
+                        "text": f"contenu de {url} " * 20,
+                        "url": url,
+                        "title": "t",
+                        "date": page_dates.get(url),
+                    }
+                    for url in targets
+                ],
+                [],
+            )
+
+        config = bs_config.BrainedSearchConfig(
+            search_provider=_Provider(), llm1=lambda p: '{"answer": "ok"}'
+        )
+        orchestrator = bs_orch.UnifiedSearchOrchestrator(config)
+        request = _request(max_urls=3, use_llm2=False).model_copy(
+            update={"profile": "fast"}
+        )
+        with mock.patch.object(bs_orch, "scrape_urls", fake_scrape):
+            result = await orchestrator.research(request)
+
+        by_url = {p.url: p for p in result.passages if p.kind == "web"}
+        self.assertEqual(by_url["https://page.example/a"].date, "2022-04-04")
+        self.assertEqual(by_url["https://page.example/a"].date_source, "page")
+        self.assertEqual(by_url["https://engine.example/b"].date, "2021-03-03")
+        self.assertEqual(by_url["https://engine.example/b"].date_source, "engine")
+        self.assertIsNone(by_url["https://none.example/c"].date)
+        self.assertEqual(by_url["https://none.example/c"].date_source, "none")
+        dumped = result.model_dump(mode="json")["passages"]
+        self.assertEqual(
+            {p["url"]: p["date_source"] for p in dumped},
+            {
+                "https://page.example/a": "page",
+                "https://engine.example/b": "engine",
+                "https://none.example/c": "none",
+            },
+        )
 
 
 class ConfigEnvTests(unittest.TestCase):
@@ -811,7 +1156,27 @@ class LLM2Tests(unittest.TestCase):
             set(selection.selected[0]),
             {"url", "reason", "score", "page_type", "date", "time_range"},
         )
-        self.assertTrue(selection.selected[0]["reason"].startswith("repli règles"))
+        self.assertTrue(selection.selected[0]["reason"].startswith("règles :"))
+        self.assertFalse(selection.selected[0]["reason"].startswith("repli"))
+
+    def test_a_model_selected_item_is_not_labelled_as_a_fallback(self):
+        selection = asyncio.run(
+            select_urls(lambda prompt: "2 1", "rag hybride", _pool(3), 2)
+        )
+
+        self.assertFalse(selection.used_fallback)
+        for item in selection.selected:
+            self.assertTrue(item["reason"].startswith("règles :"))
+            self.assertFalse(item["reason"].startswith("repli"))
+
+    def test_a_fallback_item_is_labelled_as_a_fallback(self):
+        selection = asyncio.run(
+            select_urls(lambda prompt: "", "rag hybride", _pool(3), 2)
+        )
+
+        self.assertTrue(selection.used_fallback)
+        for item in selection.selected:
+            self.assertTrue(item["reason"].startswith("repli règles :"))
 
     def test_a_timeout_falls_back_to_rules_without_a_second_model(self):
         calls: list[str] = []

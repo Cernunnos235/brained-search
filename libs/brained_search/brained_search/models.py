@@ -679,6 +679,14 @@ class Passage(BaseModel):
     url: Optional[str] = None
     title: Optional[str] = None
     date: Optional[str] = None
+    date_source: Optional[Literal["page", "engine", "none"]] = Field(
+        None,
+        description=(
+            "origine de ``date`` pour une page Web : ``page`` (date lue par le "
+            "scraper), ``engine`` (date du moteur de recherche seulement) ou "
+            "``none`` (aucune date)"
+        ),
+    )
     page_label: Optional[str] = None
     score: float = 0.0
     rerank_score: float = 0.0

@@ -65,6 +65,10 @@ REGISTRY: dict[str, dict[str, dict[str, tuple[str, ...]]]] = {
             "suffixes": (),
             "hosts": ("oecd.org", "worldbank.org"),
         },
+        "reference": {
+            "suffixes": (),
+            "hosts": ("cnet.com",),
+        },
     },
     "fr": {
         "official": {
@@ -103,6 +107,8 @@ REGISTRY: dict[str, dict[str, dict[str, tuple[str, ...]]]] = {
                 "que-choisir.org",
                 "vidal.fr",
                 "60millions-mag.com",
+                "lesnumeriques.com",
+                "ufc-que-choisir.fr",
                 "previssima.fr",
             ),
         },
@@ -213,8 +219,11 @@ REGISTRY: dict[str, dict[str, dict[str, tuple[str, ...]]]] = {
 #: ``registry`` : les sources officielles passent devant à qualité comparable
 #: sans écraser une page nettement plus pertinente ; ``weighted`` : elles
 #: passent devant, quitte à écraser.
+#: Mesuré avec la pénalité commerciale 0.8 : l'officiel 20.9 × 1.3 = 27.2
+#: passe devant le comparateur 32.2 × 0.8 = 25.8.
 RERANK_BOOST: dict[str, dict[str, float]] = {
-    "registry": {"official": 1.15, "institutional": 1.08, "reference": 1.03},
+    # ``reference`` à 1.15 : un comparateur reconnu pèse plus qu'une page commerciale.
+    "registry": {"official": 1.3, "institutional": 1.08, "reference": 1.15},
     "weighted": {"official": 1.5, "institutional": 1.25, "reference": 1.1},
 }
 

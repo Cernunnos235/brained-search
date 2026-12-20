@@ -51,6 +51,7 @@ PROFILE_KEY_EFFECTS: dict[str, str] = {
     "max_passages": "Plafond de passages envoyés à sum_LLM (contexte de synthèse)",
     "max_tokens": "Budget approximatif de tokens du contexte de sum_LLM",
     "max_passages_per_url": "Profondeur lue dans une même page",
+    "max_per_domain": "Passages retenus par domaine (diversité des sources)",
     "max_keyword_sets": "Ensembles de mots-clés acceptés par la recherche",
     "use_llm2": (
         "Présélection des URL par sel_LLM ; à False, le repli par règles "

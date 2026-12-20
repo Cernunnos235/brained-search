@@ -722,6 +722,13 @@ uv sync                              # workspace + groupe dev
 scripts/run_local.sh                 # idem, avec le SearXNG embarqué (sans Docker)
 ```
 
+Pour un démarrage automatique (service utilisateur, relance après plantage) :
+```bash
+mkdir -p ~/.config/systemd/user && cp deploy/brained-search.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now brained-search.service
+journalctl --user -u brained-search -f   # suivre les journaux
+```
+
 Tests :
 
 ```bash
