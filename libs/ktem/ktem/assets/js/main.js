@@ -31,6 +31,67 @@ function run() {
     nav_bar.appendChild(dark_button);
   }
 
+  // « Travail » à gauche, « Système » à droite : Gradio 4.39 donne à chaque
+  // bouton d'onglet l'identifiant `<elem_id du Tab>-button` (Tabs.svelte), donc
+  // ils sont identifiables sans dépendre de leur ordre. Le premier onglet
+  // système visible porte la poussée à droite ; Resources peut manquer (mode
+  // démo ou SSO), Settings prend alors le relais. Un MutationObserver couvre
+  // les changements de visibilité d'onglets (flux login) et re-rendus : il ne
+  // touche qu'aux classes, jamais à l'ordre des boutons gérés par Svelte.
+  if (!globalThis.brainedHeaderGroups) {
+    const findTabButton = (nav, tab_id, label) =>
+      nav.querySelector("#" + tab_id + "-button") ||
+      Array.from(nav.querySelectorAll("button")).find(
+        (button) => button.textContent.trim() === label
+      ) ||
+      null;
+
+    const applyHeaderGroups = () => {
+      const nav = document.querySelector(".header-bar");
+      if (!nav) return;
+      nav.querySelectorAll("button").forEach((button) => {
+        button.classList.remove(
+          "header-system-start",
+          "system-tab",
+          "header-help-link"
+        );
+      });
+
+      const system_buttons = ["resources-tab", "settings-tab"]
+        .map((tab_id) =>
+          findTabButton(
+            nav,
+            tab_id,
+            tab_id === "resources-tab" ? "Resources" : "Settings"
+          )
+        )
+        .filter((button) => button && button.getClientRects().length > 0);
+      system_buttons.forEach((button) => button.classList.add("system-tab"));
+      if (system_buttons.length > 0) {
+        system_buttons[0].classList.add("header-system-start");
+      }
+
+      // Help devient un lien discret à droite (le bouton Gradio est conservé :
+      // il ouvre toujours l'onglet Help).
+      const help_button = findTabButton(nav, "help-tab", "Help");
+      if (help_button) {
+        help_button.classList.add("header-help-link");
+      }
+    };
+
+    globalThis.brainedHeaderGroups = {
+      apply: applyHeaderGroups,
+      observer: null,
+    };
+  }
+  const header_groups = globalThis.brainedHeaderGroups;
+  header_groups.apply();
+  if (header_groups.observer) {
+    header_groups.observer.disconnect();
+  }
+  header_groups.observer = new MutationObserver(() => header_groups.apply());
+  header_groups.observer.observe(nav_bar, { childList: true });
+
   // add favicon
   const favicon = document.createElement("link");
   // set favicon attributes

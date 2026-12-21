@@ -123,13 +123,21 @@
   --brained-bg: #f6f8fb;
   --brained-panel: #ffffff;
   --brained-panel-hover: #eef2f7;
+  /* champs texte : un ton sous la carte blanche (effet recessed) */
+  --brained-field: #f6f8fb;
   --brained-border: #c7d3e0;
+  --brained-border-hover: #64788c;
+  /* reflet supérieur : réservé au mode sombre, discret */
+  --brained-inset-highlight: transparent;
   --brained-text: #16202e;
   --brained-muted: #64788c;
   --brained-accent: #1ba6bd;
   --brained-on-accent: #ffffff;
   --brained-accent-soft: rgba(27, 166, 189, 0.1);
-  --brained-accent-ring: rgba(27, 166, 189, 0.16);
+  /* action principale : accent en clair, clair sur sombre en sombre */
+  --brained-action: #1ba6bd;
+  --brained-action-hover: #1ba6bd;
+  --brained-on-action: #ffffff;
   --brained-success: #0f9f6e;
   --brained-warning: #b26a00;
   --brained-error: #c22f2f;
@@ -158,17 +166,27 @@
 }
 
 body.dark {
-  /* palette sombre */
+  /* palette sombre, en trois niveaux : fond global, panneaux et cartes,
+     puis champs et éléments interactifs */
   --brained-bg: #070b12;
-  --brained-panel: #0d1420;
-  --brained-panel-hover: #111c2b;
-  --brained-border: #1d2a3b;
+  --brained-panel: #0c121d;
+  --brained-panel-hover: #111a29;
+  /* choix : dans une carte de niveau 1, un champ texte est « en creux »,
+     donc un ton entre le fond global et le panneau (niveau 2 = en-têtes de
+     tableau et survols, trop clair pour une zone de saisie) */
+  --brained-field: #080d16;
+  /* filets translucides : ils suivent la lumière sans dessiner de cadre dur */
+  --brained-border: rgba(230, 237, 245, 0.08);
+  --brained-border-hover: rgba(230, 237, 245, 0.16);
+  --brained-inset-highlight: rgba(255, 255, 255, 0.04);
   --brained-text: #e6edf5;
   --brained-muted: #8fa3b8;
   --brained-accent: #49d6e8;
   --brained-on-accent: #061015;
   --brained-accent-soft: rgba(73, 214, 232, 0.08);
-  --brained-accent-ring: rgba(73, 214, 232, 0.1);
+  --brained-action: #e6edf5;
+  --brained-action-hover: #c7d3e0;
+  --brained-on-action: #070b12;
   --brained-success: #35d399;
   --brained-warning: #f2b544;
   --brained-error: #f87171;
@@ -246,23 +264,24 @@ body.dark {
 
   /* champs : le thème Gradio part sans bordure (`--input-border-width: 0px`),
      c'est donc ici que le filet des champs est décidé — un seul endroit pour
-     les deux modes */
+     les deux modes. Fond « recessed » : un ton sous la carte qui les porte.
+     Le focus est un filet d'accent d'un pixel, jamais un halo flou. */
   --input-border-width: 1px;
-  --input-background-fill: var(--brained-panel);
-  --input-background-fill-focus: var(--brained-panel);
-  --input-background-fill-hover: var(--brained-panel);
+  --input-background-fill: var(--brained-field);
+  --input-background-fill-focus: var(--brained-field);
+  --input-background-fill-hover: var(--brained-field);
   --input-border-color: var(--brained-border);
-  --input-border-color-hover: var(--brained-muted);
+  --input-border-color-hover: var(--brained-border-hover);
   --input-border-color-focus: var(--brained-accent);
   --input-placeholder-color: var(--brained-muted);
   --input-shadow: none;
-  --input-shadow-focus: 0 0 0 3px var(--brained-accent-ring);
+  --input-shadow-focus: 0 0 0 1px var(--brained-accent);
 
   /* cases, curseurs, chargement */
   --checkbox-background-color: var(--brained-panel);
   --checkbox-background-color-hover: var(--brained-panel);
   --checkbox-border-color: var(--brained-border);
-  --checkbox-border-color-hover: var(--brained-muted);
+  --checkbox-border-color-hover: var(--brained-border-hover);
   --checkbox-border-color-focus: var(--brained-accent);
   --checkbox-background-color-selected: var(--brained-accent);
   --checkbox-border-color-selected: var(--brained-accent);
@@ -275,17 +294,18 @@ body.dark {
   --slider-color: var(--brained-accent);
   --loader-color: var(--brained-accent);
 
-  /* boutons : action = accent plat, secondaire = contour discret */
-  --button-primary-background-fill: var(--brained-accent);
-  --button-primary-background-fill-hover: var(--brained-accent);
-  --button-primary-border-color: var(--brained-accent);
-  --button-primary-border-color-hover: var(--brained-accent);
-  --button-primary-text-color: var(--brained-on-accent);
-  --button-primary-text-color-hover: var(--brained-on-accent);
+  /* boutons : action en accent plat (en clair) ou en clair sur fond sombre
+     (en sombre, voir --brained-action), secondaire = contour discret */
+  --button-primary-background-fill: var(--brained-action);
+  --button-primary-background-fill-hover: var(--brained-action-hover);
+  --button-primary-border-color: var(--brained-action);
+  --button-primary-border-color-hover: var(--brained-action-hover);
+  --button-primary-text-color: var(--brained-on-action);
+  --button-primary-text-color-hover: var(--brained-on-action);
   --button-secondary-background-fill: transparent;
   --button-secondary-background-fill-hover: var(--brained-panel-hover);
   --button-secondary-border-color: var(--brained-border);
-  --button-secondary-border-color-hover: var(--brained-muted);
+  --button-secondary-border-color-hover: var(--brained-border-hover);
   --button-secondary-text-color: var(--brained-text);
   --button-secondary-text-color-hover: var(--brained-text);
   --button-cancel-background-fill: var(--brained-error);
@@ -338,10 +358,18 @@ h4 {
   letter-spacing: -0.015em;
 }
 
-/* libellés de blocs et d'onglets : gras et espacés, sans grossir la police
-   (la densité des réglages doit tenir) */
+/* libellés de blocs : la légende technique de l'instrument, en mono 11 px
+   capitalisée ; les onglets gardent la police d'interface, gras et espacés */
 .block-label,
-.block-label span,
+.block-label span {
+  font-family: var(--brained-font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--brained-muted);
+}
+
 .tab-nav button {
   font-weight: 600;
   letter-spacing: 0.02em;
@@ -375,12 +403,31 @@ code,
   font-variant-numeric: tabular-nums;
 }
 
-/* accordéons (sources, réglages repliés) : titre net, même poids que les
-   libellés de blocs */
+/* accordéons (sources, réglages repliés) : fond transparent, un seul filet
+   en bas, titre mono identique aux libellés de blocs, chevron discret */
+details > summary,
+details > summary span,
+.gradio-container .label-wrap,
+.gradio-container .label-wrap span {
+  font-family: var(--brained-font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--brained-muted);
+}
+
 details > summary,
 .gradio-container .label-wrap {
-  font-weight: 600;
-  letter-spacing: 0.01em;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--brained-border);
+}
+
+.gradio-container .label-wrap .icon {
+  color: var(--brained-muted);
+  font-size: 10px;
+  opacity: 0.7;
 }
 
 /* l'onglet actif est souligné d'un filet d'accent au lieu d'être encadré : la
@@ -641,7 +688,7 @@ pdfjs-viewer-element {
   z-index: 20;
   display: flex !important;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
   margin: 0 0 16px !important;
   padding: 8px 16px;
   overflow-x: auto;
@@ -694,12 +741,49 @@ pdfjs-viewer-element {
   color: var(--brained-text) !important;
 }
 
-/* active tab: slightly lighter background + thin cyan indicator */
+/* onglet actif : pas de fond, un filet cyan de 2 px en bas, libellé en
+   couleur pleine */
 .header-bar button.selected {
-  background: var(--brained-panel-hover) !important;
-  color: var(--brained-accent) !important;
+  background: transparent !important;
+  color: var(--brained-text) !important;
   box-shadow: inset 0 -2px 0 var(--brained-accent);
-  font-weight: 650;
+  font-weight: 600;
+}
+
+/* onglets système (Resources, Settings) : poussés à droite, en mono 11 px
+   capitalisée, plus discrets que les onglets de travail ; la poussée est
+   portée par le premier onglet système visible (main.js) */
+.header-bar button.system-tab {
+  font-family: var(--brained-font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 6px 10px;
+}
+
+.header-bar button.header-system-start {
+  margin-left: auto;
+}
+
+/* Help : un lien discret à droite, pas un onglet de travail. Actif = libellé
+   en couleur pleine (règle des onglets) + trait d'accent d'un pixel, sans le
+   filet de 2 px des onglets principaux. */
+.header-bar button.header-help-link {
+  font-family: var(--brained-font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 6px 8px;
+}
+
+.header-bar button.header-help-link.selected {
+  box-shadow: none;
+  text-decoration: underline;
+  text-decoration-color: var(--brained-accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
 }
 
 .header-bar .header-version {
@@ -708,6 +792,13 @@ pdfjs-viewer-element {
   font-size: 11px;
   color: var(--brained-muted);
   white-space: nowrap;
+}
+
+/* dès qu'un onglet système existe, c'est lui qui pousse à droite : version et
+   bascule de thème restent collées derrière lui. Sans groupe système (mode
+   démo), la version reprend la poussée. */
+.header-bar button.system-tab ~ .header-version {
+  margin-left: 0;
 }
 
 .header-bar #toggle-dark-button {
@@ -724,6 +815,7 @@ pdfjs-viewer-element {
   background: var(--brained-panel);
   border: 1px solid var(--brained-border);
   border-radius: var(--brained-radius-panel);
+  box-shadow: inset 0 1px 0 var(--brained-inset-highlight);
 }
 
 /* les tableaux sont des cartes : filet et fond, sans toucher aux lignes */
@@ -733,7 +825,8 @@ pdfjs-viewer-element {
   border-radius: var(--brained-radius-panel);
 }
 
-/* l'en-tête de tableau reste séparé des données dans les deux modes */
+/* l'en-tête de tableau reste séparé des données dans les deux modes :
+   niveau 2 de la surface sombre (élément interactif) */
 .gradio-container table thead th {
   background: var(--brained-panel-hover);
   border-bottom: 1px solid var(--brained-border);
@@ -750,10 +843,10 @@ pdfjs-viewer-element {
   color: var(--brained-text);
 }
 
-/* --- 6. boutons : action en accent plat, le reste en contour -------------- */
+/* --- 6. boutons : action en aplat, le reste en contour -------------------- */
 /* Les couleurs et la transition viennent des variables ; il ne reste ici que
    ce que Gradio n'expose pas : le liseré de focus clavier et l'absence de
-   dégradé. */
+   dégradé. Le survol de l'action est une couleur (plus sombre), pas un filtre. */
 .gradio-container button {
   font-weight: 600;
   letter-spacing: 0.02em;
@@ -761,13 +854,8 @@ pdfjs-viewer-element {
 
 button.primary,
 .gradio-button.primary {
-  border: 1px solid var(--brained-accent) !important;
-  font-weight: 650 !important;
-}
-
-button.primary:hover,
-.gradio-button.primary:hover {
-  filter: brightness(1.08);
+  border: 1px solid var(--brained-action) !important;
+  font-weight: 600 !important;
 }
 
 /* --- 7. badges de statut --------------------------------------------------- */
@@ -823,7 +911,7 @@ button.primary:hover,
 }
 
 #search-hero h1 {
-  font-size: 30px;
+  font-size: 24px;
   font-weight: 700;
   letter-spacing: -0.02em;
   margin: 0 0 4px;
@@ -898,7 +986,7 @@ button.primary:hover,
 }
 
 #search-sources .wrap label:hover {
-  border-color: var(--brained-muted);
+  border-color: var(--brained-border-hover);
   color: var(--brained-text);
 }
 
@@ -924,6 +1012,7 @@ button.primary:hover,
   background: var(--brained-panel);
   border: 1px solid var(--brained-border);
   border-radius: var(--brained-radius-panel);
+  box-shadow: inset 0 1px 0 var(--brained-inset-highlight);
   padding: 12px 14px;
 }
 
@@ -989,25 +1078,29 @@ body.dark #chat-info-panel figure > img {
   filter: invert(100%);
 }
 
-/* input cartouche: one rounded card holding the textarea + send/stop buttons */
+/* cartouche de saisie : une carte arrondie qui porte la zone de texte et les
+   boutons d'envoi/d'arrêt. La carte est au niveau 1 ; la zone de saisie
+   qu'elle contient prend le fond « recessed » des champs
+   (`--input-background-fill`), et le filet de la carte sert de bordure fine.
+   Focus : un filet d'accent d'un pixel, jamais de halo. */
 #chat-input-row {
   align-items: center;
   gap: 6px;
   border: 1px solid var(--brained-border);
   border-radius: var(--brained-radius-panel);
   background: var(--brained-panel);
+  box-shadow: inset 0 1px 0 var(--brained-inset-highlight);
   padding: 6px 8px;
 }
 
 #chat-input-row:focus-within {
   border-color: var(--brained-accent);
-  box-shadow: 0 0 0 3px var(--brained-accent-ring);
+  box-shadow: 0 0 0 1px var(--brained-accent);
 }
 
 #chat-input-row #chat-input,
 #chat-input-row #chat-input textarea {
   border: none !important;
-  background: transparent !important;
   box-shadow: none !important;
 }
 
@@ -1065,15 +1158,16 @@ body.dark #chat-info-panel figure > img {
   mask: var(--brained-icon-send) center / 16px 16px no-repeat;
 }
 
-/* envoi : accent plein, pictogramme dans la couleur du fond de l'accent */
+/* envoi : même aplat que le bouton primaire (clair sur sombre en sombre) */
 #chat-start-btn {
-  background: var(--brained-accent) !important;
-  border: 1px solid var(--brained-accent) !important;
-  color: var(--brained-on-accent) !important;
+  background: var(--brained-action) !important;
+  border: 1px solid var(--brained-action) !important;
+  color: var(--brained-on-action) !important;
 }
 
 #chat-start-btn:hover {
-  filter: brightness(1.08);
+  background: var(--brained-action-hover) !important;
+  border-color: var(--brained-action-hover) !important;
 }
 
 /* arrêt : contour discret, « arrêter » ne doit pas être plus voyant */
@@ -1090,7 +1184,7 @@ body.dark #chat-info-panel figure > img {
 
 #chat-stop-btn:hover {
   background: var(--brained-panel-hover) !important;
-  border-color: var(--brained-muted) !important;
+  border-color: var(--brained-border-hover) !important;
   color: var(--brained-text) !important;
 }
 

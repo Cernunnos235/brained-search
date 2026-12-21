@@ -1,11 +1,13 @@
 from typing import Iterable
 
-from gradio.themes import Soft
+from gradio.themes import Base
 from gradio.themes.utils import colors, fonts, sizes
 
 # Palette « console de recherche scientifique » (voir main.css pour les
 # variables --brained-* équivalentes) :
-#   fond #070B12, panneaux #0D1420, survol #111C2B, bordures #1D2A3B,
+#   fond #070B12 (niveau 0), panneaux #0C121D (niveau 1),
+#   champs et éléments interactifs #111A29 (niveau 2),
+#   bordures translucides (jetons --brained-border/--brained-border-hover),
 #   texte #E6EDF5, texte secondaire #8FA3B8, accent cyan #49D6E8,
 #   validation #35D399, erreur #F87171.
 err_txt = "#f05656"
@@ -30,7 +32,7 @@ neutral = colors.Color(
     c600="#3a4a5a",
     c700="#2c3a49",
     c800="#1d2a3b",
-    c900="#0d1420",
+    c900="#0c121d",
     c950="#070b12",
 )
 
@@ -63,10 +65,10 @@ common = dict(
     shadow_drop="0 1px 2px rgb(7 11 18 / 0.35)",
     shadow_drop_lg="0 2px 6px rgb(7 11 18 / 0.45)",
     # layout atoms
-    block_label_margin="*spacing_xl",
+    block_label_margin="*spacing_md",
     block_label_padding="*spacing_xl",
     block_label_shadow="none",
-    layout_gap="*spacing_xxl",
+    layout_gap="*spacing_sm",
     section_header_text_size="*text_lg",
     # buttons
     button_shadow="none",
@@ -113,10 +115,11 @@ dark_mode = dict(
     table_even_background_fill_dark="*neutral_900",
     table_odd_background_fill_dark="*neutral_800",
     table_row_focus_dark="*neutral_700",
-    # buttons
-    button_primary_background_fill_dark="*primary_400",
-    button_primary_background_fill_hover_dark="*primary_300",
-    button_primary_text_color_dark="#061015",
+    # buttons : action en clair sur fond sombre, le cyan reste aux états
+    # actifs (focus, liens, citations)
+    button_primary_background_fill_dark="*neutral_100",
+    button_primary_background_fill_hover_dark="*neutral_200",
+    button_primary_text_color_dark="*neutral_950",
     button_secondary_background_fill_hover_dark="*neutral_700",
     button_cancel_background_fill_dark=err_dark,
     button_cancel_background_fill_hover_dark=err_dark_muted,
@@ -171,7 +174,7 @@ light_mode = dict(
 )
 
 
-class Kotaemon(Soft):
+class Kotaemon(Base):
     """
     Official theme of Kotaemon.
     Public version: https://huggingface.co/spaces/lone17/kotaemon
@@ -194,7 +197,7 @@ class Kotaemon(Soft):
         primary_hue: colors.Color | str = cyan,
         secondary_hue: colors.Color | str = neutral,
         neutral_hue: colors.Color | str = neutral,
-        spacing_size: sizes.Size | str = sizes.spacing_md,
+        spacing_size: sizes.Size | str = sizes.spacing_sm,
         radius_size: sizes.Size | str = sizes.radius_sm,
         text_size: sizes.Size | str = sizes.text_md,
         font: fonts.Font | str | Iterable[fonts.Font | str] = (
