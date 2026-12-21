@@ -423,7 +423,7 @@ class PageCacheFreshnessTests(unittest.TestCase):
 
 
 class ScrapedPageTimeWindowTests(unittest.IsolatedAsyncioTestCase):
-    async def _scrape(self, page_date):
+    async def _scrape(self, page_date, published=None, chunks=1):
         config = BrainedSearchConfig(
             llm1=None,
             llm2=None,
@@ -435,7 +435,11 @@ class ScrapedPageTimeWindowTests(unittest.IsolatedAsyncioTestCase):
             [WebQuery(keywords=["page"], time_range="week")]
         )
         settings = _settings(request, config)
-        hit = SearchHit(title="page", url="https://old.example/page")
+        hit = SearchHit(
+            title="page",
+            url="https://old.example/page",
+            published=published,
+        )
 
         async def fake_scrape(urls, **kwargs):
             return (
@@ -447,6 +451,7 @@ class ScrapedPageTimeWindowTests(unittest.IsolatedAsyncioTestCase):
                         "date": page_date,
                     }
                     for url in urls
+                    for _ in range(chunks)
                 ],
                 [],
             )
@@ -466,21 +471,49 @@ class ScrapedPageTimeWindowTests(unittest.IsolatedAsyncioTestCase):
         return passages, errors
 
     async def test_scraped_page_before_the_window_is_skipped(self):
-        passages, errors = await self._scrape("2024-01-01")
+        passages, errors = await self._scrape("2024-01-01", chunks=4)
         self.assertEqual(passages, [])
-        self.assertTrue(
-            any(
-                e.stage == "scrape"
+        # une seule erreur par URL, même avec 4 chunks pour la page
+        self.assertEqual(
+            sum(
+                1
+                for e in errors
+                if e.stage == "scrape"
                 and e.target == "https://old.example/page"
                 and e.code == "out_of_window"
-                for e in errors
             ),
+            1,
             errors,
         )
 
     async def test_undated_scraped_page_is_kept(self):
         passages, errors = await self._scrape(None)
         self.assertEqual([p.url for p in passages], ["https://old.example/page"])
+        self.assertFalse(
+            any(e.code == "out_of_window" for e in errors), errors
+        )
+
+    async def test_engine_dated_hit_keeps_page_with_old_page_date(self):
+        engine_date = (date.today() - timedelta(days=2)).isoformat()
+        passages, errors = await self._scrape(
+            "2025-01-01", published=engine_date
+        )
+        self.assertEqual([p.url for p in passages], ["https://old.example/page"])
+        # la date moteur, dans la fenêtre, l'emporte sur la date de page
+        self.assertEqual(passages[0].date, engine_date)
+        self.assertEqual(passages[0].date_source, "engine")
+        self.assertFalse(
+            any(e.code == "out_of_window" for e in errors), errors
+        )
+
+    async def test_page_date_more_recent_than_engine_date_wins(self):
+        engine_date = (date.today() - timedelta(days=2)).isoformat()
+        page_date = date.today().isoformat()
+        passages, errors = await self._scrape(
+            page_date, published=engine_date
+        )
+        self.assertEqual(passages[0].date, page_date)
+        self.assertEqual(passages[0].date_source, "page")
         self.assertFalse(
             any(e.code == "out_of_window" for e in errors), errors
         )

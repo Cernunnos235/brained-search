@@ -506,19 +506,11 @@ def _format_raw_answer(
 ENOUGH_CANDIDATE_SLACK = 12
 
 
-#: Plafond d'arrêt anticipé pour les groupes ``news`` : GDELT est lent
-#: (environ 5 s entre appels), il doit pouvoir rendre sa réponse plafonnée
-#: avant que la vague ne l'annule.
-EARLY_STOP_HITS_NEWS = 40
-
-
 def _enough_hits(settings: "EffectiveSettings", category: str = "general") -> int:
     """Nombre de résultats au-delà duquel la vague n'attend plus les traînards."""
     enough = max(1, int(settings.max_urls) + int(settings.reserve_urls)) + (
         ENOUGH_CANDIDATE_SLACK
     )
-    if (category or "").strip().lower() == "news":
-        return max(enough, EARLY_STOP_HITS_NEWS)
     return enough
 
 
@@ -4131,31 +4123,44 @@ class UnifiedSearchOrchestrator:
         raw_passages: list[dict] = []
         scrape_errors: list[dict] = []
         skipped_out_of_window: set[str] = set()
+        # date moteur par URL, normalisée comme ``hits_by_url`` plus bas : la
+        # date de page ne tranche qu'en son absence
+        engine_dates = {
+            normalize_url(url): meta.get("date")
+            for url, meta in selection_meta.items()
+        }
 
         def _keep_scraped_page(page: dict) -> bool:
-            """Écarte une page lue dont la date précède la fenêtre demandée.
+            """Garde une page lue ; la date de page ne tranche que sans date moteur.
 
-            La date du moteur ne suffit pas : une page datée de 2024 sous une
-            demande « semaine » ne doit pas devenir un passage. La page est
-            comptée comme manquante pour que la réserve en lise une autre.
+            La date moteur a déjà été validée contre la fenêtre par le filtre
+            des hits : quand elle existe (article à jour sous un <meta> de
+            première publication), la page est gardée quelle que soit la date
+            lue par le scraper. Sans date moteur, une page datée avant la
+            fenêtre est écartée et comptée comme manquante pour que la réserve
+            en lise une autre ; une page sans date reste admise. L'erreur
+            ``out_of_window`` n'est écrite qu'une fois par URL, pas par chunk.
             """
+            url = page.get("url", "")
+            if engine_dates.get(normalize_url(url)):
+                return True
             if (
                 global_freshness
                 and global_freshness != "any"
                 and is_before_time_range(page.get("date"), global_freshness) is True
             ):
-                url = page.get("url", "")
-                skipped_out_of_window.add(url)
-                scrape_errors.append(
-                    {
-                        "url": url,
-                        "error": (
-                            f"page datée du {page.get('date')} antérieure à la "
-                            f"période {global_freshness}"
-                        ),
-                        "code": "out_of_window",
-                    }
-                )
+                if url not in skipped_out_of_window:
+                    skipped_out_of_window.add(url)
+                    scrape_errors.append(
+                        {
+                            "url": url,
+                            "error": (
+                                f"page datée du {page.get('date')} antérieure à la "
+                                f"période {global_freshness}"
+                            ),
+                            "code": "out_of_window",
+                        }
+                    )
                 return False
             return True
 
@@ -4323,6 +4328,25 @@ class UnifiedSearchOrchestrator:
                 # inconnu) : le rerank le relit pour pondérer la page
                 "authority_tier": getattr(hit, "authority_tier", "") or None,
             }
+            # la date retenue est la plus récente des deux (comparées en dates,
+            # les formats diffèrent) : la date moteur l'emporte à égalité, et
+            # une date de page illisible ne cache pas une date moteur
+            page_date = p.get("date")
+            engine_date = info.get("date") or engine_dates.get(
+                normalize_url(p["url"])
+            )
+            page_day = parse_date(page_date)
+            engine_day = parse_date(engine_date)
+            if engine_day is not None and (page_day is None or engine_day >= page_day):
+                passage_date, passage_date_source = engine_date, "engine"
+            elif page_day is not None:
+                passage_date, passage_date_source = page_date, "page"
+            elif page_date:
+                passage_date, passage_date_source = page_date, "page"
+            elif engine_date:
+                passage_date, passage_date_source = engine_date, "engine"
+            else:
+                passage_date, passage_date_source = None, "none"
             passages.append(
                 Passage(
                     id=f"w{i}",
@@ -4332,12 +4356,8 @@ class UnifiedSearchOrchestrator:
                     source=p["url"],
                     url=p["url"],
                     title=p.get("title") or "",
-                    date=p.get("date") or info.get("date"),
-                    date_source=(
-                        "page"
-                        if p.get("date")
-                        else ("engine" if info.get("date") else "none")
-                    ),
+                    date=passage_date,
+                    date_source=passage_date_source,
                     page_label=page_label,
                     metadata={
                         "selection": {

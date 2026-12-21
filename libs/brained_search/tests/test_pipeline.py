@@ -512,11 +512,12 @@ class EarlyStopNewsTests(unittest.IsolatedAsyncioTestCase):
             request, bs_config.PROFILES["fast"], bs_config.BrainedSearchConfig()
         )
 
-    async def test_twenty_two_hits_stop_general_but_not_news(self):
+    async def test_twenty_two_hits_stop_general_and_news(self):
         settings = self._fast_settings()
         self.assertEqual(bs_orch._enough_hits(settings), 22)
         self.assertEqual(bs_orch._enough_hits(settings, "general"), 22)
-        self.assertEqual(bs_orch._enough_hits(settings, "news"), 40)
+        # pas de seuil « news » : le seuil de base (22) s'applique aussi
+        self.assertEqual(bs_orch._enough_hits(settings, "news"), 22)
 
         async def run(category):
             enough = bs_orch._enough_hits(settings, category)
@@ -532,7 +533,7 @@ class EarlyStopNewsTests(unittest.IsolatedAsyncioTestCase):
             return len(done), len(pending)
 
         self.assertEqual(await run("general"), (1, 1))
-        self.assertEqual(await run("news"), (2, 0))
+        self.assertEqual(await run("news"), (1, 1))
 
 
 class SearchBudgetPassingTests(unittest.IsolatedAsyncioTestCase):
