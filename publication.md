@@ -325,6 +325,32 @@ Trois constats de cette passe :
 Cette section est commitée **après** `a0e9096`, sur la même branche : le push de
 cette révision suit immédiatement.
 
+### Sauvegarde et mise en ligne du 2026-12-22 (44ᵉ passe)
+
+| Étape             | Résultat                                                                                                                                                                                                                                                                                                             |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| état de départ    | `feat/providers-ui` = `1cc8310`, **arbre propre** : quatre commits locaux en attente, `origin` encore à `dd24dee` ; seuls `Nouveau dossier/{1.md,1+.md,1245.md,8.md}` et `search possibility.md` non suivis                                                                                                                     |
+| tests             | relancés **avant** la sauvegarde : **1 523 passés / 1 échec antérieur à HEAD** `libs/brained_search` (76,5 s — `test_pipeline::ClaimVerificationTests::test_only_real_supporting_evidence_is_kept`, `IndexError`, l'arbre étant propre au moment du lancement) et **569 passés** `libs/ktem` (69,7 s)                      |
+| publication       | `git push origin feat/providers-ui` → **`dd24dee..1cc8310`**, puis le commit de documentation de cette passe ; `refs/heads/feat/providers-ui` distant vérifié par `git ls-remote` (dépôt public : la lecture des refs se passe de jeton, le helper éphémère ne sert qu'au push, §8.7)                                       |
+| contenu poussé    | quatre commits, **aucune ligne écrite par cette passe** : `b83f840` (familles d'index, autorité par pays, PDF local, pertinence et GUI des fournisseurs — 20ᵉ), `9959791` (robustesse du scraping, mémoire, fraîcheur, autorité et payload — `fast_search`), `d4016bb` (`news` : la date de page ne tranche que sans date moteur, arrêt anticipé au seuil de base) et `1cc8310` (thème « instrument », barre supérieure Travail/Système) |
+| hors dépôt        | `4.md` (en-tête daté, `Nouveau dossier/4.md`) suit dans le même commit ; `Nouveau dossier/` n'est plus exclu depuis que `4.md` y est suivi                                                                                                                        |
+
+Trois constats de cette passe :
+
+- **Rien à commiter, quatre commits à publier** : la sauvegarde demandée était une
+  mise en ligne, pas une écriture. La seule écriture est la documentation de la
+  passe elle-même (`publication.md` + l'en-tête de `4.md`), commitée puis poussée
+  à la suite des quatre autres.
+- **Les deux suites sont vertes à l'exception du rouge connu** : le même
+  `test_only_real_supporting_evidence_is_kept` échoue depuis la 42ᵉ passe sur un
+  arbre propre ; il n'est pas imputable aux commits poussés ici.
+- **Le jeton n'est jamais sur la ligne de commande** (§8.7) : le helper éphémère
+  lit `github-token/github-token` ; `AGENTS.md` et `github-token/` restent hors
+  de `git ls-files`.
+
+Cette section est commitée **après** `1cc8310`, sur la même branche : le push de
+cette révision suit immédiatement.
+
 ---
 
 ## 8.7 Où stocker les jetons (jamais dans le dépôt)
